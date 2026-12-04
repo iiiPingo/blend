@@ -16,7 +16,8 @@ namespace Blend
         volatile bool closing;
         int statePosted;
         public PlayState State { get; } = new PlayState();
-        public event Action StateChanged, FileLoaded, EndOfFile;
+        public event Action StateChanged, FileLoaded, PlaybackRestart, SeekCompleted, EndOfFile;
+        const ulong SeekReplyId = 0x5345454BUL; // "SEEK"
 
         // the options every Blend player starts with (kept in one list so the tests can check them)
         public static string[,] Options(long wid, int volume) => new string[,]
@@ -86,7 +87,7 @@ namespace Blend
             catch (Exception ex) { Log.Crash(ex); error = ex.Message; return null; }
         }
 
-        enum Prop : ulong { Pause = 1, Position, Duration, Title, Path, Volume, Mute, Eof, Idle, DW, DH, Chapters, Speed, Tracks }
+        enum Prop : ulong { Pause = 1, Position, Duration, Title, Path, Volume, Mute, Eof, Idle, DW, DH, Chapters, Speed, Tracks, Seeking }
 
         void ObserveAll()
         {
@@ -108,6 +109,7 @@ namespace Blend
             LibMpv.Observe(ctx, (ulong)Prop.Tracks, "track-list", LibMpv.FmtNone);
             LibMpv.Observe(ctx, (ulong)Prop.Tracks, "aid", LibMpv.FmtNone);
             LibMpv.Observe(ctx, (ulong)Prop.Tracks, "sid", LibMpv.FmtNone);
+            LibMpv.Observe(ctx, (ulong)Prop.Seeking, "seeking", LibMpv.FmtFlag);
         }
 
         void EventLoop()
@@ -122,7 +124,24 @@ namespace Blend
                     if (id == LibMpv.EvNone) continue;
                     if (id == LibMpv.EvShutdown) break;
                     if (id == LibMpv.EvPropertyChange) OnProperty((Prop)(ulong)Marshal.ReadInt64(ev, 8), Marshal.ReadIntPtr(ev, 16));
-                    else if (id == LibMpv.EvFileLoaded) Post(() => FileLoaded?.Invoke());
+                    else if (id == LibMpv.EvFileLoaded)
+                    {
+                        // Populate path, duration, chapters, and tracks on the event thread so UI never blocks
+                        Refresh();
+                        Post(() => FileLoaded?.Invoke());
+                    }
+                    else if (id == LibMpv.EvPlaybackRestart)
+                    {
+                        lock (State) State.Seeking = false;
+                        Post(() => { PlaybackRestart?.Invoke(); SeekCompleted?.Invoke(); });
+                    }
+                    else if (id == LibMpv.EvCommandReply)
+                    {
+                        int err = Marshal.ReadInt32(ev, 4);
+                        ulong reply = (ulong)Marshal.ReadInt64(ev, 8);
+                        if (reply == SeekReplyId && err < 0)
+                            Post(() => SeekCompleted?.Invoke());
+                    }
                     else if (id == LibMpv.EvEndFile)
                     {
                         // mpv_event_end_file: int reason (0 = eof)
@@ -147,6 +166,7 @@ namespace Blend
             List<MediaTrack> tracks = null;
             if (id == Prop.Chapters) chapters = ReadChapters(n => LibMpv.GetProperty(ctx, n), out titles);
             else if (id == Prop.Tracks) tracks = ReadTracks(n => LibMpv.GetProperty(ctx, n));
+            bool seekDone = false;
             lock (s)
                 switch (id)
                 {
@@ -164,7 +184,13 @@ namespace Blend
                     case Prop.Chapters: SetChapters(chapters, titles); break;
                     case Prop.Speed: if (has) s.Speed = Dbl(v); break;
                     case Prop.Tracks: s.Tracks.Clear(); s.Tracks.AddRange(tracks); break;
+                    case Prop.Seeking:
+                        bool nowSeeking = has && Marshal.ReadInt32(v) != 0;
+                        if (s.Seeking && !nowSeeking) seekDone = true;
+                        s.Seeking = nowSeeking;
+                        break;
                 }
+            if (seekDone) Post(() => SeekCompleted?.Invoke());
             // one post at a time: the UI reads the newest state when it runs
             if (Interlocked.Exchange(ref statePosted, 1) == 0)
                 Post(() => { Interlocked.Exchange(ref statePosted, 0); StateChanged?.Invoke(); });
@@ -242,15 +268,16 @@ namespace Blend
 
         public void Command(params string[] args)
         {
-            if (ctx == IntPtr.Zero || closing) return;
-            int r = LibMpv.Command(ctx, args);
+            if (ctx == IntPtr.Zero || closing || args == null || args.Length == 0) return;
+            ulong replyId = args[0] == "seek" ? SeekReplyId : 0;
+            int r = LibMpv.CommandAsync(ctx, replyId, args);
             if (r < 0) Log.Note("mpv " + string.Join(" ", args) + ": " + LibMpv.Error(r));
         }
 
         public void Set(string name, string value)
         {
             if (ctx == IntPtr.Zero || closing) return;
-            int r = LibMpv.SetProperty(ctx, name, value ?? "");
+            int r = LibMpv.CommandAsync(ctx, 0, new[] { "set", name, value ?? "" });
             if (r < 0) Log.Note("mpv set " + name + "=" + value + ": " + LibMpv.Error(r));
         }
 

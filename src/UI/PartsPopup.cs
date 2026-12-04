@@ -47,11 +47,11 @@ namespace Blend
             BackColor = Theme.Bg;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-            fTitle = Theme.UiSemi(10.5f);
-            fBold = Theme.UiSemi(9f);
-            fBody = Theme.Ui(9f);
-            fSmall = Theme.Ui(8.25f);
-            fGlyph = Theme.Icons(8.5f);
+            fTitle = Theme.UiSemi(10.5f, s);
+            fBold = Theme.UiSemi(9f, s);
+            fBody = Theme.Ui(9f, s);
+            fSmall = Theme.Ui(8.25f, s);
+            fGlyph = Theme.Icons(8.5f, s);
             hint = new HintWindow(scale);
             sc = new SmoothScroller(this, () => ListContentH - ListRect().Height) { S = v => S(v) };
             fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };

@@ -10,8 +10,9 @@ namespace Blend
     // snapping and animations, plus fullscreen, the pinned mini-player, and the two floating bars.
     sealed partial class MainForm
     {
-        bool fullscreen, miniMode, beforeFullMax, beforeMiniMax, overlaysReady, modal, positionChanged;
+        bool fullscreen, miniMode, beforeFullMax, beforeMiniMax, overlaysReady, modal, positionChanged, adjustingMonitor;
         Rectangle beforeFull, beforeMini;
+        string lastScreenDevice;
         Point? lastMouse;
         bool cursorHidden;
         static Cursor blank;
@@ -40,9 +41,28 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            ApplyScale(Dpi.ForWindow(Handle));
             Theme.ApplyTitleBar(Handle);
             Native.SetProp(Handle, Native.MainProp, (IntPtr)1);
             Native.FrameChanged(Handle);   // drop the Windows title bar right away
+            lastScreenDevice = Screen.FromHandle(Handle).DeviceName;
+        }
+
+        void ApplyScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            MinimumSize = miniMode ? MiniMinimum : NormalMinimum;
+            bar?.SetScale(s);
+            top?.SetScale(s);
+            emptyView?.SetScale(s);
+            setup?.SetScale(s);
+            toast?.SetScale(s);
+            skipToast?.SetScale(s);
+            volumeHud?.SetScale(s);
+            cropOverlay?.SetScale(s);
+            var icon = Logo.MakeIcon(S(32));
+            if (icon != null) Icon = icon;
         }
 
         protected override void OnShown(EventArgs e)
@@ -57,8 +77,13 @@ namespace Blend
         }
 
         // WinForms sizes a window from its client area; ours has frame on the sides and bottom only
-        protected override Size SizeFromClientSize(Size clientSize) =>
-            fullscreen ? clientSize : new Size(clientSize.Width + 2 * Native.FrameX, clientSize.Height + Native.FrameY);
+        protected override Size SizeFromClientSize(Size clientSize)
+        {
+            if (fullscreen) return clientSize;
+            int fx = IsHandleCreated ? Native.FrameXForDpi(Handle) : Native.FrameX;
+            int fy = IsHandleCreated ? Native.FrameYForDpi(Handle) : Native.FrameY;
+            return new Size(clientSize.Width + 2 * fx, clientSize.Height + fy);
+        }
 
         // After minimize or maximize, WinForms re-applies the old size with a title bar's height added (it doesn't ask
         // SizeFromClientSize there), so the window would grow every time. Windows has already put it back correctly.
@@ -75,6 +100,37 @@ namespace Blend
         // ---------------------------------------------------------------- window messages
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == Dpi.WM_DPICHANGED)
+            {
+                float oldScale = s;
+                float newScale = Dpi.FromMessage(m.WParam);
+                var suggested = Dpi.SuggestedRect(m.LParam);
+                var oldScreen = Screen.FromControl(this);
+                var newScreen = Screen.FromRectangle(suggested);
+                ApplyScale(newScale);
+                if (fullscreen)
+                {
+                    beforeFull = WindowFit.RescaleRect(beforeFull, oldScreen.WorkingArea, newScreen.WorkingArea, oldScale, newScale, NormalMinimum);
+                    var b = newScreen.Bounds;
+                    adjustingMonitor = true;
+                    try { Native.SetWindowPos(Handle, IntPtr.Zero, b.X, b.Y, b.Width, b.Height, 0x0014); }
+                    finally { adjustingMonitor = false; }
+                    lastScreenDevice = newScreen.DeviceName;
+                }
+                else
+                {
+                    adjustingMonitor = true;
+                    try { Native.SetWindowPos(Handle, IntPtr.Zero, suggested.X, suggested.Y, suggested.Width, suggested.Height, 0x0014); }
+                    finally { adjustingMonitor = false; }
+                    lastScreenDevice = newScreen.DeviceName;
+                }
+                topWin?.ApplyEdge();
+                barWin?.ApplyEdge();
+                LayoutOverlays();
+                bars?.Refit(video.Width, video.Height);
+                m.Result = IntPtr.Zero;
+                return;
+            }
             if (m.Msg == Native.WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
             {
                 if (fullscreen) { m.Result = IntPtr.Zero; return; }        // the client area is the whole window
@@ -82,7 +138,8 @@ namespace Blend
                 base.WndProc(ref m);                                       // Windows' frame on every side...
                 var after = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
                 // ...then give the title bar's space back to the video (maximized windows hang over the screen by a frame)
-                after.Top = before.Top + (Native.IsZoomed(Handle) ? Native.FrameY : 0);
+                int fy = Native.FrameYForDpi(Handle);
+                after.Top = before.Top + (Native.IsZoomed(Handle) ? fy : 0);
                 Marshal.StructureToPtr(after, m.LParam, false);
                 m.Result = IntPtr.Zero;
                 return;
@@ -135,10 +192,33 @@ namespace Blend
             if (top == null) return;
             bool max = WindowState == FormWindowState.Maximized;
             if (top.Maximized != max) { top.Maximized = max; top.Invalidate(); }
+            if (emptyView != null) emptyView.Maximized = max;
             LayoutOverlays();
         }
 
-        protected override void OnMove(EventArgs e) { base.OnMove(e); LayoutOverlays(); }
+        protected override void OnMove(EventArgs e)
+        {
+            base.OnMove(e);
+            if (!adjustingMonitor && IsHandleCreated && WindowState != FormWindowState.Minimized)
+            {
+                var cur = Screen.FromHandle(Handle);
+                if (!string.Equals(cur.DeviceName, lastScreenDevice, StringComparison.OrdinalIgnoreCase))
+                {
+                    lastScreenDevice = cur.DeviceName;
+                    float monScale = Dpi.ForWindow(Handle);
+                    if (Math.Abs(monScale - s) >= 0.001f) ApplyScale(monScale);
+                    if (fullscreen && Bounds != cur.Bounds)
+                    {
+                        adjustingMonitor = true;
+                        try { Native.SetWindowPos(Handle, IntPtr.Zero, cur.Bounds.X, cur.Bounds.Y, cur.Bounds.Width, cur.Bounds.Height, 0x0014); }
+                        finally { adjustingMonitor = false; }
+                    }
+                    topWin?.ApplyEdge();
+                    barWin?.ApplyEdge();
+                }
+            }
+            LayoutOverlays();
+        }
 
         // ---------------------------------------------------------------- fullscreen, maximize
         void ToggleFullscreen()
@@ -166,6 +246,8 @@ namespace Blend
                 if (beforeFullMax) WindowState = FormWindowState.Maximized;
             }
             bar.Fullscreen = top.Fullscreen = fullscreen;
+            if (emptyView != null) emptyView.Fullscreen = fullscreen;
+            if (IsHandleCreated) lastScreenDevice = Screen.FromHandle(Handle).DeviceName;
             bar.Calm(); top.Calm();
             LayoutOverlays();
             if (!liveCrop && bars != null && bars.On)
@@ -213,13 +295,25 @@ namespace Blend
             st.Mini = mini;
             top.Pinned = pinned;
             top.Mini = miniMode;
+            if (emptyView != null) emptyView.Mini = miniMode;
             top.Calm();
             LayoutOverlays();
             SaveSoon();
         }
 
-        static Size ClientOf(Size window) => new Size(Math.Max(1, window.Width - 2 * Native.FrameX), Math.Max(1, window.Height - Native.FrameY));
-        static Size WindowOf(Size client) => new Size(client.Width + 2 * Native.FrameX, client.Height + Native.FrameY);
+        Size ClientOf(Size window, float scale = 0)
+        {
+            int fx = scale > 0 ? Native.FrameXForDpi((uint)Math.Round(scale * 96)) : (IsHandleCreated ? Native.FrameXForDpi(Handle) : Native.FrameX);
+            int fy = scale > 0 ? Native.FrameYForDpi((uint)Math.Round(scale * 96)) : (IsHandleCreated ? Native.FrameYForDpi(Handle) : Native.FrameY);
+            return new Size(Math.Max(1, window.Width - 2 * fx), Math.Max(1, window.Height - fy));
+        }
+
+        Size WindowOf(Size client, float scale = 0)
+        {
+            int fx = scale > 0 ? Native.FrameXForDpi((uint)Math.Round(scale * 96)) : (IsHandleCreated ? Native.FrameXForDpi(Handle) : Native.FrameX);
+            int fy = scale > 0 ? Native.FrameYForDpi((uint)Math.Round(scale * 96)) : (IsHandleCreated ? Native.FrameYForDpi(Handle) : Native.FrameY);
+            return new Size(client.Width + 2 * fx, client.Height + fy);
+        }
 
         // where the mini-player goes: about the size and corner it had last (else bottom right, 480 wide), in the
         // shape the window has now
@@ -227,21 +321,26 @@ namespace Blend
         {
             var r = st.MiniWindow;
             bool known = r.Width >= MiniMinimum.Width && r.Height >= MiniMinimum.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r));
-            if (known && (restoring || WindowFit.SameAspect(ClientOf(r.Size), shape))) return r;
             var wa = Screen.FromRectangle(known ? r : from).WorkingArea;
-            int w0 = Math.Min(S(480), wa.Width / 2);
-            var want = known ? ClientOf(r.Size) : new Size(w0, w0 * 9 / 16);
-            var size = WindowOf(WindowFit.Scale(shape, want, ClientOf(MiniMinimum), new Size(wa.Width / 2, wa.Height / 2)));
-            var at = known ? r : new Rectangle(wa.Right - S(12) - 1, wa.Bottom - S(12) - 1, 1, 1);
+            float ms = Dpi.ForRect(wa);
+            int SM(float v) => (int)Math.Round(v * ms);
+            var minWin = new Size(SM(340), SM(200));
+            if (known && (restoring || WindowFit.SameAspect(ClientOf(r.Size, ms), shape))) return r;
+            int w0 = Math.Min(SM(480), wa.Width / 2);
+            var want = known ? ClientOf(r.Size, ms) : new Size(w0, w0 * 9 / 16);
+            var size = WindowOf(WindowFit.Scale(shape, want, ClientOf(minWin, ms), new Size(wa.Width / 2, wa.Height / 2)), ms);
+            var at = known ? r : new Rectangle(wa.Right - SM(12) - 1, wa.Bottom - SM(12) - 1, 1, 1);
             return WindowFit.Anchor(at, size, wa, true);
         }
 
         // back to full size: the size from before, in the mini-player's shape now (unchanged when the shape is)
         Rectangle FullTarget(Rectangle before, Size shape)
         {
-            if (WindowFit.SameAspect(ClientOf(before.Size), shape)) return before;
             var wa = Screen.FromRectangle(before).WorkingArea;
-            var size = WindowOf(WindowFit.Scale(shape, ClientOf(before.Size), ClientOf(NormalMinimum), ClientOf(wa.Size)));
+            float fs = Dpi.ForRect(wa);
+            var minWin = new Size((int)Math.Round(560 * fs), (int)Math.Round(360 * fs));
+            if (WindowFit.SameAspect(ClientOf(before.Size, fs), shape)) return before;
+            var size = WindowOf(WindowFit.Scale(shape, ClientOf(before.Size, fs), ClientOf(minWin, fs), ClientOf(wa.Size, fs)), fs);
             return WindowFit.Anchor(before, size, wa, false);
         }
 
@@ -398,6 +497,8 @@ namespace Blend
                 if (fullscreen) Theme.WindowEdge(Handle, true);
                 setup.BackColor = Theme.Bg;
                 setup.Invalidate();
+                emptyView.BackColor = Theme.Bg;
+                emptyView.Invalidate();
                 topWin.Retheme();
                 barWin.Retheme();
                 var icon = Logo.MakeIcon(S(32));

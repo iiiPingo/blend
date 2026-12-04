@@ -10,8 +10,8 @@ namespace Blend
     {
         const string Dll = "libmpv-2.dll";
 
-        public const int EvNone = 0, EvShutdown = 1, EvLog = 2, EvStartFile = 6, EvEndFile = 7, EvFileLoaded = 8,
-            EvClientMessage = 16, EvVideoReconfig = 17, EvPlaybackRestart = 21, EvPropertyChange = 22;
+        public const int EvNone = 0, EvShutdown = 1, EvLog = 2, EvCommandReply = 4, EvStartFile = 6, EvEndFile = 7, EvFileLoaded = 8,
+            EvClientMessage = 16, EvVideoReconfig = 17, EvSeek = 20, EvPlaybackRestart = 21, EvPropertyChange = 22;
         public const int FmtNone = 0, FmtString = 1, FmtFlag = 3, FmtInt64 = 4, FmtDouble = 5, FmtNode = 6, FmtNodeArray = 7, FmtNodeMap = 8, FmtByteArray = 9;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
@@ -36,6 +36,7 @@ namespace Blend
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern IntPtr mpv_get_property_string(IntPtr ctx, byte[] name);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int mpv_observe_property(IntPtr ctx, ulong reply, byte[] name, int format);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int mpv_command(IntPtr ctx, IntPtr argv);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int mpv_command_async(IntPtr ctx, ulong replyUserdata, IntPtr argv);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int mpv_command_ret(IntPtr ctx, IntPtr argv, IntPtr result);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern void mpv_free_node_contents(IntPtr node);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void mpv_free(IntPtr data);
@@ -94,6 +95,12 @@ namespace Blend
         {
             IntPtr arr = Argv(args, out var parts);
             try { return mpv_command(ctx, arr); } finally { FreeArgv(arr, parts); }
+        }
+
+        public static int CommandAsync(IntPtr ctx, ulong replyId, string[] args)
+        {
+            IntPtr arr = Argv(args, out var parts);
+            try { return mpv_command_async(ctx, replyId, arr); } finally { FreeArgv(arr, parts); }
         }
 
         // command with a node result (screenshot-raw); the callback reads the node before it is freed

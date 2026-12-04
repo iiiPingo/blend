@@ -44,11 +44,11 @@ namespace Blend
             BackColor = Theme.Bg;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-            fTitle = Theme.UiSemi(10.5f);
-            fBody = Theme.Ui(9.25f);
-            fSmall = Theme.Ui(8.25f);
-            fBadge = Theme.UiSemi(7.75f);
-            fIcon = Theme.Icons(9f);
+            fTitle = Theme.UiSemi(10.5f, s);
+            fBody = Theme.Ui(9.25f, s);
+            fSmall = Theme.Ui(8.25f, s);
+            fBadge = Theme.UiSemi(7.75f, s);
+            fIcon = Theme.Icons(9f, s);
 
             sc = new SmoothScroller(this, () => ContentH - ListRect().Height) { S = v => S(v) };
             fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };

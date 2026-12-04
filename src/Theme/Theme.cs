@@ -130,9 +130,27 @@ namespace Blend
         public static readonly string IconFont = FontExists("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
         static readonly string UiFamily = FontExists("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
 
-        public static Font Ui(float size) => AppFonts.Make(AppFonts.Medium, size, false) ?? new Font(UiFamily, size);
-        public static Font UiSemi(float size) => AppFonts.Make(AppFonts.Bold, size, true) ?? new Font(UiFamily, size, FontStyle.Bold);
-        public static Font Icons(float size) => new Font(IconFont, size);
+        public static Font Ui(float size) => Ui(size, Dpi.Primary);
+        public static Font UiSemi(float size) => UiSemi(size, Dpi.Primary);
+        public static Font Icons(float size) => Icons(size, Dpi.Primary);
+
+        public static Font Ui(float pt, float scale)
+        {
+            float px = Math.Max(6f, pt * 96f / 72f * scale);
+            return AppFonts.MakePx(AppFonts.Medium, px, false) ?? new Font(UiFamily, px, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        public static Font UiSemi(float pt, float scale)
+        {
+            float px = Math.Max(6f, pt * 96f / 72f * scale);
+            return AppFonts.MakePx(AppFonts.Bold, px, true) ?? new Font(UiFamily, px, FontStyle.Bold, GraphicsUnit.Pixel);
+        }
+
+        public static Font Icons(float pt, float scale)
+        {
+            float px = Math.Max(6f, pt * 96f / 72f * scale);
+            return new Font(IconFont, px, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
 
         // Segoe Fluent Icons glyphs
         public const string GPlay = "", GPause = "", GVolume = "", GMute = "", GCamera = "",
@@ -269,6 +287,19 @@ namespace Blend
                 var other = bold ? FontStyle.Regular : FontStyle.Bold;
                 var style = f.IsStyleAvailable(want) ? want : f.IsStyleAvailable(other) ? other : (FontStyle?)null;
                 return style == null ? null : new Font(f, size, style.Value);
+            }
+            catch { return null; }
+        }
+
+        public static Font MakePx(FontFamily f, float px, bool bold)
+        {
+            if (f == null) return null;
+            try
+            {
+                var want = bold ? FontStyle.Bold : FontStyle.Regular;
+                var other = bold ? FontStyle.Regular : FontStyle.Bold;
+                var style = f.IsStyleAvailable(want) ? want : f.IsStyleAvailable(other) ? other : (FontStyle?)null;
+                return style == null ? null : new Font(f, px, style.Value, GraphicsUnit.Pixel);
             }
             catch { return null; }
         }

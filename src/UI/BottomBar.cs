@@ -16,8 +16,8 @@ namespace Blend
     {
         public const int BarHeight = 78, MaxWidth = 1120;
 
-        readonly float s;
-        readonly Font fText, fSmall, fIcon, fIconBig, fIconSmall;
+        float s;
+        Font fText, fSmall, fIcon, fIconBig, fIconSmall;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
         readonly HintWindow hint;
         readonly SeekPreviewWindow preview;
@@ -80,11 +80,7 @@ namespace Blend
             s = scale;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Height = S(BarHeight);
-            fText = Theme.Ui(9.5f);
-            fSmall = Theme.UiSemi(9f);
-            fIcon = Theme.Icons(12f);
-            fIconBig = Theme.Icons(14f);
-            fIconSmall = Theme.Icons(8f);
+            BuildFonts();
             hint = new HintWindow(scale);
             preview = new SeekPreviewWindow(scale);
             swapTimer.Tick += (o, e) =>
@@ -92,6 +88,27 @@ namespace Blend
                 if (swapClock.Elapsed.TotalMilliseconds >= SwapMs) { swapTimer.Stop(); swapFrom?.Dispose(); swapFrom = null; }
                 Invalidate();
             };
+        }
+
+        void BuildFonts()
+        {
+            fText?.Dispose(); fSmall?.Dispose(); fIcon?.Dispose(); fIconBig?.Dispose(); fIconSmall?.Dispose();
+            fText = Theme.Ui(9.5f, s);
+            fSmall = Theme.UiSemi(9f, s);
+            fIcon = Theme.Icons(12f, s);
+            fIconBig = Theme.Icons(14f, s);
+            fIconSmall = Theme.Icons(8f, s);
+        }
+
+        public void SetScale(float scale)
+        {
+            if (Math.Abs(s - scale) < 0.001f) return;
+            s = scale;
+            Height = S(BarHeight);
+            BuildFonts();
+            hint.SetScale(scale);
+            preview.SetScale(scale);
+            Invalidate();
         }
 
         int S(float v) => (int)Math.Round(v * s);

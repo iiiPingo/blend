@@ -10,7 +10,7 @@ namespace Blend
     // carries an action ("Skipped intro   Undo") and stays longer, and while the mouse is on it.
     sealed class Toast : Form
     {
-        readonly float s;
+        float s;
         readonly bool clickable;
         readonly Timer timer = new Timer { Interval = 15 };
         string text = "", actionText;
@@ -34,6 +34,7 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
+        public void SetScale(float scale) { s = scale; }
         protected override bool ShowWithoutActivation => true;
 
         protected override CreateParams CreateParams
@@ -65,11 +66,11 @@ namespace Blend
             action = run;
             hot = false;
             int w;
-            using (var f = Theme.UiSemi(10f))
+            using (var f = Theme.UiSemi(10f, s))
                 w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(52);
             if (run != null)
             {
-                using (var f = Theme.UiSemi(9f))
+                using (var f = Theme.UiSemi(9f, s))
                     actionW = Math.Max(S(58), TextRenderer.MeasureText(actionText ?? "", f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20));
             }
             else actionW = 0;
@@ -160,12 +161,12 @@ namespace Blend
             var dot = new PointF(S(20), Height / 2f);
             Theme.Disc(g, dot, S(4), Theme.Accent);
             int right = action != null ? actionW + S(12) : 0;
-            using (var f = Theme.UiSemi(10f))
+            using (var f = Theme.UiSemi(10f, s))
                 TextRenderer.DrawText(g, text, f, new Rectangle(S(32), 0, Width - S(40) - right, Height), Theme.Text, Ux.L);
             if (action == null) return;
             var r = ActionRect;
             Theme.Fill(g, r, hot ? Theme.AccentHover : Theme.Accent, r.Height / 2f);
-            using (var f = Theme.UiSemi(9f)) TextRenderer.DrawText(g, actionText ?? "", f, r, Theme.Ink, Ux.C);
+            using (var f = Theme.UiSemi(9f, s)) TextRenderer.DrawText(g, actionText ?? "", f, r, Theme.Ink, Ux.C);
         }
 
         protected override void Dispose(bool disposing)

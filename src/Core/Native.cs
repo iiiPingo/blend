@@ -30,9 +30,12 @@ namespace Blend
         [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
 
         // ---------------------------------------------------------------- window chrome and input
-        public const int WM_NCCALCSIZE = 0x0083, WM_WINDOWPOSCHANGED = 0x0047, WM_NCHITTEST = 0x0084, WM_NCLBUTTONDOWN = 0x00A1, WM_MOUSEACTIVATE = 0x0021, WM_PARENTNOTIFY = 0x0210;
+        public const int WM_NCCALCSIZE = 0x0083, WM_WINDOWPOSCHANGED = 0x0047, WM_NCHITTEST = 0x0084, WM_NCLBUTTONDOWN = 0x00A1, WM_MOUSEACTIVATE = 0x0021, WM_PARENTNOTIFY = 0x0210, WM_SYSCOMMAND = 0x0112;
         public const int HTTRANSPARENT = -1, HTCLIENT = 1, HTCAPTION = 2, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, MA_NOACTIVATE = 3;
         public const uint GW_HWNDNEXT = 2, GW_CHILD = 5;
+        public const uint SC_SIZE = 0xF000, SC_MOVE = 0xF010, SC_MINIMIZE = 0xF020, SC_MAXIMIZE = 0xF030, SC_CLOSE = 0xF060, SC_RESTORE = 0xF120;
+        public const uint MF_BYCOMMAND = 0x0000, MF_ENABLED = 0x0000, MF_GRAYED = 0x0001;
+        public const uint TPM_RIGHTBUTTON = 0x0002, TPM_RETURNCMD = 0x0100;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT { public int Left, Top, Right, Bottom; }
@@ -45,15 +48,31 @@ namespace Blend
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
         [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")] static extern int GetSystemMetricsForDpi(int index, uint dpi);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+        [DllImport("user32.dll")] public static extern bool EnableMenuItem(IntPtr hMenu, uint uIDEnableItem, uint uEnable);
+        [DllImport("user32.dll")] public static extern uint TrackPopupMenuEx(IntPtr hMenu, uint uFlags, int x, int y, IntPtr hwnd, IntPtr lptpm);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
 
         public static System.Drawing.Point LParamPoint(IntPtr l) { long v = (long)l; return new System.Drawing.Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF)); }
+        public static IntPtr MakeLParam(System.Drawing.Point p) => (IntPtr)unchecked(((p.Y & 0xFFFF) << 16) | (p.X & 0xFFFF));
+
+        static int MetricForDpi(int index, uint dpi)
+        {
+            try { return GetSystemMetricsForDpi(index, dpi); }
+            catch { return GetSystemMetrics(index); }
+        }
 
         // thickness of the (invisible) resize frame: SM_CXSIZEFRAME / SM_CYSIZEFRAME plus SM_CXPADDEDBORDER
         public static int FrameX => GetSystemMetrics(32) + GetSystemMetrics(92);
         public static int FrameY => GetSystemMetrics(33) + GetSystemMetrics(92);
+        public static int FrameXForDpi(uint dpi) => MetricForDpi(32, dpi) + MetricForDpi(92, dpi);
+        public static int FrameYForDpi(uint dpi) => MetricForDpi(33, dpi) + MetricForDpi(92, dpi);
+        public static int FrameXForDpi(IntPtr hwnd) => hwnd == IntPtr.Zero ? FrameX : FrameXForDpi(Dpi.DpiForWindow(hwnd));
+        public static int FrameYForDpi(IntPtr hwnd) => hwnd == IntPtr.Zero ? FrameY : FrameYForDpi(Dpi.DpiForWindow(hwnd));
 
         // recompute the frame after switching fullscreen (SWP_NOMOVE | NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED)
         public static void FrameChanged(IntPtr h) => SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
@@ -62,8 +81,27 @@ namespace Blend
         public static void StartSizeMove(IntPtr window, int hit)
         {
             ReleaseCapture();
+            if (GetForegroundWindow() != window) SetForegroundWindow(window);
             var p = System.Windows.Forms.Cursor.Position;
-            SendMessage(window, WM_NCLBUTTONDOWN, (IntPtr)hit, (IntPtr)((p.Y << 16) | (p.X & 0xFFFF)));
+            SendMessage(window, WM_NCLBUTTONDOWN, (IntPtr)hit, MakeLParam(p));
+        }
+
+        // show the normal Windows window menu (Restore, Move, Size, Minimize, Maximize, Close)
+        public static void ShowSystemMenu(IntPtr hwnd, System.Drawing.Point screenPt, bool maximized, bool fullscreen, bool mini)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            IntPtr menu = GetSystemMenu(hwnd, false);
+            if (menu == IntPtr.Zero) return;
+            bool fixedState = maximized || fullscreen;
+            EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | (maximized && !fullscreen ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | (fixedState ? MF_GRAYED : MF_ENABLED));
+            EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (fixedState ? MF_GRAYED : MF_ENABLED));
+            EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
+            EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (!fixedState && !mini ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
+            if (GetForegroundWindow() != hwnd) SetForegroundWindow(hwnd);
+            uint cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.X, screenPt.Y, hwnd, IntPtr.Zero);
+            if (cmd != 0) PostMessage(hwnd, WM_SYSCOMMAND, (IntPtr)cmd, IntPtr.Zero);
         }
 
         // the running Blend's main window (marked with a window property), or Zero

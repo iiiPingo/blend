@@ -16,8 +16,9 @@ namespace Blend
     sealed partial class MainForm : Form
     {
         readonly Settings st;
-        readonly float s;
+        float s;
         readonly VideoHost video = new VideoHost { Dock = DockStyle.Fill };
+        readonly EmptyView emptyView;
         readonly BottomBar bar;
         readonly TopBar top;
         readonly OverlayWindow barWin, topWin;
@@ -49,7 +50,9 @@ namespace Blend
         SeekThumbCache seekThumbs;
         CropOverlay cropOverlay;
         Smtc smtc;
-        string pendingFile, shownPath, stoppedAfterPath;
+        string pendingFile, shownPath, stoppedAfterPath, pendingResumePath;
+        double pendingResumePos;
+        bool fileLoadedForCurrent, playbackRestartedForCurrent;
         List<string> pendingSubs = new List<string>();
         PartsPopup partsPop;
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
@@ -70,7 +73,7 @@ namespace Blend
         {
             st = settings;
             pendingFile = file;
-            using (var g = CreateGraphics()) s = g.DpiX / 96f;
+            s = Dpi.Primary;
             Text = "Blend";
             BackColor = Theme.Bg;
             AutoScaleMode = AutoScaleMode.None;
@@ -80,6 +83,7 @@ namespace Blend
             Icon = Logo.MakeIcon(S(32)) ?? Icon;
             history = new EditHistory(timeline);
             resumeStore.Load(Paths.Resume);
+            emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true };
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
@@ -95,12 +99,15 @@ namespace Blend
             ApplyBarSettings();
             appliedLook = Look;
             Controls.Add(video);
+            Controls.Add(emptyView);
             Controls.Add(setup);
+            emptyView.BringToFront();
             PlaceWindow();
             WireBar();
             WireTop();
             WireVideo();
-            foreach (Control c in new Control[] { bar, top })
+            WireEmpty();
+            foreach (Control c in new Control[] { bar, top, emptyView })
             {
                 c.AllowDrop = true;
                 c.DragEnter += (o, e) => OnDragEnter(e);
@@ -143,6 +150,18 @@ namespace Blend
             setupShowing = on;
             setup.Visible = on;
             if (on) setup.BringToFront();
+            SyncEmptyView();
+        }
+
+        void SyncEmptyView()
+        {
+            if (emptyView == null) return;
+            bool show = !setupShowing && (player == null || !player.State.HasFile);
+            if (emptyView.Visible != show)
+            {
+                emptyView.Visible = show;
+                if (show) emptyView.BringToFront();
+            }
         }
 
         static string Short(Exception ex)
@@ -182,6 +201,8 @@ namespace Blend
             if (st.BlackBars) _ = bars.SetAsync(true, video.Width, video.Height);   // remembered: applies when a file loads
             player.StateChanged += OnState;
             player.FileLoaded += OnFileLoaded;
+            player.PlaybackRestart += OnPlaybackRestart;
+            player.SeekCompleted += OnSeekCompleted;
             player.EndOfFile += OnEndOfFile;
             if (PlayerFactory == null) smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
             if (pendingFile != null) { var f = pendingFile; pendingFile = null; Open(f); }
@@ -200,7 +221,7 @@ namespace Blend
                 string name = ps.HasFile ? ps.Title ?? Path.GetFileName(ps.Path) : null;
                 bar.HasFile = ps.HasFile;
                 bar.Paused = ps.Paused || ps.Eof;
-                if (!bar.Seeking) bar.Position = ps.Position;
+                if (!bar.Seeking && !scrubber.Settling) bar.Position = ps.Position;
                 bar.Duration = ps.Duration;
                 if (!scrubber.MutedForScrub)
                 {
@@ -225,6 +246,8 @@ namespace Blend
             bool ass = Subtitles.AssSelected(ps);
             if (ass != assTrack) { assTrack = ass; Subtitles.Apply(player, st.Subs); }
             bar.Invalidate();
+            SyncEmptyView();
+            TryApplyPendingResume();
             bool nowPaused = ps.Paused || ps.Eof;
             if (!lastPaused && nowPaused && ps.HasFile) SaveResumeProgress();
             lastPaused = nowPaused;
@@ -265,9 +288,10 @@ namespace Blend
         async void OnFileLoaded()
         {
             if (closing || player == null) return;
-            // read the new file's chapters and tracks now; their change notices may still be on the way
-            player.Refresh();
+            // For FakePlayer (tests), Refresh populates chapters/tracks; for MpvPlayer, EventLoop already ran Refresh on its background thread
+            if (PlayerFactory != null) player.Refresh();
             string loadedPath = player.State.Path;
+            fileLoadedForCurrent = true;
             markedFinishedForCurrent = false;
             wasEof = false;
             lastResumeSaveMs = Now;
@@ -286,33 +310,25 @@ namespace Blend
                     bool anySub = Tracks("sub").Count > 0;
                     player.Command("sub-add", matched, anySub ? "auto" : "select");
                     if (!anySub) player.Set("sub-visibility", "yes");
-                    player.Refresh();
+                    if (PlayerFactory != null) player.Refresh();
                 }
             }
             ApplyTrackPreference();
             if (subs.Count > 0) AddSubtitles(subs);        // dropped subtitles win over the preference
             if (st.AutoSyncSubs) _ = AutoSyncAfterLoad(loadedPath);
+            pendingResumePath = null;
             if (st.ResumePlayback && !string.IsNullOrEmpty(loadedPath))
             {
                 double? savedPos = resumeStore.GetPosition(loadedPath);
                 if (savedPos.HasValue && savedPos.Value >= ResumeStore.MinSaveSeconds &&
                     (player.State.Duration <= 0 || savedPos.Value < player.State.Duration - 1))
                 {
-                    player.Command("seek", savedPos.Value.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
-                    if (IsHandleCreated && Visible)
-                    {
-                        toast.Dismiss();
-                        string rp = loadedPath;
-                        skipToast.Pop(this, ToastArea(true), "Resumed at " + BottomBar.Time(savedPos.Value), "Start over",
-                            () =>
-                            {
-                                if (player?.State.Path == rp) player.Command("seek", "0", "absolute+exact");
-                                resumeStore.ClearPosition(rp);
-                            });
-                    }
+                    pendingResumePath = loadedPath;
+                    pendingResumePos = savedPos.Value;
                 }
             }
             OnState();
+            TryApplyPendingResume();
             if (bars != null && bars.On)
             {
                 // video size arrives just after file-loaded; give it a moment
@@ -320,6 +336,47 @@ namespace Blend
                 if (closing || player == null) return;
                 string msg = await bars.ApplyForCurrentAsync(video.Width, video.Height);
                 if (msg != null) ShowToast(msg);
+            }
+        }
+
+        void OnPlaybackRestart()
+        {
+            if (closing || player == null) return;
+            playbackRestartedForCurrent = true;
+            TryApplyPendingResume();
+        }
+
+        void OnSeekCompleted()
+        {
+            if (closing || player == null) return;
+            scrubber.OnSeekComplete(player, Now);
+        }
+
+        void TryApplyPendingResume()
+        {
+            if (closing || player == null || string.IsNullOrEmpty(pendingResumePath)) return;
+            if (!fileLoadedForCurrent || !playbackRestartedForCurrent) return;
+            var ps = player.State;
+            string curPath; double dur;
+            lock (ps) { curPath = ps.Path; dur = ps.Duration; }
+            if (!string.Equals(curPath, pendingResumePath, StringComparison.OrdinalIgnoreCase)) return;
+            if (dur <= 0) return;
+
+            double target = pendingResumePos;
+            string rp = pendingResumePath;
+            pendingResumePath = null;
+            if (target < ResumeStore.MinSaveSeconds || target >= dur - 1) return;
+
+            player.Command("seek", target.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
+            if (IsHandleCreated && Visible)
+            {
+                toast.Dismiss();
+                skipToast.Pop(this, ToastArea(true), "Resumed at " + BottomBar.Time(target), "Start over",
+                    () =>
+                    {
+                        if (player?.State.Path == rp) player.Command("seek", "0", "absolute+exact");
+                        resumeStore.ClearPosition(rp);
+                    });
             }
         }
 
@@ -419,6 +476,9 @@ namespace Blend
             SaveResumeProgress();
             scrubber.Cancel(player);
             CancelSeekThumbs();
+            pendingResumePath = null;
+            fileLoadedForCurrent = false;
+            playbackRestartedForCurrent = false;
             stoppedAfterPath = null;
             if (stopAfterCurrent) DisarmStopAfter(false);
             bars?.ResetForFile();
@@ -490,8 +550,7 @@ namespace Blend
         // ---------------------------------------------------------------- playback actions
         void TogglePause()
         {
-            if (player == null) return;
-            if (!player.State.HasFile) { OpenPicker(); return; }
+            if (player == null || !player.State.HasFile) return;
             if (player.State.Eof) { player.Command("seek", "0", "absolute"); player.Set("pause", "no"); return; }
             player.Command("cycle", "pause");
         }
@@ -515,8 +574,23 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- volume: keys and the wheel, shown by the small HUD
-        double CurrentVolume => double.TryParse(player.Get("volume"), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : player.State.Volume;
-        bool CurrentMute => player.Get("mute") is string m ? m == "yes" : player.State.Muted;
+        // Read cached State (updated by mpv observe) so the UI thread never blocks on mpv_get_property_string
+        double CurrentVolume
+        {
+            get
+            {
+                if (PlayerFactory != null && double.TryParse(player.Get("volume"), NumberStyles.Float, CultureInfo.InvariantCulture, out double v)) return v;
+                return player.State.Volume;
+            }
+        }
+        bool CurrentMute
+        {
+            get
+            {
+                if (PlayerFactory != null && player.Get("mute") is string m) return m == "yes";
+                return player.State.Muted;
+            }
+        }
 
         void ShowVolume(double volume, bool muted)
         {
@@ -714,7 +788,7 @@ namespace Blend
             bar.VolumeChange += v => { player?.Set("volume", v.ToString(CultureInfo.InvariantCulture)); if (bar.Muted && v > 0) player?.Set("mute", "no"); };
             bar.SeekStart += f => { if (player != null && player.State.Duration > 0) scrubber.Begin(player, f, Now); };
             bar.SeekMove += f => { if (player != null && player.State.Duration > 0) scrubber.Move(player, f, Now); };
-            bar.SeekEnd += f => { if (player != null && player.State.Duration > 0) scrubber.End(player, f); };
+            bar.SeekEnd += f => { if (player != null && player.State.Duration > 0) scrubber.End(player, f, Now); };
             bar.OpenFile += OpenPicker;
             bar.Anime4KMenu += a => OpenMenu("anime4k", a, go => Anime4KPage(go, null), 160);
             bar.CompareDown += () => anime?.BeginCompare();
@@ -744,8 +818,25 @@ namespace Blend
             top.Minimize += () => WindowState = FormWindowState.Minimized;
             top.MaximizeToggle += ToggleMaximize;
             top.CloseWindow += Close;
-            top.SizeMove += hit => { if (!fullscreen) { top.Calm(); Native.StartSizeMove(Handle, hit); } };
+            top.SizeMove += hit => { if (!fullscreen) { top.Calm(); Activate(); Native.StartSizeMove(Handle, hit); } };
+            top.SystemMenu += ShowWindowSystemMenu;
             top.Pressed += key => PopupMenu.CloseUnless(top, key);
+        }
+
+        void WireEmpty()
+        {
+            emptyView.BrowseClicked += OpenPicker;
+            emptyView.TopSizeMove += hit => { if (!fullscreen) { Activate(); Native.StartSizeMove(Handle, hit); } };
+            emptyView.TopMaximize += ToggleMaximize;
+            emptyView.TopSystemMenu += ShowWindowSystemMenu;
+            emptyView.ContextMenuWanted += ShowContextMenu;
+        }
+
+        void ShowWindowSystemMenu(Point screenPt)
+        {
+            PopupMenu.CloseCurrent();
+            Activate();
+            Native.ShowSystemMenu(Handle, screenPt, WindowState == FormWindowState.Maximized, fullscreen, miniMode);
         }
 
         void WireVideo()
@@ -777,9 +868,10 @@ namespace Blend
                 return;
             }
             swallowPress = false;
+            if (button == MouseButtons.Right) { swallowPress = true; ShowContextMenu(video.PointToScreen(p)); return; }
+            if (player?.State.HasFile != true) return;
             if (button == MouseButtons.Left) gestures.LeftDown(Now, p, clicks);
             else if (button == MouseButtons.XButton1 || button == MouseButtons.XButton2) gestures.SideDown();
-            else if (button == MouseButtons.Right) { swallowPress = true; ShowContextMenu(video.PointToScreen(p)); }
         }
 
         void VideoUp(MouseButtons button)
@@ -1311,6 +1403,8 @@ namespace Blend
             if (action == null) return false;
             if (action == "fullscreen") { ToggleFullscreen(); return true; }
             if (player == null || setupShowing) return false;
+            // With no media open, ONLY Ctrl+O (open) and Settings work; all playback/seek/volume keys do nothing
+            if (!player.State.HasFile && action != "open" && action != "settings") return false;
             // editor keys only mean something while it is open (Ctrl+Z in the player does nothing)
             if (!editMode && EditorOnly.Contains(action)) return false;
             RunAction(action);
@@ -1370,6 +1464,7 @@ namespace Blend
             if (closing) return;
             long now = Now;
             gestures.Tick(now);
+            scrubber.Tick(player, now);
             video.PassThrough();
             // the picture can move under the crop frame (mpv settles its layout a moment after a change)
             if (cropMode && cropOverlay != null && cropOverlay.Visible) cropOverlay.SetVideoBox(CurrentVideoDisplayRect());
@@ -1432,6 +1527,7 @@ namespace Blend
         // what the window tests look at
         public BottomBar BarForTest => bar;
         public TopBar TopForTest => top;
+        public EmptyView EmptyForTest => emptyView;
         public VideoHost VideoForTest => video;
         public OverlayWindow BarWindowForTest => barWin;
         public OverlayWindow TopWindowForTest => topWin;

@@ -8,7 +8,7 @@ namespace Blend
     // First-run card: logo, what's being fetched, a thin accent progress bar, Retry when something failed.
     sealed class SetupView : Control
     {
-        readonly float s;
+        float s;
         SetupProgress progress = new SetupProgress { Text = "Getting ready" };
         string error;
         bool retryHover;
@@ -22,6 +22,7 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
+        public void SetScale(float scale) { if (Math.Abs(s - scale) < 0.001f) return; s = scale; Invalidate(); }
 
         public void Show(SetupProgress p) { progress = p ?? progress; error = null; Invalidate(); }
         public void Fail(string message) { error = message; Invalidate(); }
@@ -39,10 +40,10 @@ namespace Blend
             Theme.Fill(g, c, Theme.Card, S(12));
             Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1), Theme.Hairline, S(12), Math.Max(1, s));
             Logo.Draw(g, new RectangleF(c.X + (c.Width - S(52)) / 2f, c.Y + S(22), S(52), S(52)));
-            using (var fTitle = Theme.UiSemi(12f))
+            using (var fTitle = Theme.UiSemi(12f, s))
                 TextRenderer.DrawText(g, error == null ? "Getting Blend ready" : "Setup didn't finish", fTitle,
                     new Rectangle(c.X, c.Y + S(84), c.Width, S(26)), Theme.Text, Ux.C);
-            using (var f = Theme.Ui(9.5f))
+            using (var f = Theme.Ui(9.5f, s))
             {
                 if (error == null)
                 {
@@ -68,7 +69,7 @@ namespace Blend
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
                     var r = RetryRect;
                     Theme.Fill(g, r, retryHover ? Theme.AccentHover : Theme.Accent, S(6));
-                    using (var fb = Theme.UiSemi(10f)) TextRenderer.DrawText(g, "Retry", fb, r, Theme.Ink, Ux.C);
+                    using (var fb = Theme.UiSemi(10f, s)) TextRenderer.DrawText(g, "Retry", fb, r, Theme.Ink, Ux.C);
                 }
             }
         }

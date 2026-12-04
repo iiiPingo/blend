@@ -9,8 +9,8 @@ namespace Blend
     // Non-activating and click-through; shows only the timestamp until frames are ready.
     sealed class SeekPreviewWindow : Form
     {
-        readonly float s;
-        readonly Font fTime;
+        float s;
+        Font fTime;
         Image thumb;
         string timeText = "";
 
@@ -24,7 +24,15 @@ namespace Blend
             TopMost = true;
             BackColor = Theme.MenuBack;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
-            fTime = Theme.UiSemi(8.75f);
+            fTime = Theme.UiSemi(8.75f, s);
+        }
+
+        public void SetScale(float scale)
+        {
+            if (Math.Abs(s - scale) < 0.001f) return;
+            s = scale;
+            fTime?.Dispose();
+            fTime = Theme.UiSemi(8.75f, s);
         }
 
         int S(float v) => (int)Math.Round(v * s);

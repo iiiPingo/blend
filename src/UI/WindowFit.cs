@@ -53,5 +53,25 @@ namespace Blend
             y = Math.Max(work.Top, Math.Min(work.Bottom - size.Height, y));
             return new Rectangle(x, y, size.Width, size.Height);
         }
+
+        // Rescale a saved window rectangle proportionally when moving to a monitor with different DPI / work area.
+        public static Rectangle RescaleRect(Rectangle rect, Rectangle fromWork, Rectangle toWork, float fromScale, float toScale, Size minSize)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0 || toWork.Width <= 0 || toWork.Height <= 0) return rect;
+            float ratio = fromScale > 0.1f && toScale > 0.1f ? toScale / fromScale : 1f;
+            int w = (int)Math.Round(rect.Width * ratio);
+            int h = (int)Math.Round(rect.Height * ratio);
+            w = Math.Max(minSize.Width, Math.Min(toWork.Width, w));
+            h = Math.Max(minSize.Height, Math.Min(toWork.Height, h));
+
+            double rx = fromWork.Width > rect.Width ? (rect.Left - fromWork.Left) / (double)(fromWork.Width - rect.Width) : 0.5;
+            double ry = fromWork.Height > rect.Height ? (rect.Top - fromWork.Top) / (double)(fromWork.Height - rect.Height) : 0.5;
+            rx = Math.Max(0, Math.Min(1, rx));
+            ry = Math.Max(0, Math.Min(1, ry));
+
+            int x = toWork.Left + (int)Math.Round(rx * Math.Max(0, toWork.Width - w));
+            int y = toWork.Top + (int)Math.Round(ry * Math.Max(0, toWork.Height - h));
+            return new Rectangle(x, y, w, h);
+        }
     }
 }

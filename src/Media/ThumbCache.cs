@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
@@ -12,6 +13,8 @@ using System.Threading.Tasks;
 
 namespace Blend
 {
+    enum VideoColorKind { Sdr, Hdr, DolbyVisionProfile5 }
+
     // Extracts 16:9 thumbnails via ffmpeg asynchronously and caches them under %TEMP%\Blend\thumbs.
     sealed class ThumbCache
     {
@@ -50,7 +53,7 @@ namespace Blend
                 if (fi.Exists) { sz = fi.Length; ticks = fi.LastWriteTimeUtc.Ticks; }
             }
             catch { }
-            return Path.Combine(CacheDir, KeyFor(videoPath, sz, ticks) + ".jpg");
+            return Path.Combine(CacheDir, KeyFor(videoPath, sz, ticks) + ".png");
         }
 
         public Image TryCached(string videoPath)
@@ -59,10 +62,10 @@ namespace Blend
             if (mem.TryGetValue(videoPath, out var img)) return img;
             try
             {
-                string jpg = CachePathFor(videoPath);
-                if (File.Exists(jpg))
+                string png = CachePathFor(videoPath);
+                if (File.Exists(png))
                 {
-                    var loaded = LoadSafe(jpg);
+                    var loaded = LoadSafe(png);
                     if (loaded != null) { mem[videoPath] = loaded; return loaded; }
                 }
             }
@@ -94,29 +97,30 @@ namespace Blend
                 try
                 {
                     if (ct.IsCancellationRequested) return (null, dur);
-                    string jpg = CachePathFor(videoPath);
-                    if (!File.Exists(jpg))
+                    string png = CachePathFor(videoPath);
+                    if (!File.Exists(png))
                     {
                         string ffmpeg = findFfmpeg?.Invoke();
                         if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return (null, dur);
                         Directory.CreateDirectory(CacheDir);
                         double seek = dur > 4 ? Math.Min(30, dur * 0.15) : Math.Max(0, dur * 0.25);
-                        string tmp = jpg + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp.jpg";
-                        try
+                        var color = SeekThumbCache.ProbeColorKind(ffmpeg, videoPath, ct);
+                        byte[] bytes = await Task.Run(() => SeekThumbCache.ExtractFramePng(ffmpeg, videoPath, seek, color, ct), ct).ConfigureAwait(false);
+                        if (bytes != null && SeekThumbCache.IsValidPngBytes(bytes))
                         {
-                            string args = "-nostdin -hide_banner -loglevel error -y -ss " + seek.ToString("0.##", CultureInfo.InvariantCulture) +
-                                " -i \"" + videoPath + "\" -frames:v 1 -vf \"scale=160:90:force_original_aspect_ratio=increase,crop=160:90\" -q:v 5 \"" + tmp + "\"";
-                            await Task.Run(() => RunFfmpeg(ffmpeg, args, ct), ct).ConfigureAwait(false);
-                            if (File.Exists(tmp) && new FileInfo(tmp).Length > 0)
+                            string tmp = png + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+                            try
                             {
-                                try { if (File.Exists(jpg)) File.Delete(jpg); File.Move(tmp, jpg); } catch { }
+                                File.WriteAllBytes(tmp, bytes);
+                                if (File.Exists(png)) File.Delete(png);
+                                File.Move(tmp, png);
                             }
+                            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
                         }
-                        finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
                     }
-                    if (File.Exists(jpg))
+                    if (File.Exists(png))
                     {
-                        var bmp = LoadSafe(jpg);
+                        var bmp = LoadSafe(png);
                         if (bmp != null) mem[videoPath] = bmp;
                         return (bmp, dur);
                     }
@@ -128,45 +132,35 @@ namespace Blend
             return (null, dur);
         }
 
-        static Image LoadSafe(string jpg)
+        static Image LoadSafe(string file)
         {
             try
             {
-                using (var fs = new FileStream(jpg, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (var raw = Image.FromStream(fs))
                     return new Bitmap(raw);
             }
             catch { return null; }
         }
-
-        static void RunFfmpeg(string exe, string args, CancellationToken ct)
-        {
-            var psi = new ProcessStartInfo(exe, args)
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
-            };
-            using (var p = Process.Start(psi))
-            using (ct.Register(() => { try { if (!p.HasExited) p.Kill(); } catch { } }))
-            {
-                p.StandardError.ReadToEndAsync();
-                p.StandardOutput.ReadToEnd();
-                if (!p.WaitForExit(10000)) { try { p.Kill(); } catch { } }
-            }
-        }
     }
 
-    // Generates a low-priority background strip of 16:9 seekbar preview frames (1 frame every 10s, 160x90)
-    // cached under %TEMP%\Blend\thumbs\seek-<hash>. Keyed by path, file size, and modified time.
+    // Generates a capped, low-priority background strip of 16:9 PNG seekbar preview frames (160x90)
+    // using fast container-indexed keyframe seeks and HDR tone-mapping, cached under %TEMP%\Blend\thumbs\seek2-<hash>.
+    // Never displays garbled frames: invalid or unsupported HDR/Dolby Vision frames return null (time-only preview).
     sealed class SeekThumbCache : IDisposable
     {
         public const double MinDuration = 60.0;
-        public const double IntervalSec = 10.0;
+        public const double BaseIntervalSec = 10.0;
+        public const int MaxFrames = 90;
         public const int ThumbW = 160, ThumbH = 90;
+        static readonly byte[] PngSig = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
         readonly Func<string> findFfmpeg;
         readonly object gate = new object();
         string readyPath;
-        string[] readyFiles = new string[0];
+        double readyInterval = BaseIntervalSec;
+        int readyCount;
+        readonly Dictionary<int, string> readyPaths = new Dictionary<int, string>();
         readonly Dictionary<int, Image> loaded = new Dictionary<int, Image>();
 
         public SeekThumbCache(Func<string> findFfmpeg)
@@ -183,27 +177,138 @@ namespace Blend
                 if (fi.Exists) { sz = fi.Length; ticks = fi.LastWriteTimeUtc.Ticks; }
             }
             catch { }
-            return Path.Combine(ThumbCache.CacheDir, "seek-" + ThumbCache.KeyFor(videoPath, sz, ticks));
+            return Path.Combine(ThumbCache.CacheDir, "seek2-" + ThumbCache.KeyFor(videoPath, sz, ticks));
         }
 
-        public static int NearestIndex(double seconds, int count, double interval = IntervalSec)
+        public static double IntervalFor(double duration)
+        {
+            if (duration <= 0) return BaseIntervalSec;
+            return Math.Max(BaseIntervalSec, Math.Ceiling(duration / MaxFrames));
+        }
+
+        public static int NearestIndex(double seconds, int count, double interval = BaseIntervalSec)
         {
             if (count <= 0) return -1;
             if (double.IsNaN(seconds) || seconds <= 0) return 0;
+            if (interval <= 0) interval = BaseIntervalSec;
             int idx = (int)Math.Round(seconds / interval);
             return Math.Max(0, Math.Min(count - 1, idx));
         }
 
-        public static string FfmpegArgs(string videoPath, string outPattern) =>
-            "-nostdin -hide_banner -loglevel error -threads 1 -skip_frame nokey -i \"" + videoPath +
-            "\" -vf \"fps=1/10:round=near:start_time=0,scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2\" -q:v 6 -f image2 \"" + outPattern + "\"";
+        public static VideoColorKind ClassifyColor(string probeText)
+        {
+            if (string.IsNullOrEmpty(probeText)) return VideoColorKind.Sdr;
+            string low = probeText.ToLowerInvariant();
+            bool hasDovi = low.Contains("dv_profile") || low.Contains("dovi configuration") || low.Contains("dolby vision");
+            if (hasDovi && (low.Contains("dv_profile=5") || low.Contains("dv_profile : 5") || low.Contains("dv_profile: 5")))
+                return VideoColorKind.DolbyVisionProfile5;
+            if (low.Contains("smpte2084") || low.Contains("arib-std-b67") || low.Contains("bt2020"))
+                return VideoColorKind.Hdr;
+            return VideoColorKind.Sdr;
+        }
+
+        public static string FilterFor(VideoColorKind kind)
+        {
+            switch (kind)
+            {
+                case VideoColorKind.Hdr:
+                    // Scale down to 160x90 first so CPU zscale + hable tonemap processes 14k pixels instead of 8.3M
+                    return "scale=160:90:force_original_aspect_ratio=decrease:flags=bilinear," +
+                           "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709," +
+                           "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," +
+                           "pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24";
+                case VideoColorKind.DolbyVisionProfile5:
+                    return "libplacebo=w=160:h=90:force_original_aspect_ratio=decrease:tonemapping=hable:colorspace=bt709:color_primaries=bt709:color_transfer=bt709:apply_dolbyvision=true," +
+                           "pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24";
+                default:
+                    return "scale=160:90:force_original_aspect_ratio=decrease:flags=bilinear," +
+                           "pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24";
+            }
+        }
+
+        public static string FrameFfmpegArgs(string videoPath, double seconds, VideoColorKind color) =>
+            "-nostdin -hide_banner -loglevel error -hwaccel none -threads 1 -err_detect +explode " +
+            "-ss " + Math.Max(0, seconds).ToString("0.##", CultureInfo.InvariantCulture) + " -noaccurate_seek " +
+            "-i \"" + videoPath + "\" -an -sn -dn -frames:v 1 -vf \"" + FilterFor(color) + "\" -c:v png -f image2pipe pipe:1";
+
+        // Retained for callers/tests inspecting single-pass args shape
+        public static string FfmpegArgs(string videoPath, string outPattern, VideoColorKind color = VideoColorKind.Sdr) =>
+            "-nostdin -hide_banner -loglevel error -hwaccel none -threads 1 -skip_frame nokey -i \"" + videoPath +
+            "\" -an -sn -dn -vf \"fps=1/10:round=near:start_time=0," + FilterFor(color) + "\" -c:v png -f image2 \"" + outPattern + "\"";
+
+        public static bool IsValidPngBytes(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 64) return false;
+            for (int i = 0; i < PngSig.Length; i++)
+                if (bytes[i] != PngSig[i]) return false;
+            try
+            {
+                using (var ms = new MemoryStream(bytes, false))
+                using (var img = Image.FromStream(ms, true, true))
+                    return img.Width == ThumbW && img.Height == ThumbH;
+            }
+            catch { return false; }
+        }
+
+        public static VideoColorKind ProbeColorKind(string ffmpegExe, string videoPath, CancellationToken ct)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(ffmpegExe);
+                string ffprobe = string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, "ffprobe.exe");
+                if (string.IsNullOrEmpty(ffprobe) || !File.Exists(ffprobe)) return VideoColorKind.Sdr;
+                var psi = new ProcessStartInfo(ffprobe,
+                    "-v error -select_streams v:0 -show_entries stream=color_transfer,color_primaries,color_space,pix_fmt:stream_side_data=dv_profile,side_data_type -of default=noprint_wrappers=1 \"" + videoPath + "\"")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                using (var p = Process.Start(psi))
+                using (ct.Register(() => { try { if (!p.HasExited) p.Kill(); } catch { } }))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(4000)) { try { p.Kill(); } catch { } return VideoColorKind.Sdr; }
+                    return ClassifyColor(output);
+                }
+            }
+            catch { return VideoColorKind.Sdr; }
+        }
+
+        public static byte[] ExtractFramePng(string ffmpegExe, string videoPath, double seconds, VideoColorKind color, CancellationToken ct)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(ffmpegExe, FrameFfmpegArgs(videoPath, seconds, color))
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                using (var p = Process.Start(psi))
+                using (ct.Register(() => { try { if (!p.HasExited) p.Kill(); } catch { } }))
+                {
+                    try { p.PriorityClass = ProcessPriorityClass.Idle; }
+                    catch { try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { } }
+                    var errTask = p.StandardError.ReadToEndAsync();
+                    using (var ms = new MemoryStream())
+                    {
+                        p.StandardOutput.BaseStream.CopyTo(ms);
+                        if (!p.WaitForExit(6000)) { try { p.Kill(); } catch { } return null; }
+                        if (p.ExitCode != 0) return null;
+                        var data = ms.ToArray();
+                        return IsValidPngBytes(data) ? data : null;
+                    }
+                }
+            }
+            catch { return null; }
+        }
 
         public void Reset()
         {
             lock (gate)
             {
                 readyPath = null;
-                readyFiles = new string[0];
+                readyCount = 0;
+                readyInterval = BaseIntervalSec;
+                readyPaths.Clear();
                 foreach (var img in loaded.Values) { try { img.Dispose(); } catch { } }
                 loaded.Clear();
             }
@@ -212,29 +317,41 @@ namespace Blend
         public bool IsReadyFor(string videoPath)
         {
             lock (gate)
-                return !string.IsNullOrEmpty(videoPath) && string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase) && readyFiles.Length > 0;
+                return !string.IsNullOrEmpty(videoPath) && string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase) && readyPaths.Count > 0;
         }
 
         public Image GetFrame(string videoPath, double seconds)
         {
             if (string.IsNullOrEmpty(videoPath)) return null;
+            string fileToLoad = null;
+            int idx;
             lock (gate)
             {
-                if (!string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase) || readyFiles.Length == 0)
+                if (!string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase) || readyCount <= 0)
                     return null;
-                int idx = NearestIndex(seconds, readyFiles.Length);
-                if (idx < 0 || idx >= readyFiles.Length) return null;
+                idx = NearestIndex(seconds, readyCount, readyInterval);
+                if (idx < 0) return null;
                 if (loaded.TryGetValue(idx, out var cached)) return cached;
-                var bmp = LoadSafeImg(readyFiles[idx]);
-                if (bmp != null)
+                if (!readyPaths.TryGetValue(idx, out fileToLoad)) return null;
+            }
+
+            // Decode PNG outside lock so background writer and UI never contend
+            var bmp = LoadSafeImg(fileToLoad);
+            if (bmp == null) return null;
+            lock (gate)
+            {
+                if (!string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (loaded.Count > 64)
-                    {
-                        foreach (var old in loaded.Values) { try { old.Dispose(); } catch { } }
-                        loaded.Clear();
-                    }
-                    loaded[idx] = bmp;
+                    bmp.Dispose();
+                    return null;
                 }
+                if (loaded.TryGetValue(idx, out var existing)) { bmp.Dispose(); return existing; }
+                if (loaded.Count > 64)
+                {
+                    foreach (var old in loaded.Values) { try { old.Dispose(); } catch { } }
+                    loaded.Clear();
+                }
+                loaded[idx] = bmp;
                 return bmp;
             }
         }
@@ -246,91 +363,139 @@ namespace Blend
             string done = Path.Combine(dir, "done.txt");
             if (File.Exists(done))
             {
+                double cachedInterval = BaseIntervalSec;
+                try
+                {
+                    string txt = File.ReadAllText(done).Trim();
+                    if (double.TryParse(txt, NumberStyles.Float, CultureInfo.InvariantCulture, out double iv) && iv > 0) cachedInterval = iv;
+                }
+                catch { }
                 var existing = ListFrames(dir);
-                if (existing.Length > 0) { SetReady(videoPath, existing); return true; }
+                if (existing.Count > 0)
+                {
+                    SetReady(videoPath, cachedInterval, Math.Max(existing.Count, (int)Math.Ceiling(duration / cachedInterval)), existing);
+                    return true;
+                }
             }
 
             string ffmpeg = findFfmpeg?.Invoke();
             if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return false;
 
-            string tmpDir = dir + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+            double interval = IntervalFor(duration);
+            int total = Math.Max(1, Math.Min(MaxFrames, (int)Math.Ceiling(duration / interval)));
+
             try
             {
-                Directory.CreateDirectory(tmpDir);
-                string pattern = Path.Combine(tmpDir, "f%04d.jpg");
-                await Task.Run(() => RunLowPriority(ffmpeg, FfmpegArgs(videoPath, pattern), ct), ct).ConfigureAwait(false);
+                var color = await Task.Run(() => ProbeColorKind(ffmpeg, videoPath, ct), ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) return false;
 
-                var generated = ListFrames(tmpDir);
-                if (generated.Length == 0) return false;
-
                 Directory.CreateDirectory(dir);
-                foreach (var src in generated)
+                lock (gate)
                 {
-                    string dst = Path.Combine(dir, Path.GetFileName(src));
-                    try { if (File.Exists(dst)) File.Delete(dst); File.Move(src, dst); } catch { }
+                    foreach (var img in loaded.Values) { try { img.Dispose(); } catch { } }
+                    loaded.Clear();
+                    readyPath = videoPath;
+                    readyInterval = interval;
+                    readyCount = total;
+                    readyPaths.Clear();
                 }
-                File.WriteAllText(done, IntervalSec.ToString(CultureInfo.InvariantCulture));
-                var finalFiles = ListFrames(dir);
-                if (finalFiles.Length > 0) { SetReady(videoPath, finalFiles); return true; }
+
+                int okCount = 0;
+                int consecutiveFailures = 0;
+                for (int i = 0; i < total; i++)
+                {
+                    if (ct.IsCancellationRequested) return false;
+                    double sec = Math.Min(Math.Max(0, duration - 1), i * interval);
+                    string dst = Path.Combine(dir, "f" + (i + 1).ToString("0000", CultureInfo.InvariantCulture) + ".png");
+                    if (!File.Exists(dst))
+                    {
+                        byte[] png = await Task.Run(() => ExtractFramePng(ffmpeg, videoPath, sec, color, ct), ct).ConfigureAwait(false);
+                        if (ct.IsCancellationRequested) return false;
+                        if (png != null)
+                        {
+                            consecutiveFailures = 0;
+                            string tmp = dst + ".tmp";
+                            try
+                            {
+                                File.WriteAllBytes(tmp, png);
+                                if (File.Exists(dst)) File.Delete(dst);
+                                File.Move(tmp, dst);
+                            }
+                            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+                        }
+                        else
+                        {
+                            consecutiveFailures++;
+                            // Unsupported codec / DoVi Profile 5 without Vulkan: stop early and show time-only
+                            if (okCount == 0 && consecutiveFailures >= 3) return false;
+                            continue;
+                        }
+                    }
+
+                    if (File.Exists(dst))
+                    {
+                        okCount++;
+                        lock (gate)
+                        {
+                            if (string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase))
+                                readyPaths[i] = dst;
+                        }
+                    }
+
+                    // Gentle yield between frames so 4K playback stays silky smooth
+                    await Task.Delay(50, ct).ConfigureAwait(false);
+                }
+
+                if (okCount > 0 && !ct.IsCancellationRequested)
+                {
+                    try { File.WriteAllText(done, interval.ToString("0.##", CultureInfo.InvariantCulture)); } catch { }
+                    return true;
+                }
             }
             catch (OperationCanceledException) { }
             catch { }
-            finally
-            {
-                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
-            }
             return false;
         }
 
-        void SetReady(string path, string[] files)
+        void SetReady(string path, double interval, int count, Dictionary<int, string> files)
         {
             lock (gate)
             {
                 foreach (var img in loaded.Values) { try { img.Dispose(); } catch { } }
                 loaded.Clear();
                 readyPath = path;
-                readyFiles = files;
+                readyInterval = interval;
+                readyCount = count;
+                readyPaths.Clear();
+                foreach (var kv in files) readyPaths[kv.Key] = kv.Value;
             }
         }
 
-        static string[] ListFrames(string dir)
+        static Dictionary<int, string> ListFrames(string dir)
         {
+            var map = new Dictionary<int, string>();
             try
             {
-                var files = Directory.GetFiles(dir, "f*.jpg");
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-                return files;
+                foreach (var f in Directory.GetFiles(dir, "f*.png"))
+                {
+                    string stem = Path.GetFileNameWithoutExtension(f);
+                    if (stem.Length > 1 && int.TryParse(stem.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int num) && num >= 1)
+                        map[num - 1] = f;
+                }
             }
-            catch { return new string[0]; }
+            catch { }
+            return map;
         }
 
-        static Image LoadSafeImg(string jpg)
+        static Image LoadSafeImg(string png)
         {
             try
             {
-                using (var fs = new FileStream(jpg, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var fs = new FileStream(png, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (var raw = Image.FromStream(fs))
-                    return new Bitmap(raw);
+                    return raw.Width == ThumbW && raw.Height == ThumbH ? new Bitmap(raw) : null;
             }
             catch { return null; }
-        }
-
-        static void RunLowPriority(string exe, string args, CancellationToken ct)
-        {
-            var psi = new ProcessStartInfo(exe, args)
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
-            };
-            using (var p = Process.Start(psi))
-            using (ct.Register(() => { try { if (!p.HasExited) p.Kill(); } catch { } }))
-            {
-                try { p.PriorityClass = ProcessPriorityClass.Idle; }
-                catch { try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { } }
-                p.StandardError.ReadToEndAsync();
-                p.StandardOutput.ReadToEnd();
-                if (!p.WaitForExit(120000)) { try { p.Kill(); } catch { } }
-            }
         }
 
         public void Dispose() => Reset();

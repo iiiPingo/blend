@@ -128,7 +128,7 @@ namespace Blend
     // A small dark label for the button under the mouse (the native tooltip is a light box)
     sealed class HintWindow : Form
     {
-        readonly float s;
+        float s;
         readonly Timer delay = new Timer { Interval = 450 };
         Control target;
         Rectangle anchor;
@@ -148,6 +148,7 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
+        public void SetScale(float scale) { s = scale; }
         protected override bool ShowWithoutActivation => true;
 
         protected override CreateParams CreateParams
@@ -184,7 +185,7 @@ namespace Blend
         void Pop()
         {
             if (target == null || target.IsDisposed || !target.Visible) return;
-            using (var f = Theme.Ui(9f))
+            using (var f = Theme.Ui(9f, s))
                 Size = new Size(TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20), S(28));
             var r = target.RectangleToScreen(anchor);
             var wa = Screen.FromRectangle(r).WorkingArea;
@@ -197,7 +198,7 @@ namespace Blend
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(Theme.MenuBack);
-            using (var f = Theme.Ui(9f)) TextRenderer.DrawText(e.Graphics, text ?? "", f, ClientRectangle, Theme.Text, Ux.C);
+            using (var f = Theme.Ui(9f, s)) TextRenderer.DrawText(e.Graphics, text ?? "", f, ClientRectangle, Theme.Text, Ux.C);
         }
 
         protected override void Dispose(bool disposing)

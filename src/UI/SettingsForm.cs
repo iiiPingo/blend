@@ -190,13 +190,13 @@ namespace Blend
                 f = form;
                 s = form.s;
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-                fTitle = Theme.UiSemi(13f);
-                fHead = Theme.UiSemi(10.5f);
-                fBody = Theme.Ui(9.75f);
-                fSmall = Theme.Ui(8.75f);
-                fBold = Theme.UiSemi(9.5f);
-                fGlyph = Theme.Icons(7.5f);
-                fNav = Theme.UiSemi(9.75f);
+                fTitle = Theme.UiSemi(13f, s);
+                fHead = Theme.UiSemi(10.5f, s);
+                fBody = Theme.Ui(9.75f, s);
+                fSmall = Theme.Ui(8.75f, s);
+                fBold = Theme.UiSemi(9.5f, s);
+                fGlyph = Theme.Icons(7.5f, s);
+                fNav = Theme.UiSemi(9.75f, s);
                 sc = new SmoothScroller(this, () => contentHeight - Height) { S = v => S(v) };
             }
 

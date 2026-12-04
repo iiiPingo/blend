@@ -17,7 +17,7 @@ namespace Blend
     // layout, moves it with the picture. The live size is in real pixels of the export.
     sealed class CropOverlay : Form
     {
-        readonly float s;
+        float s;
         readonly Dictionary<string, Rectangle> pillHits = new Dictionary<string, Rectangle>();
 
         CropHandle hoverHandle = CropHandle.None, dragHandle = CropHandle.None;
@@ -42,6 +42,7 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
+        public void SetScale(float scale) { if (Math.Abs(s - scale) < 0.001f) return; s = scale; if (IsHandleCreated && Visible) RedrawLayered(); }
         public bool Dragging => dragHandle != CropHandle.None;
         public RectangleF Crop => norm;
         public CropRect PixelCrop => EditCrop.ToPixels(norm, pixW, pixH);
@@ -354,7 +355,7 @@ namespace Blend
 
             // Live pixel-size badge
             string sizeText = pixelCrop.W + "x" + pixelCrop.H;
-            using (var fSize = Theme.UiSemi(9f))
+            using (var fSize = Theme.UiSemi(9f, s))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             {
                 int tw = (int)Math.Ceiling(g.MeasureString(sizeText, fSize).Width) + S_(18);
@@ -373,7 +374,7 @@ namespace Blend
             Theme.Fill(g, strip, Color.FromArgb(242, Theme.Bar), strip.Height / 2f);
             Theme.Stroke(g, strip, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, strip.Height / 2f, Math.Max(1, s));
 
-            using (var fBtn = Theme.UiSemi(8.75f))
+            using (var fBtn = Theme.UiSemi(8.75f, s))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             {
                 foreach (var it in pills)

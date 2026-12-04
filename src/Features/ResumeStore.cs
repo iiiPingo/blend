@@ -45,7 +45,13 @@ namespace Blend
             catch { return -1; }
         }
 
-        static string NormalizePath(string path) => (path ?? "").Trim().ToLowerInvariant();
+        static string NormalizePath(string path)
+        {
+            string p = (path ?? "").Trim();
+            if (p.Length == 0) return "";
+            try { p = Path.GetFullPath(p); } catch { }
+            return p.ToLowerInvariant();
+        }
         static string MakeKey(string path, long sizeBytes) => NormalizePath(path) + "|" + sizeBytes.ToString(CultureInfo.InvariantCulture);
 
         public static bool IsFinished(double position, double duration, IList<SkipSegment> segments)

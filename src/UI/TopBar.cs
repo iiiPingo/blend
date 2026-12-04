@@ -10,11 +10,13 @@ namespace Blend
     // Settings and the window buttons. Empty space drags the window, a double click maximizes.
     sealed class TopBar : Control
     {
-        readonly float s;
-        readonly Font fTitle, fIcon, fChrome;
+        float s;
+        Font fTitle, fIcon, fChrome;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
         readonly HintWindow hint;
         string hover, pressed;
+        bool captionDown;
+        Point captionOrigin;
 
         public string Title;                        // null = no video
         public bool Pinned, Mini, Maximized, Fullscreen, StopAfterCurrent;
@@ -22,6 +24,7 @@ namespace Blend
         public event Action PinToggle, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
         public event Action<Rectangle> PinMenu;
         public event Action<int> SizeMove;          // a WM_NCHITTEST code: caption drag or a top resize edge
+        public event Action<Point> SystemMenu;      // right-click on empty space: screen coords
         public event Action<string> Pressed;        // any press (closes an open popup)
 
         public TopBar(float scale)
@@ -29,10 +32,26 @@ namespace Blend
             s = scale;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Height = S(BarHeight);
-            fTitle = Theme.UiSemi(9.5f);
-            fIcon = Theme.Icons(12f);
-            fChrome = Theme.Icons(7.5f);
+            BuildFonts();
             hint = new HintWindow(scale);
+        }
+
+        void BuildFonts()
+        {
+            fTitle?.Dispose(); fIcon?.Dispose(); fChrome?.Dispose();
+            fTitle = Theme.UiSemi(9.5f, s);
+            fIcon = Theme.Icons(12f, s);
+            fChrome = Theme.Icons(7.5f, s);
+        }
+
+        public void SetScale(float scale)
+        {
+            if (Math.Abs(s - scale) < 0.001f) return;
+            s = scale;
+            Height = S(BarHeight);
+            BuildFonts();
+            hint.SetScale(scale);
+            Invalidate();
         }
 
         public const int BarHeight = 44;
@@ -71,7 +90,7 @@ namespace Blend
             var tr = TitleRect;
             if (StopAfterCurrent && tr.Width > S(110))
             {
-                using (var fPill = Theme.UiSemi(8f))
+                using (var fPill = Theme.UiSemi(8f, s))
                 {
                     string pillText = "Stop after";
                     int pw = TextRenderer.MeasureText(pillText, fPill, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(16);
@@ -139,6 +158,16 @@ namespace Blend
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (captionDown)
+            {
+                if (Math.Abs(e.X - captionOrigin.X) > 3 || Math.Abs(e.Y - captionOrigin.Y) > 3)
+                {
+                    captionDown = false;
+                    Capture = false;
+                    if (!Fullscreen) SizeMove?.Invoke(Native.HTCAPTION);
+                }
+                return;
+            }
             int edge = EdgeAt(e.Location);
             string h = edge != 0 ? null : HitAt(e.Location);
             Cursor = edge == Native.HTTOPLEFT ? Cursors.SizeNWSE : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW : edge == Native.HTTOP ? Cursors.SizeNS : h != null ? Cursors.Hand : Cursors.Default;
@@ -164,13 +193,19 @@ namespace Blend
             int edge = EdgeAt(e.Location);
             string h = edge != 0 ? null : HitAt(e.Location);
             Pressed?.Invoke(h);
-            if (e.Button == MouseButtons.Right) { if (h == "pin") PinMenu?.Invoke(hits["pin"]); return; }
+            if (e.Button == MouseButtons.Right)
+            {
+                if (h == "pin") PinMenu?.Invoke(hits["pin"]);
+                else if (h == null) SystemMenu?.Invoke(PointToScreen(e.Location));
+                return;
+            }
             if (e.Button != MouseButtons.Left) return;
-            if (edge != 0) { SizeMove?.Invoke(edge); return; }
+            if (edge != 0) { if (!Fullscreen) SizeMove?.Invoke(edge); return; }
             if (h == null)
             {
+                if (Fullscreen) return;
                 if (e.Clicks >= 2) { if (!Mini) MaximizeToggle?.Invoke(); }
-                else SizeMove?.Invoke(Native.HTCAPTION);
+                else { captionDown = true; captionOrigin = e.Location; Capture = true; }
                 return;
             }
             pressed = h;
@@ -180,6 +215,7 @@ namespace Blend
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (captionDown) { captionDown = false; if (Capture) Capture = false; return; }
             string was = pressed;
             pressed = null;
             Invalidate();
@@ -194,8 +230,14 @@ namespace Blend
             }
         }
 
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture) captionDown = false;
+        }
+
         // the window moved or the bar is going away: no leftover hint or highlight
-        public void Calm() { hint.Cancel(); hover = pressed = null; Invalidate(); }
+        public void Calm() { hint.Cancel(); hover = pressed = null; captionDown = false; Invalidate(); }
 
         // offscreen pictures: draw a button as hovered
         public void HoverForTest(string key) { hover = key; Invalidate(); }

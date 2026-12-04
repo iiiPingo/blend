@@ -9,6 +9,8 @@ namespace Blend
         PlayState State { get; }
         event Action StateChanged;          // on the UI thread, coalesced
         event Action FileLoaded;            // on the UI thread
+        event Action PlaybackRestart;       // on the UI thread (file ready / seek completed)
+        event Action SeekCompleted;         // on the UI thread (seek finished or failed)
         event Action EndOfFile;             // on the UI thread (natural end, not a stop)
 
         void Load(string path);
@@ -24,7 +26,7 @@ namespace Blend
     sealed class PlayState
     {
         public string Path, Title;
-        public bool Paused = true, Idle = true, Eof, Muted;
+        public bool Paused = true, Idle = true, Eof, Muted, Seeking;
         public double Position, Duration, Volume = 100, Speed = 1;
         public int VideoW, VideoH;
         public readonly List<double> Chapters = new List<double>();

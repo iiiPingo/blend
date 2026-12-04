@@ -28,9 +28,9 @@ namespace Blend
     {
         public const int HudWidth = 236, HudHeight = 40;
         const double HoldMs = 1000, FadeMs = 220, Full = 0.95;
-        readonly float s;
+        float s;
         readonly Timer timer = new Timer { Interval = 15 };
-        readonly Font fText, fIcon;
+        Font fText, fIcon;
         DateTime shownAt;
 
         public double Volume { get; private set; } = 100;
@@ -46,10 +46,21 @@ namespace Blend
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Card;
             Size = new Size(S(HudWidth), S(HudHeight));
-            fText = Theme.UiSemi(9.5f);
-            fIcon = Theme.Icons(11.5f);
+            fText = Theme.UiSemi(9.5f, s);
+            fIcon = Theme.Icons(11.5f, s);
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
             timer.Tick += (o, e) => Step();
+        }
+
+        public void SetScale(float scale)
+        {
+            if (Math.Abs(s - scale) < 0.001f) return;
+            s = scale;
+            fText?.Dispose(); fIcon?.Dispose();
+            fText = Theme.UiSemi(9.5f, s);
+            fIcon = Theme.Icons(11.5f, s);
+            Size = new Size(S(ZoomPercent >= 0 ? 128 : HudWidth), S(HudHeight));
+            Invalidate();
         }
 
         int S(float v) => (int)Math.Round(v * s);

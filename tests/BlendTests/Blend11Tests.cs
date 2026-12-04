@@ -15,51 +15,59 @@ namespace Blend
     {
         static void SeekScrubber_()
         {
-            // Paused scrub: silences audio (mute=yes, volume=0), throttles drag seeks, exact seek on release, restores exact mute & volume
+            // Single-in-flight scrub: silences audio during BOTH paused and playing scrubs,
+            // sends at most one seek in flight at a time, coalesces to latest position on seek completion,
+            // exact seek on release, and restores exact mute & volume afterwards.
             var p = new FakePlayer();
             p.State.Path = @"C:\v\clip.mp4"; p.State.Idle = false; p.State.Duration = 8.0; p.State.Paused = true; p.State.Volume = 82; p.State.Muted = false;
-            p.Props["pause"] = "yes"; p.Props["volume"] = "82"; p.Props["mute"] = "no";
 
             var sc = new SeekScrubber();
             sc.Begin(p, 0.5, 1000);
-            Ok(sc.Active && sc.MutedForScrub, "paused scrub activates and mutes");
+            Ok(sc.Active && sc.MutedForScrub && sc.SeekInFlight, "paused scrub activates, mutes, and marks seek in flight");
             Eq("yes", p.Get("mute"), "muted during paused scrub");
             Eq("0", p.Get("volume"), "volume zeroed during paused scrub");
             Eq("seek 4 absolute+keyframes", p.Log.Last(), "initial preview seek");
 
-            // Throttled moves (< 60ms) don't spam seeks
+            // While a seek is in flight, multiple moves do NOT queue extra seeks — only latest position is kept
             p.Log.Clear();
-            sc.Move(p, 0.7, 1020);
-            sc.Move(p, 0.8, 1050);
-            Eq(0, p.Log.Count, "moves inside throttle window are skipped");
+            sc.Move(p, 0.6, 1070);
+            sc.Move(p, 0.7, 1140);
+            sc.Move(p, 0.85, 1210);
+            Eq(0, p.Log.Count, "moves while seek is in flight do not queue extra seeks");
 
-            // Move past throttle fires one preview seek
-            sc.Move(p, 0.85, 1070);
-            Eq(1, p.Log.Count, "move past throttle sends one seek");
-            Eq("seek 6.8 absolute+keyframes", p.Log[0], "throttled preview seek at 85%");
+            // When mpv finishes the seek, exactly ONE seek for the latest position (0.85) is dispatched
+            sc.OnSeekComplete(p, 1250);
+            Eq(1, p.Log.Count, "seek completion dispatches latest pending position");
+            Eq("seek 6.8 absolute+keyframes", p.Log[0], "coalesced preview seek at 85%");
+            Ok(sc.SeekInFlight, "new seek is now in flight");
 
-            // Release sends exact seek and puts mute & volume back exactly as they were
+            // Release sends exact seek, sets Settling until seek completes, and puts mute & volume back
             p.Log.Clear();
-            sc.End(p, 0.88);
-            Ok(!sc.Active && !sc.MutedForScrub, "end clears active and mute state");
+            sc.End(p, 0.88, 1300);
+            Ok(!sc.Active && !sc.MutedForScrub && sc.Settling, "end clears active/mute and marks settling");
             Eq("seek 7.04 absolute+exact", p.Log.First(l => l.StartsWith("seek ")), "release does exact seek to 88% of 8s clip");
             Eq("82", p.Get("volume"), "original volume restored");
             Eq("no", p.Get("mute"), "original unmuted state restored");
+            sc.OnSeekComplete(p, 1350);
+            Ok(!sc.Settling, "seek completion clears settling");
 
             // Already muted at 50%: stays muted at 50% after release
-            p.Props["volume"] = "50"; p.Props["mute"] = "yes"; p.State.Muted = true; p.State.Volume = 50;
+            p.State.Muted = true; p.State.Volume = 50;
             sc.Begin(p, 0.25, 2000);
-            sc.End(p, 0.75);
+            sc.End(p, 0.75, 2100);
             Eq("50", p.Get("volume"), "previously muted volume restored");
             Eq("yes", p.Get("mute"), "previously muted flag stays muted");
 
-            // Playing scrub: does NOT mute audio
-            p.Props["pause"] = "no"; p.State.Paused = false; p.Props["mute"] = "no"; p.State.Muted = false; p.Props["volume"] = "100";
+            // Playing scrub ALSO silences audio during drag and restores exact mute/volume afterwards
+            p.State.Paused = false; p.State.Muted = false; p.State.Volume = 100;
             sc.Begin(p, 0.5, 3000);
-            Ok(sc.Active && !sc.MutedForScrub, "playing scrub does not mute");
-            Eq("no", p.Get("mute"), "mute untouched while playing");
-            sc.End(p, 0.6);
-            Eq("seek 4.8 absolute+exact", p.Log.Last(), "playing scrub also ends with exact seek");
+            Ok(sc.Active && sc.MutedForScrub, "playing scrub also mutes audio during drag");
+            Eq("yes", p.Get("mute"), "muted while dragging playing video");
+            Eq("0", p.Get("volume"), "volume zeroed while dragging playing video");
+            sc.End(p, 0.6, 3100);
+            Eq("100", p.Get("volume"), "playing scrub restores volume");
+            Eq("no", p.Get("mute"), "playing scrub restores mute");
+            Ok(p.Log.Contains("seek 4.8 absolute+exact"), "playing scrub ends with exact seek");
         }
 
         static void BlackBars11_()
@@ -389,8 +397,15 @@ namespace Blend
             Eq(9, SeekThumbCache.NearestIndex(500, 10), "clamps to last frame");
             Eq(-1, SeekThumbCache.NearestIndex(10, 0), "empty strip -> -1");
 
-            string ffa = SeekThumbCache.FfmpegArgs(@"C:\v\ep1.mkv", @"C:\t\f%04d.jpg");
-            Ok(ffa.Contains("-threads 1") && ffa.Contains("-skip_frame nokey") && ffa.Contains("fps=1/10") && ffa.Contains("160:90"), "seek preview ffmpeg args: " + ffa);
+            string ffa = SeekThumbCache.FrameFfmpegArgs(@"C:\v\ep1.mkv", 20, VideoColorKind.Sdr);
+            Ok(ffa.Contains("-hwaccel none") && ffa.Contains("-threads 1") && ffa.Contains("-noaccurate_seek") && ffa.Contains("-c:v png") && ffa.Contains("160:90"), "seek preview SDR ffmpeg args: " + ffa);
+            string ffaHdr = SeekThumbCache.FrameFfmpegArgs(@"C:\v\hdr.mkv", 20, VideoColorKind.Hdr);
+            Ok(ffaHdr.Contains("tonemap=tonemap=hable") && ffaHdr.Contains("zscale=t=linear") && ffaHdr.Contains("format=rgb24"), "seek preview HDR tonemap args: " + ffaHdr);
+            Eq(VideoColorKind.Hdr, SeekThumbCache.ClassifyColor("color_transfer=smpte2084\ncolor_primaries=bt2020\n"), "detects HDR10 PQ");
+            Eq(VideoColorKind.DolbyVisionProfile5, SeekThumbCache.ClassifyColor("side_data_type=DOVI configuration record\ndv_profile=5\n"), "detects DoVi Profile 5");
+            Eq(VideoColorKind.Sdr, SeekThumbCache.ClassifyColor("color_transfer=bt709\n"), "detects SDR");
+            Eq(18.0, SeekThumbCache.IntervalFor(1620), "27-min 4K video caps to 90 frames (18s interval)");
+            Ok(!SeekThumbCache.IsValidPngBytes(new byte[] { 1, 2, 3, 4 }), "rejects invalid PNG bytes");
 
             string shortVid = Path.Combine(sandbox, "short.mp4");
             File.WriteAllText(shortVid, "short video bytes");
@@ -399,22 +414,22 @@ namespace Blend
                 bool okShort = stc.PrepareAsync(shortVid, 45, CancellationToken.None).GetAwaiter().GetResult();
                 Ok(!okShort && stc.GetFrame(shortVid, 10) == null, "files under 1 minute are skipped");
 
-                // Pre-populated cached strip loads immediately without ffmpeg
+                // Pre-populated cached PNG strip loads immediately without ffmpeg
                 string longVid = Path.Combine(sandbox, "long.mp4");
                 File.WriteAllText(longVid, "long video bytes");
                 string stripDir = SeekThumbCache.StripDirFor(longVid);
                 Directory.CreateDirectory(stripDir);
                 using (var bmp = new Bitmap(160, 90))
                 {
-                    bmp.Save(Path.Combine(stripDir, "f0001.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg);
-                    bmp.Save(Path.Combine(stripDir, "f0002.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg);
+                    bmp.Save(Path.Combine(stripDir, "f0001.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    bmp.Save(Path.Combine(stripDir, "f0002.png"), System.Drawing.Imaging.ImageFormat.Png);
                 }
                 File.WriteAllText(Path.Combine(stripDir, "done.txt"), "10");
 
                 bool okCached = stc.PrepareAsync(longVid, 120, CancellationToken.None).GetAwaiter().GetResult();
-                Ok(okCached && stc.IsReadyFor(longVid), "loads existing cached strip");
+                Ok(okCached && stc.IsReadyFor(longVid), "loads existing cached PNG strip");
                 var frame = stc.GetFrame(longVid, 11);
-                Ok(frame != null && frame.Width == 160 && frame.Height == 90, "returns nearest 160x90 cached frame");
+                Ok(frame != null && frame.Width == 160 && frame.Height == 90, "returns nearest 160x90 cached PNG frame");
                 try { Directory.Delete(stripDir, true); } catch { }
             }
         }
@@ -466,6 +481,60 @@ namespace Blend
                 Ok(!f.StopAfterCurrentForTest && !f.TopForTest.StopAfterCurrent && !f.BarForTest.StopAfterCurrent, "disarms itself after episode ends");
                 Ok(!fake.Log.Any(l => l.StartsWith("load ")), "does not advance to ep2 when Stop after was armed");
                 Eq("yes", fake.Get("pause"), "stays paused at the end");
+            }
+            finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
+        }
+
+        static void StageAFollowUp_()
+        {
+            // ---- Multi-monitor WindowFit.RescaleRect
+            var fromWork = new Rectangle(0, 0, 2560, 1540);
+            var toWork = new Rectangle(2560, 0, 2560, 1400);
+            var scaled = WindowFit.RescaleRect(new Rectangle(640, 320, 1200, 750), fromWork, toWork, 1.5f, 1.0f, new Size(560, 360));
+            Eq(800, scaled.Width, "RescaleRect scales width proportionally across DPI (150% -> 100%)");
+            Eq(500, scaled.Height, "RescaleRect scales height proportionally across DPI");
+            Ok(toWork.Contains(scaled), "RescaleRect stays inside target monitor work area: " + scaled);
+
+            // ---- Native.MakeLParam handles negative multi-monitor coordinates cleanly
+            var negPt = new Point(-320, -140);
+            var lp = Native.MakeLParam(negPt);
+            Eq(negPt, Native.LParamPoint(lp), "MakeLParam/LParamPoint round-trips negative coords");
+
+            // ---- Empty screen + strict key guard + delayed PlaybackRestart resume
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            KeepAwake.SetOverride = flags => 0;
+            var fake = new FakePlayer { AutoPlaybackRestart = false };
+            var st = new Settings { Window = new Rectangle(120, 90, 1100, 680) };
+            var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) };
+            try
+            {
+                f.Show(); Pump(150);
+                Ok(f.EmptyForTest.Visible && !f.EmptyForTest.TabStop, "EmptyView is visible and non-focusable when no media is open");
+                Ok(f.EmptyForTest.BrowseRect.Width > 80 && f.EmptyForTest.BrowseRect.Height > 24, "EmptyView has a centred Browse button");
+
+                // Playback & arrow/modifier keys do NOTHING when no media is open (never open file picker)
+                fake.Log.Clear();
+                Ok(!f.HandleKey(Keys.Space), "Space ignored when no media open");
+                Ok(!f.HandleKey(Keys.Enter), "Enter ignored when no media open");
+                Ok(!f.HandleKey(Keys.Left), "Left ignored when no media open");
+                Ok(!f.HandleKey(Keys.Right), "Right ignored when no media open");
+                Ok(!f.HandleKey(Keys.Shift | Keys.Left), "Shift+Left ignored when no media open");
+                Ok(!f.HandleKey(Keys.Shift | Keys.Right), "Shift+Right ignored when no media open");
+                Ok(!f.HandleKey(Keys.Up), "Up ignored when no media open");
+                Eq(0, fake.Log.Count, "no mpv commands sent when no media open");
+
+                // Heavy file resume waits for BOTH FileLoaded AND PlaybackRestart + Duration > 0
+                f.ResumeForTest.SizeLookup = _ => 4_000_000_000L;
+                f.ResumeForTest.RecordProgress(@"C:\v\heavy4k.mkv", 612, 1620, null);
+                fake.State.Duration = 0;
+                fake.Log.Clear();
+                f.Open(@"C:\v\heavy4k.mkv"); Pump(60);
+                Ok(!fake.Log.Any(l => l.StartsWith("seek ")), "does not send resume seek before PlaybackRestart & duration");
+                Ok(!f.EmptyForTest.Visible, "EmptyView hides once a file opens");
+
+                fake.State.Duration = 1620;
+                fake.RaisePlaybackRestart(); Pump(60);
+                Ok(fake.Log.Contains("seek 612 absolute+exact"), "sends exact resume seek once PlaybackRestart + duration arrive");
             }
             finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
         }

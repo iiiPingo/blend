@@ -109,10 +109,10 @@ namespace Blend
             KeyPreview = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-            fItem = Theme.Ui(9.5f);
-            fSel = Theme.UiSemi(9.5f);
-            fSmall = Theme.Ui(8.5f);
-            fIcon = Theme.Icons(8f);
+            fItem = Theme.Ui(9.5f, s);
+            fSel = Theme.UiSemi(9.5f, s);
+            fSmall = Theme.Ui(8.5f, s);
+            fIcon = Theme.Icons(8f, s);
 
             sc = new SmoothScroller(this, () => ContentH - Height) { S = v => S(v) };
             fade.Tick += (o, e) =>
