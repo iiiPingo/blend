@@ -312,7 +312,7 @@ namespace Blend
             int NoteHeight(string text, int width) =>
                 TextRenderer.MeasureText(text ?? "", fSmall, new Size(Math.Max(S(80), width - S(32)), int.MaxValue), NoteFlags).Height + S(8);
 
-            const TextFormatFlags NoteFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            const TextFormatFlags NoteFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
 
             void DoLayout()
             {
@@ -386,6 +386,8 @@ namespace Blend
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Theme.Bg);
 
+                var area = Content;
+                g.SetClip(area);
                 for (int i = 0; i < cards.Count; i++)
                 {
                     var c = cards[i];
@@ -404,8 +406,8 @@ namespace Blend
                 foreach (var p in placed)
                     if (p.At.Bottom >= 0 && p.At.Top <= Height) DrawRow(g, p.Row, p.At);
 
-                var area = Content;
                 if (contentHeight > Height) sc.DrawBar(g);
+                g.ResetClip();
 
                 // the sidebar
                 using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, 0, 0, area.X, Height);

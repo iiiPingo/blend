@@ -8,16 +8,27 @@ namespace Blend
     {
         public PlayState State { get; } = new PlayState();
         public event Action StateChanged, FileLoaded, PlaybackRestart, SeekCompleted, EndOfFile;
+        public event Action<string> FileFailed;
         public readonly List<string> Log = new List<string>();
         public readonly Dictionary<string, string> Props = new Dictionary<string, string>();
         public RawFrame Frame;
         public string LastScreenshotMode;
         public string SubsAtScreenshot;
         public bool AutoPlaybackRestart = true;
+        public Func<string, string> FailLoad;
 
         public void Load(string path)
         {
             Log.Add("load " + path);
+            string err = FailLoad?.Invoke(path);
+            if (err != null)
+            {
+                State.Path = null;
+                State.Idle = true;
+                StateChanged?.Invoke();
+                FileFailed?.Invoke(err);
+                return;
+            }
             State.Path = path;
             State.Idle = false;
             FileLoaded?.Invoke();
@@ -32,6 +43,7 @@ namespace Blend
         public void Raise() { StateChanged?.Invoke(); EndOfFile?.Invoke(); }
         public void RaisePlaybackRestart() { PlaybackRestart?.Invoke(); SeekCompleted?.Invoke(); }
         public void RaiseSeekCompleted() { SeekCompleted?.Invoke(); }
+        public void RaiseFileFailed(string reason) { FileFailed?.Invoke(reason); }
         public void Dispose() { }
     }
 }

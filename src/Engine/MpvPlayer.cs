@@ -17,6 +17,7 @@ namespace Blend
         int statePosted;
         public PlayState State { get; } = new PlayState();
         public event Action StateChanged, FileLoaded, PlaybackRestart, SeekCompleted, EndOfFile;
+        public event Action<string> FileFailed;
         const ulong SeekReplyId = 0x5345454BUL; // "SEEK"
 
         // the options every Blend player starts with (kept in one list so the tests can check them)
@@ -144,9 +145,19 @@ namespace Blend
                     }
                     else if (id == LibMpv.EvEndFile)
                     {
-                        // mpv_event_end_file: int reason (0 = eof)
+                        // mpv_event_end_file: int reason (0 = eof, 4 = error), int error (mpv_error < 0)
                         IntPtr data = Marshal.ReadIntPtr(ev, 16);
-                        if (data != IntPtr.Zero && Marshal.ReadInt32(data) == 0) Post(() => EndOfFile?.Invoke());
+                        if (data != IntPtr.Zero)
+                        {
+                            int reason = Marshal.ReadInt32(data, 0);
+                            if (reason == 0) Post(() => EndOfFile?.Invoke());
+                            else if (reason == 4)
+                            {
+                                int err = Marshal.ReadInt32(data, 4);
+                                string msg = err < 0 ? LibMpv.Error(err) : "could not open file";
+                                Post(() => FileFailed?.Invoke(msg));
+                            }
+                        }
                     }
                 }
             }

@@ -1108,5 +1108,170 @@ namespace Blend
                 Ok(pp.ClientSize.Width > w1, "PartsPopup widens at 1.5x");
             }
         }
+
+        static void QueueReliability_()
+        {
+            // 1. GDI text clipping flags & Ux.R EndEllipsis
+            Ok((Ux.L & TextFormatFlags.PreserveGraphicsClipping) != 0, "Ux.L preserves graphics clipping");
+            Ok((Ux.R & TextFormatFlags.PreserveGraphicsClipping) != 0, "Ux.R preserves graphics clipping");
+            Ok((Ux.C & TextFormatFlags.PreserveGraphicsClipping) != 0, "Ux.C preserves graphics clipping");
+            Ok((Ux.R & TextFormatFlags.EndEllipsis) != 0, "Ux.R has EndEllipsis");
+
+            // 2. Header & row layout math across DPI scales + long GUID filenames
+            var q37 = new UpNextQueue();
+            string guidName = "6DF1C2DD-48B4-43CD-AFD0-2314F81A2B3C-998877665544.mkv";
+            for (int i = 1; i <= 37; i++)
+            {
+                string name = i == 19 ? guidName : "Show Name - " + i.ToString("00") + " (1080p).mkv";
+                string p = Path.Combine(@"C:\v37", name);
+                var parsed = EpisodeParser.Parse(p);
+                q37.Items.Add(new QueueItem
+                {
+                    Path = p,
+                    Title = parsed.CleanTitle,
+                    Badge = parsed.Badge,
+                    Duration = 612 + i * 7,
+                    IsCurrent = i == 19,
+                    Watched = i < 19,
+                });
+            }
+
+            foreach (float sc in new[] { 1.0f, 1.25f, 1.5f, 2.0f })
+            {
+                using (var qp = new QueuePopup(sc, q37, () => true, () => { }))
+                {
+                    qp.DisableAutoCloseForTest();
+                    var hdr = qp.ComputeHeaderLayout();
+                    Ok(!hdr.Title.IntersectsWith(hdr.Count), "header Title and Count do not overlap at " + sc + "x");
+                    Ok(!hdr.Count.IntersectsWith(hdr.AutoPlay), "header Count and AutoPlay do not overlap at " + sc + "x");
+                    Ok(!hdr.Title.IntersectsWith(hdr.AutoPlay), "header Title and AutoPlay do not overlap at " + sc + "x");
+                    Ok(hdr.AutoPlay.Right <= qp.ClientSize.Width, "header AutoPlay stays inside popup at " + sc + "x");
+                    Ok(hdr.AutoLabel.Right <= Math.Ceiling(hdr.AutoPill.Left), "Auto-play label does not overlap pill at " + sc + "x");
+
+                    var lr = qp.ListAreaForTest;
+                    var sampleRow = new Rectangle(lr.X, lr.Y, lr.Width - (int)Math.Round(10 * sc), (int)Math.Round(56 * sc));
+                    var rlGuid = qp.ComputeRowLayout(sampleRow, q37.Items[18]);
+                    Ok(rlGuid.Title.Right <= rlGuid.Del.Left, "long GUID title never runs under x button at " + sc + "x");
+                    Ok(!rlGuid.Thumb.IntersectsWith(rlGuid.Title), "thumb and title do not overlap at " + sc + "x");
+                    Ok(!rlGuid.Title.IntersectsWith(rlGuid.Del), "title and del do not overlap at " + sc + "x");
+
+                    var rlWatched = qp.ComputeRowLayout(sampleRow, q37.Items[0]);
+                    Ok(rlWatched.HasCheck, "watched row reserves checkmark space at " + sc + "x");
+                    Ok(rlWatched.Title.Right < rlWatched.CheckCenter.X, "watched title stops before checkmark at " + sc + "x");
+                    if (!rlWatched.Badge.IsEmpty)
+                        Ok(!rlWatched.Badge.IntersectsWith(rlWatched.Title), "badge and title do not overlap at " + sc + "x");
+                }
+            }
+
+            // 3. ScrollToCurrent brings Playing now fully into view for first, middle, and last items
+            using (var qp = new QueuePopup(1.25f, q37, () => true, () => { }))
+            {
+                qp.DisableAutoCloseForTest();
+                int rowH = (int)Math.Round(60 * 1.25f);
+                foreach (int idx in new[] { 0, 18, 36 })
+                {
+                    for (int i = 0; i < q37.Items.Count; i++) q37.Items[i].IsCurrent = i == idx;
+                    qp.ScrollToCurrent();
+                    var lr = qp.ListAreaForTest;
+                    int top = lr.Y + idx * rowH - qp.ScrollValue;
+                    int bot = top + rowH - (int)Math.Round(4 * 1.25f);
+                    Ok(top >= lr.Y && bot <= lr.Bottom, "Playing now row " + idx + " is fully inside list area (top=" + top + " bot=" + bot + " lr=" + lr.Y + ".." + lr.Bottom + ")");
+                }
+
+                // Optional screenshot capture of 37-video scrolled popup (for Stage A visual verification)
+                string snapPath = Environment.GetEnvironmentVariable("BLEND_QUEUE_SNAP");
+                if (!string.IsNullOrEmpty(snapPath))
+                {
+                    for (int i = 0; i < q37.Items.Count; i++) q37.Items[i].IsCurrent = i == 18;
+                    qp.ScrollToCurrent();
+                    // Nudge scroll slightly so the top visible row is half-clipped right under the header divider
+                    qp.ScrollToForTest(qp.ScrollValue + (int)Math.Round(24 * 1.25f));
+                    Directory.CreateDirectory(Path.GetDirectoryName(snapPath));
+                    qp.CreateControl();
+                    using (var bmp = new Bitmap(qp.ClientSize.Width, qp.ClientSize.Height))
+                    {
+                        qp.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                        bmp.Save(snapPath, System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
+            }
+
+            // 4. Index vs path hit handling: mutating queue.Items after hits are built still plays the originally hit path
+            var qMut = new UpNextQueue();
+            qMut.Sync(@"C:\qm\Ep 01.mkv", new[] { @"C:\qm\Ep 01.mkv", @"C:\qm\Ep 02.mkv", @"C:\qm\Ep 03.mkv" });
+            string playedPath = null;
+            using (var qp = new QueuePopup(1.0f, qMut, () => true, () => { }))
+            {
+                qp.DisableAutoCloseForTest();
+                qp.PlayVideo += p => playedPath = p;
+                var hp = qp.HitPaths;
+                Eq(@"C:\qm\Ep 02.mkv", hp["play:1"], "play:1 captured Ep 02 path");
+                // Mutate list before click resolves: remove Ep 01 so Ep 03 shifts into index 1
+                qMut.Remove(@"C:\qm\Ep 01.mkv");
+                Eq(@"C:\qm\Ep 03.mkv", qMut.Items[1].Path, "index 1 now holds Ep 03 after mutation");
+                qp.Press("play:1");
+                Eq(@"C:\qm\Ep 02.mkv", playedPath, "Press uses captured path (Ep 02), not stale index (Ep 03)");
+            }
+
+            // 5. Stale paths + Rescan + cross-folder items
+            string dirA = Path.Combine(sandbox, "qdirA");
+            string dirB = Path.Combine(sandbox, "qdirB");
+            Directory.CreateDirectory(dirA);
+            Directory.CreateDirectory(dirB);
+            string a1 = Path.Combine(dirA, "Ep 01.mkv");
+            string a2 = Path.Combine(dirA, "Ep 02.mkv");
+            string a3 = Path.Combine(dirA, "Ep 03.mkv");
+            string b1 = Path.Combine(dirB, "Bonus.mkv");
+            File.WriteAllText(a1, "x");
+            File.WriteAllText(a2, "x");
+            File.WriteAllText(b1, "x");
+
+            var qReal = new UpNextQueue();
+            qReal.Sync(a1);
+            qReal.UpdateMetadata(a1, 612, null);
+            qReal.Enqueue(new[] { b1 });
+            Eq(3, qReal.Items.Count, "folder A + dropped folder B item");
+
+            // Cross-folder click keeps the queue instead of wiping it to folder B
+            qReal.SetCurrent(b1);
+            Eq(3, qReal.Items.Count, "SetCurrent on dropped cross-folder item preserves queue");
+            Ok(qReal.Items.First(x => string.Equals(x.Path, b1, StringComparison.OrdinalIgnoreCase)).IsCurrent, "dropped item marked current");
+
+            // Delete a2 and add a3 on disk -> Rescan updates queue and preserves a1 duration
+            File.Delete(a2);
+            File.WriteAllText(a3, "x");
+            qReal.Rescan();
+            Ok(!qReal.Items.Any(x => string.Equals(x.Path, a2, StringComparison.OrdinalIgnoreCase)), "Rescan drops deleted file a2");
+            Ok(qReal.Items.Any(x => string.Equals(x.Path, a3, StringComparison.OrdinalIgnoreCase)), "Rescan picks up newly added file a3");
+            Eq(612.0, qReal.Items.First(x => string.Equals(x.Path, a1, StringComparison.OrdinalIgnoreCase)).Duration, "Rescan preserves cached metadata");
+
+            // 6. MainForm.OpenFromQueue missing file & mpv FileFailed recovery
+            var st = new Settings();
+            FakePlayer fp = null;
+            using (var f = new MainForm(st, null) { PlayerFactory = _ => fp = new FakePlayer() })
+            {
+                f.Show();
+                Pump(80);
+                f.Open(a1);
+                Pump(40);
+                fp.State.Position = 42.0;
+                fp.State.Duration = 600.0;
+                f.QueueForTest.Sync(a1, new[] { a1, a2, a3 });
+                Eq(3, f.QueueForTest.Items.Count, "queue seeded with a1, a2 (deleted), a3");
+
+                // Clicking deleted a2 removes it, rescans, keeps a1 playing
+                bool opened = f.OpenFromQueue(a2);
+                Ok(!opened, "OpenFromQueue returns false for missing file");
+                Eq(a1, fp.State.Path, "current video stays playing when queue target is missing");
+                Ok(!f.QueueForTest.Items.Any(x => string.Equals(x.Path, a2, StringComparison.OrdinalIgnoreCase)), "missing file removed from queue");
+
+                // Simulate mpv load error on a3: recovers back to a1 without wiping queue
+                fp.FailLoad = p => string.Equals(p, a3, StringComparison.OrdinalIgnoreCase) ? "file not found" : null;
+                f.Open(a3);
+                Pump(40);
+                Eq(a1, fp.State.Path, "FileFailed recovers back to previous video a1");
+                Ok(f.QueueForTest.Items.Count >= 2, "FileFailed never wipes the queue");
+            }
+        }
     }
 }

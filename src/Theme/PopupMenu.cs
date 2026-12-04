@@ -493,6 +493,7 @@ namespace Blend
             Theme.Fill(g, surface, Theme.MenuBack, rad);
 
             int active = hover >= 0 ? hover : keyIdx;
+            if (Scrollable) g.SetClip(new Rectangle(0, Pad, Width, Height - Pad * 2));
             for (int i = 0; i < items.Count; i++)
             {
                 var rr = RowRect(i);
@@ -502,7 +503,6 @@ namespace Blend
 
             if (Scrollable)
             {
-                g.SetClip(new Rectangle(0, Pad, Width, Height - Pad * 2));
                 sc.DrawBar(g);
                 g.ResetClip();
             }
@@ -528,7 +528,7 @@ namespace Blend
                     return;
                 case PopupKind.Note:
                     TextRenderer.DrawText(g, it.Text ?? "", fSmall, new Rectangle(rr.X + S(10), rr.Y + S(2), rr.Width - S(20), rr.Height), Theme.Dim,
-                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                     return;
                 case PopupKind.Back:
                     if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));

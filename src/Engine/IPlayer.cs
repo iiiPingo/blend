@@ -12,6 +12,7 @@ namespace Blend
         event Action PlaybackRestart;       // on the UI thread (file ready / seek completed)
         event Action SeekCompleted;         // on the UI thread (seek finished or failed)
         event Action EndOfFile;             // on the UI thread (natural end, not a stop)
+        event Action<string> FileFailed;    // on the UI thread (loadfile failed with reason)
 
         void Load(string path);
         void Command(params string[] args);

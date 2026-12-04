@@ -90,31 +90,67 @@ namespace Blend
         public readonly List<QueueItem> Items = new List<QueueItem>();
         readonly List<string> extraPaths = new List<string>();
         readonly HashSet<string> removedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string baseFolder;
 
         public string CurrentPath { get; private set; }
 
         public void Sync(string currentPath, IEnumerable<string> folderFilesOverride = null)
         {
             CurrentPath = currentPath;
-            var oldByPath = Items.ToDictionary(x => x.Path, x => x, StringComparer.OrdinalIgnoreCase);
+            if (folderFilesOverride == null && !string.IsNullOrEmpty(currentPath))
+            {
+                try { baseFolder = Path.GetDirectoryName(currentPath); }
+                catch { baseFolder = null; }
+            }
+            Rebuild(currentPath, folderFilesOverride, null);
+        }
+
+        public void Rescan(IEnumerable<string> folderFilesOverride = null, Func<string, bool> existsCheck = null)
+        {
+            string dir = !string.IsNullOrEmpty(baseFolder) ? baseFolder : null;
+            if (string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(CurrentPath))
+            {
+                try { dir = Path.GetDirectoryName(CurrentPath); }
+                catch { dir = null; }
+            }
+            if (folderFilesOverride == null && string.IsNullOrEmpty(dir) && extraPaths.Count == 0) return;
+
+            var check = existsCheck ?? (folderFilesOverride == null ? (Func<string, bool>)File.Exists : null);
+            if (check != null)
+            {
+                extraPaths.RemoveAll(ex => !string.Equals(ex, CurrentPath, StringComparison.OrdinalIgnoreCase) && !check(ex));
+            }
+            Rebuild(CurrentPath, folderFilesOverride, dir);
+        }
+
+        void Rebuild(string currentPath, IEnumerable<string> folderFilesOverride, string folderOverride)
+        {
+            var oldByPath = new Dictionary<string, QueueItem>(StringComparer.OrdinalIgnoreCase);
+            foreach (var it in Items)
+                if (!string.IsNullOrEmpty(it.Path) && !oldByPath.ContainsKey(it.Path))
+                    oldByPath[it.Path] = it;
 
             var candidates = new List<string>();
-            if (!string.IsNullOrEmpty(currentPath))
+            string dir = folderOverride;
+            if (string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(currentPath))
+            {
+                try { dir = Path.GetDirectoryName(currentPath); }
+                catch { dir = null; }
+            }
+
+            if (folderFilesOverride != null || !string.IsNullOrEmpty(dir))
             {
                 IEnumerable<string> raw = folderFilesOverride;
                 if (raw == null)
                 {
-                    try
-                    {
-                        string dir = Path.GetDirectoryName(currentPath);
-                        raw = !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? Directory.EnumerateFiles(dir) : new string[0];
-                    }
+                    try { raw = !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? Directory.EnumerateFiles(dir) : new string[0]; }
                     catch { raw = new string[0]; }
                 }
                 candidates.AddRange(FolderList.Sorted(raw));
-                if (!candidates.Any(p => string.Equals(p, currentPath, StringComparison.OrdinalIgnoreCase)))
-                    candidates.Add(currentPath);
             }
+
+            if (!string.IsNullOrEmpty(currentPath) && !candidates.Any(p => string.Equals(p, currentPath, StringComparison.OrdinalIgnoreCase)))
+                candidates.Add(currentPath);
 
             foreach (var ex in extraPaths)
                 if (!string.IsNullOrEmpty(ex) && !candidates.Any(p => string.Equals(p, ex, StringComparison.OrdinalIgnoreCase)))
@@ -134,6 +170,7 @@ namespace Blend
                     Badge = parsed.Badge,
                     Duration = prev?.Duration ?? 0,
                     Thumbnail = prev?.Thumbnail,
+                    Watched = prev?.Watched ?? false,
                     IsCurrent = isCur,
                 });
             }
@@ -149,15 +186,15 @@ namespace Blend
                 if (!extraPaths.Any(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase)))
                     extraPaths.Add(p);
             }
-            Sync(CurrentPath);
+            Rebuild(CurrentPath, null, baseFolder);
         }
 
         public void SetCurrent(string currentPath, double duration = 0)
         {
             if (!string.IsNullOrEmpty(currentPath)) removedPaths.Remove(currentPath);
-            bool sameFolder = !string.IsNullOrEmpty(CurrentPath) && !string.IsNullOrEmpty(currentPath) &&
-                string.Equals(Path.GetDirectoryName(CurrentPath), Path.GetDirectoryName(currentPath), StringComparison.OrdinalIgnoreCase);
-            if (!sameFolder || Items.Count == 0 || !Items.Any(i => string.Equals(i.Path, currentPath, StringComparison.OrdinalIgnoreCase)))
+            bool alreadyInQueue = !string.IsNullOrEmpty(currentPath) &&
+                Items.Any(i => string.Equals(i.Path, currentPath, StringComparison.OrdinalIgnoreCase));
+            if (Items.Count == 0 || !alreadyInQueue)
                 Sync(currentPath);
             else
             {

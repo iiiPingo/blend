@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -12,17 +13,34 @@ namespace Blend
     // episode badges, durations, click-to-play, remove, and Auto-play next toggle.
     sealed class QueuePopup : Form, IBlendPopup
     {
+        public struct HeaderRects
+        {
+            public Rectangle Title, Count, AutoPlay, AutoLabel;
+            public RectangleF AutoPill;
+        }
+
+        public struct RowRects
+        {
+            public Rectangle Row, Thumb, Badge, Title, Sub, Del;
+            public bool HasCheck;
+            public PointF CheckCenter;
+        }
+
+        const TextFormatFlags MeasureFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+
         float s;
         readonly UpNextQueue queue;
         readonly Func<bool> getAutoPlay;
         readonly Action toggleAutoPlay;
+        readonly HintWindow hint;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
         Font fTitle, fBody, fSmall, fBadge, fIcon;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+        readonly Dictionary<string, string> hitPaths = new Dictionary<string, string>();
 
         Control ownerCtrl;
-        string triggerId, hover;
+        string triggerId, hover, pressedKey, pressedPath;
         Rectangle anchor;
         bool closing, allowDeactivateClose = true, subMenuOpen;
 
@@ -45,6 +63,7 @@ namespace Blend
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
             BuildFonts();
+            hint = new HintWindow(scale);
 
             sc = new SmoothScroller(this, () => ContentH - ListRect().Height) { S = v => S(v) };
             fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
@@ -69,6 +88,7 @@ namespace Blend
             if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
             s = newScale;
             BuildFonts();
+            hint.SetScale(s);
             ResizeForItems();
             Invalidate();
         }
@@ -84,8 +104,88 @@ namespace Blend
         public string TriggerId => triggerId;
         public bool IsClosingOrDisposed => closing || IsDisposed;
         public IReadOnlyDictionary<string, Rectangle> Hits { get { BuildHits(); return hits; } }
+        public IReadOnlyDictionary<string, string> HitPaths { get { BuildHits(); return hitPaths; } }
+        public int ScrollValue => sc.Value;
+        public Rectangle ListAreaForTest => ListRect();
         public void DisableAutoCloseForTest() => allowDeactivateClose = false;
         public void Wheel(int delta) => sc.Wheel(delta, S(64));
+        public void ScrollToForTest(int value) { sc.JumpTo(value); Invalidate(); }
+
+        int MeasureTextW(string text, Font font) =>
+            string.IsNullOrEmpty(text) ? 0 : TextRenderer.MeasureText(text, font, Size.Empty, MeasureFlags).Width;
+
+        public HeaderRects ComputeHeaderLayout()
+        {
+            int padX = S(14);
+            int rightMargin = S(12);
+            int pillW = S(34), pillH = S(18);
+            int autoLabelW = MeasureTextW("Auto-play", fSmall) + S(2);
+            int autoW = Math.Min(Math.Max(S(72), autoLabelW + pillW + S(20)), Math.Max(S(72), Width - padX * 2));
+            var autoRect = new Rectangle(Width - rightMargin - autoW, S(8), autoW, S(28));
+            var autoPill = new RectangleF(autoRect.Right - S(6) - pillW, autoRect.Y + (autoRect.Height - pillH) / 2f, pillW, pillH);
+            int labelRight = (int)Math.Floor(autoPill.Left) - S(6);
+            var autoLabel = new Rectangle(autoRect.X + S(6), autoRect.Y, Math.Max(0, labelRight - (autoRect.X + S(6))), autoRect.Height);
+
+            int availLeft = Math.Max(0, autoRect.Left - S(8) - padX);
+            int titleW = Math.Min(MeasureTextW("Up next", fTitle) + S(2), availLeft);
+            var titleRect = new Rectangle(padX, S(10), titleW, S(24));
+
+            int countX = titleRect.Right + S(8);
+            int countW = Math.Max(0, autoRect.Left - S(8) - countX);
+            var countRect = new Rectangle(countX, S(10), countW, S(24));
+
+            return new HeaderRects
+            {
+                Title = titleRect,
+                Count = countRect,
+                AutoPlay = autoRect,
+                AutoLabel = autoLabel,
+                AutoPill = autoPill,
+            };
+        }
+
+        public RowRects ComputeRowLayout(Rectangle row, QueueItem it)
+        {
+            var thumbR = new Rectangle(row.X + S(10), row.Y + (row.Height - S(45)) / 2, S(80), S(45));
+            var delR = new Rectangle(row.Right - S(30), row.Y + (row.Height - S(24)) / 2, S(24), S(24));
+            int tx = thumbR.Right + S(10);
+            int rightLimit = delR.Left - S(4);
+            bool hasCheck = it != null && it.Watched;
+            PointF checkCenter = PointF.Empty;
+            if (hasCheck)
+            {
+                checkCenter = new PointF(rightLimit - S(10), row.Y + row.Height / 2f);
+                rightLimit -= S(22);
+            }
+            rightLimit = Math.Max(tx, rightLimit);
+
+            Rectangle badgeR = Rectangle.Empty;
+            int titleX = tx;
+            if (it != null && !string.IsNullOrEmpty(it.Badge))
+            {
+                int rawBadgeW = MeasureTextW(it.Badge, fBadge) + S(12);
+                int maxBadgeW = Math.Max(0, rightLimit - tx - S(24));
+                int badgeW = Math.Min(rawBadgeW, maxBadgeW);
+                if (badgeW >= S(16))
+                {
+                    badgeR = new Rectangle(tx, row.Y + S(10), badgeW, S(18));
+                    titleX = badgeR.Right + S(6);
+                }
+            }
+            var titleR = new Rectangle(titleX, row.Y + S(8), Math.Max(0, rightLimit - titleX), S(22));
+            var subR = new Rectangle(tx, row.Y + S(31), Math.Max(0, rightLimit - tx), S(18));
+            return new RowRects
+            {
+                Row = row,
+                Thumb = thumbR,
+                Badge = badgeR,
+                Title = titleR,
+                Sub = subR,
+                Del = delR,
+                HasCheck = hasCheck,
+                CheckCenter = checkCenter,
+            };
+        }
 
         public void ResizeForItems()
         {
@@ -99,8 +199,14 @@ namespace Blend
         {
             int idx = queue.Items.FindIndex(x => x.IsCurrent);
             var lr = ListRect();
-            if (idx >= 0 && ContentH > lr.Height)
-                sc.JumpTo(idx * RowH - (lr.Height - RowH) / 2);
+            if (idx < 0 || ContentH <= lr.Height) { sc.JumpTo(0); return; }
+            int rowTop = idx * RowH;
+            int maxScroll = Math.Max(0, ContentH - lr.Height);
+            int target = rowTop - Math.Max(0, (lr.Height - RowH) / 2);
+            target = Math.Max(0, Math.Min(maxScroll, target));
+            if (rowTop < target) target = rowTop;
+            if (rowTop + RowH > target + lr.Height) target = Math.Max(0, rowTop + RowH - lr.Height);
+            sc.JumpTo(target);
         }
 
         public void RefreshView()
@@ -160,6 +266,7 @@ namespace Blend
         {
             if (closing || IsDisposed) return;
             closing = true;
+            hint.Cancel();
             PopupMenu.NotifyClosed(this, ownerCtrl, triggerId);
             fade.Stop();
             Close();
@@ -180,7 +287,9 @@ namespace Blend
         void BuildHits()
         {
             hits.Clear();
-            hits["autoplay"] = new Rectangle(Width - S(150), S(8), S(138), S(28));
+            hitPaths.Clear();
+            var hdr = ComputeHeaderLayout();
+            hits["autoplay"] = hdr.AutoPlay;
             var lr = ListRect();
             int barPad = ContentH > lr.Height ? S(10) : 0;
             int y = lr.Y - sc.Value;
@@ -189,17 +298,22 @@ namespace Blend
                 var row = new Rectangle(lr.X, y, lr.Width - barPad, RowH - S(4));
                 if (row.Bottom >= lr.Y - RowH && row.Top <= lr.Bottom + RowH)
                 {
+                    string path = queue.Items[i].Path;
                     var del = new Rectangle(row.Right - S(30), row.Y + (row.Height - S(24)) / 2, S(24), S(24));
-                    hits["del:" + i] = del;
-                    hits["play:" + i] = new Rectangle(row.X, row.Y, del.Left - S(4) - row.X, row.Height);
+                    string dk = "del:" + i;
+                    string pk = "play:" + i;
+                    hits[dk] = del;
+                    hits[pk] = new Rectangle(row.X, row.Y, del.Left - S(4) - row.X, row.Height);
+                    hitPaths[dk] = path;
+                    hitPaths[pk] = path;
                 }
                 y += RowH;
             }
         }
 
-        string HitAt(Point p)
+        string HitAt(Point p, bool rebuild = true)
         {
-            BuildHits();
+            if (rebuild || hits.Count == 0) BuildHits();
             if (hits.TryGetValue("autoplay", out var ar) && ar.Contains(p)) return "autoplay";
             var lr = ListRect();
             if (!lr.Contains(p)) return null;
@@ -207,6 +321,20 @@ namespace Blend
                 if (kv.Key.StartsWith("del:") && kv.Value.Contains(p)) return kv.Key;
             foreach (var kv in hits)
                 if (kv.Key.StartsWith("play:") && kv.Value.Contains(p)) return kv.Key;
+            return null;
+        }
+
+        string Tip(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return null;
+            if (key == "autoplay") return "Auto-play next video";
+            if (key.StartsWith("del:")) return "Remove from queue";
+            if (key.StartsWith("play:") && hitPaths.TryGetValue(key, out string path))
+            {
+                var it = queue.Items.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
+                string full = !string.IsNullOrEmpty(path) ? Path.GetFileName(path) : it?.Title;
+                return string.IsNullOrEmpty(full) ? it?.Title : full;
+            }
             return null;
         }
 
@@ -220,12 +348,11 @@ namespace Blend
             Invalidate();
         }
 
-        void ShowWatchedMenu(int index, Point clientLoc)
+        void ShowWatchedMenu(string path, Point clientLoc)
         {
-            if (index < 0 || index >= queue.Items.Count) return;
-            var it = queue.Items[index];
-            if (!it.Watched) return;
-            string path = it.Path;
+            if (string.IsNullOrEmpty(path)) return;
+            var it = queue.Items.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
+            if (it == null || !it.Watched) return;
             var items = new List<PopupItem>
             {
                 new PopupItem
@@ -240,6 +367,7 @@ namespace Blend
                 },
             };
             subMenuOpen = true;
+            hint.Cancel();
             var menu = new PopupMenu(s, items, 4, S(180)) { SubPopup = true };
             menu.FormClosed += (o, e) =>
             {
@@ -249,24 +377,44 @@ namespace Blend
             menu.OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "queue-ctx");
         }
 
+        void PlayByPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            ClosePopup();
+            PlayVideo?.Invoke(path);
+        }
+
+        void RemoveByPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            RemoveVideo?.Invoke(path);
+            ResizeForItems();
+            Invalidate();
+        }
+
         public void Press(string key)
         {
             if (string.IsNullOrEmpty(key)) return;
             if (key == "autoplay") { toggleAutoPlay?.Invoke(); Invalidate(); return; }
-            if (key.StartsWith("del:") && int.TryParse(key.Substring(4), out int di) && di >= 0 && di < queue.Items.Count)
+            if (key.StartsWith("del:"))
             {
-                string p = queue.Items[di].Path;
-                RemoveVideo?.Invoke(p);
-                ResizeForItems();
-                Invalidate();
+                string p = ResolveHitPath(key, 4);
+                RemoveByPath(p);
                 return;
             }
-            if (key.StartsWith("play:") && int.TryParse(key.Substring(5), out int pi) && pi >= 0 && pi < queue.Items.Count)
+            if (key.StartsWith("play:"))
             {
-                string p = queue.Items[pi].Path;
-                ClosePopup();
-                PlayVideo?.Invoke(p);
+                string p = ResolveHitPath(key, 5);
+                PlayByPath(p);
             }
+        }
+
+        string ResolveHitPath(string key, int prefixLen)
+        {
+            if (hitPaths.TryGetValue(key, out string p)) return p;
+            if (int.TryParse(key.Substring(prefixLen), out int idx) && idx >= 0 && idx < queue.Items.Count)
+                return queue.Items[idx].Path;
+            return null;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -280,16 +428,19 @@ namespace Blend
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, S(10));
 
-            // Header
-            TextRenderer.DrawText(g, "Up next", fTitle, new Rectangle(S(14), S(10), S(82), S(24)), Theme.Text, Ux.L);
+            // Header (dynamically measured so title, count, and controls never overlap)
+            var hdr = ComputeHeaderLayout();
+            TextRenderer.DrawText(g, "Up next", fTitle, hdr.Title, Theme.Text, Ux.L);
             string countText = queue.Items.Count + (queue.Items.Count == 1 ? " video" : " videos");
-            TextRenderer.DrawText(g, countText, fSmall, new Rectangle(S(88), S(10), S(110), S(24)), Theme.Dim, Ux.L);
+            if (hdr.Count.Width > 0)
+                TextRenderer.DrawText(g, countText, fSmall, hdr.Count, Theme.Dim, Ux.L);
 
-            var ar = hits["autoplay"];
+            var ar = hdr.AutoPlay;
             bool autoOn = getAutoPlay?.Invoke() ?? true;
             if (hover == "autoplay") Theme.Fill(g, ar, Theme.CardHi, S(7));
-            TextRenderer.DrawText(g, "Auto-play", fSmall, new Rectangle(ar.X + S(6), ar.Y, ar.Width - S(48), ar.Height), Theme.Sub, Ux.R);
-            var pill = new RectangleF(ar.Right - S(40), ar.Y + S(5), S(34), S(18));
+            if (hdr.AutoLabel.Width > 0)
+                TextRenderer.DrawText(g, "Auto-play", fSmall, hdr.AutoLabel, Theme.Sub, Ux.R);
+            var pill = hdr.AutoPill;
             if (autoOn) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
             else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
             float d = autoOn ? S(12) : S(10);
@@ -316,6 +467,7 @@ namespace Blend
                 var row = new Rectangle(lr.X, y, lr.Width - barPad, RowH - S(4));
                 if (row.Bottom >= lr.Y && row.Top <= lr.Bottom)
                 {
+                    var rl = ComputeRowLayout(row, it);
                     bool hot = hover == "play:" + i || hover == "del:" + i;
                     Theme.Fill(g, row, it.IsCurrent ? Theme.MenuHi : hot ? Theme.CardHi : Theme.CardSoft, S(7));
                     if (it.IsCurrent)
@@ -325,20 +477,18 @@ namespace Blend
                     }
 
                     // 16:9 thumbnail box
-                    var thumbR = new Rectangle(row.X + S(10), row.Y + (row.Height - S(45)) / 2, S(80), S(45));
+                    var thumbR = rl.Thumb;
                     using (var clipPath = Theme.Round(thumbR, S(5)))
                     {
                         if (it.Thumbnail != null)
                         {
-                            var prevClip = g.Clip;
+                            var state = g.Save();
                             g.SetClip(clipPath, CombineMode.Intersect);
-                            var prevInterp = g.InterpolationMode;
                             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             g.DrawImage(it.Thumbnail, thumbR);
                             if (it.Watched && !it.IsCurrent)
                                 using (var dim = new SolidBrush(Color.FromArgb(80, 0, 0, 0))) g.FillRectangle(dim, thumbR);
-                            g.InterpolationMode = prevInterp;
-                            g.Clip = prevClip;
+                            g.Restore(state);
                         }
                         else
                         {
@@ -348,32 +498,26 @@ namespace Blend
                     }
                     Theme.Stroke(g, thumbR, Theme.Border, S(5), Math.Max(1, s));
 
-                    int tx = thumbR.Right + S(10), rightLimit = hits["del:" + i].Left - S(4);
-                    if (it.Watched)
+                    if (rl.HasCheck)
                     {
-                        float cx = rightLimit - S(10), cy = row.Y + row.Height / 2f;
+                        float cx = rl.CheckCenter.X, cy = rl.CheckCenter.Y;
                         using (var pen = new Pen(Theme.Accent, Math.Max(1.6f, s * 1.6f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                             g.DrawLines(pen, new[] { new PointF(cx - S(4.0f), cy + S(0.4f)), new PointF(cx - S(1.1f), cy + S(3.2f)), new PointF(cx + S(4.2f), cy - S(2.8f)) });
-                        rightLimit -= S(22);
                     }
-                    int badgeW = 0;
-                    if (!string.IsNullOrEmpty(it.Badge))
+                    if (!rl.Badge.IsEmpty)
                     {
-                        badgeW = TextRenderer.MeasureText(it.Badge, fBadge, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width + S(12);
-                        var br = new Rectangle(tx, row.Y + S(10), badgeW, S(18));
-                        Theme.Fill(g, br, Theme.AccentSoft, S(4));
-                        TextRenderer.DrawText(g, it.Badge, fBadge, br, it.Watched && !it.IsCurrent ? Theme.Sub : Theme.Accent, Ux.C);
-                        tx += badgeW + S(6);
+                        Theme.Fill(g, rl.Badge, Theme.AccentSoft, S(4));
+                        TextRenderer.DrawText(g, it.Badge, fBadge, rl.Badge, it.Watched && !it.IsCurrent ? Theme.Sub : Theme.Accent, Ux.C);
                     }
-                    TextRenderer.DrawText(g, it.Title, fBody, new Rectangle(tx, row.Y + S(8), Math.Max(S(40), rightLimit - tx), S(22)),
-                        it.IsCurrent ? Theme.Accent : it.Watched ? Theme.Sub : Theme.Text, Ux.L);
+                    if (rl.Title.Width > 0)
+                        TextRenderer.DrawText(g, it.Title, fBody, rl.Title, it.IsCurrent ? Theme.Accent : it.Watched ? Theme.Sub : Theme.Text, Ux.L);
 
                     string sub = it.IsCurrent ? "Playing now" : "";
                     if (it.Duration > 0) sub = sub.Length > 0 ? sub + " · " + BottomBar.Time(it.Duration) : BottomBar.Time(it.Duration);
-                    if (sub.Length > 0)
-                        TextRenderer.DrawText(g, sub, fSmall, new Rectangle(thumbR.Right + S(10), row.Y + S(31), rightLimit - (thumbR.Right + S(10)), S(18)), Theme.Dim, Ux.L);
+                    if (sub.Length > 0 && rl.Sub.Width > 0)
+                        TextRenderer.DrawText(g, sub, fSmall, rl.Sub, Theme.Dim, Ux.L);
 
-                    var dr = hits["del:" + i];
+                    var dr = rl.Del;
                     bool dHot = hover == "del:" + i;
                     if (dHot) Theme.Fill(g, dr, Color.FromArgb(60, Theme.Red), S(5));
                     TextRenderer.DrawText(g, "×", fBody, dr, dHot ? Theme.Red : Theme.Dim, Ux.C);
@@ -386,32 +530,62 @@ namespace Blend
             Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
         }
 
-        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(64)); }
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); sc.MouseDown(e); }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); hint.Cancel(); sc.Wheel(e.Delta, S(64)); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Focus();
+            hint.Cancel();
+            if (sc.MouseDown(e)) return;
+            pressedKey = HitAt(e.Location, rebuild: hits.Count == 0);
+            pressedPath = pressedKey != null && hitPaths.TryGetValue(pressedKey, out string p) ? p : null;
+        }
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (sc.MouseMove(e)) return;
+            if (sc.MouseMove(e)) { hint.Cancel(); return; }
             string h = HitAt(e.Location);
-            if (h != hover) { hover = h; Cursor = h != null ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            if (h != hover)
+            {
+                hover = h;
+                Cursor = h != null ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+                if (h != null && hits.TryGetValue(h, out var hr))
+                {
+                    var tipRect = h == "autoplay" ? hr : Rectangle.Intersect(hr, ListRect());
+                    if (!tipRect.IsEmpty) hint.Point(this, tipRect, Tip(h), true);
+                    else hint.Cancel();
+                }
+                else hint.Cancel();
+            }
         }
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
             if (sc.MouseUp(e)) return;
-            string h = HitAt(e.Location);
+            string pKey = pressedKey;
+            string pPath = pressedPath;
+            pressedKey = null;
+            pressedPath = null;
+            string h = HitAt(e.Location, rebuild: false);
             if (e.Button == MouseButtons.Right && h != null && (h.StartsWith("play:") || h.StartsWith("del:")))
             {
-                if (int.TryParse(h.Substring(h.IndexOf(':') + 1), out int ri)) ShowWatchedMenu(ri, e.Location);
+                string rp = hitPaths.TryGetValue(h, out string path) ? path : null;
+                ShowWatchedMenu(rp, e.Location);
                 return;
             }
-            if (e.Button == MouseButtons.Left && h != null) Press(h);
+            if (e.Button == MouseButtons.Left && pKey != null && h == pKey)
+            {
+                if (pKey == "autoplay") { Press("autoplay"); return; }
+                if (pKey.StartsWith("del:")) { RemoveByPath(pPath); return; }
+                if (pKey.StartsWith("play:")) { PlayByPath(pPath); return; }
+            }
         }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != null) { hover = null; Invalidate(); } }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); hint.Cancel(); if (hover != null) { hover = null; Invalidate(); } }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); sc.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
+            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
             base.Dispose(disposing);
         }
     }

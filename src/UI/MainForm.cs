@@ -55,8 +55,9 @@ namespace Blend
         CropOverlay cropOverlay;
         Smtc smtc;
         string pendingFile, shownPath, stoppedAfterPath, pendingResumePath;
-        double pendingResumePos;
-        bool fileLoadedForCurrent, playbackRestartedForCurrent;
+        string previousPath, loadingPath;
+        double pendingResumePos, previousPosition, pendingRecoveryPosition;
+        bool fileLoadedForCurrent, playbackRestartedForCurrent, recoveringFromLoadError;
         List<string> pendingSubs = new List<string>();
         PartsPopup partsPop;
         Icon ownedIcon;
@@ -68,6 +69,8 @@ namespace Blend
 
         // tests: a stand-in player (no downloads, no libmpv, no media controls) and a stand-in clipboard
         public Func<IntPtr, IPlayer> PlayerFactory = null;
+        public Func<string, bool> FileExists = File.Exists;
+        public UpNextQueue QueueForTest => queue;
         public Func<Bitmap, bool> ClipboardSink = FrameCopy.ToClipboard;
         public Func<string, bool> ClipboardFileSink = VideoExporter.CopyFileToClipboard;
         public Func<Point> CursorSource = () => System.Windows.Forms.Cursor.Position;      // tests move a stand-in mouse
@@ -212,6 +215,7 @@ namespace Blend
             player.PlaybackRestart += OnPlaybackRestart;
             player.SeekCompleted += OnSeekCompleted;
             player.EndOfFile += OnEndOfFile;
+            player.FileFailed += OnFileFailed;
             if (PlayerFactory == null)
             {
                 smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
@@ -329,6 +333,8 @@ namespace Blend
             fileLoadedForCurrent = true;
             markedFinishedForCurrent = false;
             wasEof = false;
+            bool recovered = recoveringFromLoadError;
+            recoveringFromLoadError = false;
             lastResumeSaveMs = Now;
             StartSeekThumbs(loadedPath, player.State.Duration);
             ResetTimelineForPath(player.State.Duration);
@@ -352,7 +358,13 @@ namespace Blend
             if (subs.Count > 0) AddSubtitles(subs);        // dropped subtitles win over the preference
             if (st.AutoSyncSubs) _ = AutoSyncAfterLoad(loadedPath);
             pendingResumePath = null;
-            if (st.ResumePlayback && !string.IsNullOrEmpty(loadedPath))
+            if (recovered && pendingRecoveryPosition > 1 && string.Equals(loadedPath, previousPath, StringComparison.OrdinalIgnoreCase))
+            {
+                pendingResumePath = loadedPath;
+                pendingResumePos = pendingRecoveryPosition;
+                pendingRecoveryPosition = 0;
+            }
+            else if (st.ResumePlayback && !string.IsNullOrEmpty(loadedPath))
             {
                 double? savedPos = resumeStore.GetPosition(loadedPath);
                 if (savedPos.HasValue && savedPos.Value >= ResumeStore.MinSaveSeconds &&
@@ -540,12 +552,53 @@ namespace Blend
             else ShowToast(dir > 0 ? "This is the last video in the queue" : "This is the first video in the queue");
         }
 
+        void OnFileFailed(string reason)
+        {
+            if (closing || player == null) return;
+            string failed = loadingPath;
+            Log.Note("load failed: " + (failed ?? "") + (string.IsNullOrEmpty(reason) ? "" : " (" + reason + ")"));
+            string msg = string.IsNullOrWhiteSpace(reason) ? "Couldn't open video" : "Couldn't open video: " + reason;
+            ShowToast(msg);
+            if (!recoveringFromLoadError && !string.IsNullOrEmpty(previousPath) &&
+                !string.Equals(previousPath, failed, StringComparison.OrdinalIgnoreCase) &&
+                (PlayerFactory != null || FileExists(previousPath)))
+            {
+                recoveringFromLoadError = true;
+                pendingRecoveryPosition = previousPosition;
+                Open(previousPath);
+                return;
+            }
+            recoveringFromLoadError = false;
+            OnState();
+        }
+
+        public bool OpenFromQueue(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (!FileExists(path))
+            {
+                queue.Remove(path);
+                queue.Rescan();
+                ShowToast("That video was moved or deleted");
+                return false;
+            }
+            Open(path);
+            return true;
+        }
+
         // ---------------------------------------------------------------- opening files
         public void Open(string path)
         {
             if (string.IsNullOrEmpty(path)) return;
             if (player == null) { pendingFile = path; return; }
             if (FolderList.IsSubtitle(path)) { AddSubtitles(new[] { path }); return; }
+            if (!recoveringFromLoadError && player.State.HasFile &&
+                !string.Equals(player.State.Path, path, StringComparison.OrdinalIgnoreCase))
+            {
+                previousPath = player.State.Path;
+                previousPosition = player.State.Position;
+            }
+            loadingPath = path;
             SaveResumeProgress();
             scrubber.Cancel(player);
             CancelSeekThumbs();
@@ -1114,11 +1167,12 @@ namespace Blend
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
             if (PopupMenu.ShouldSwallowTrigger(bar, "queue")) return;
             queue.SetCurrent(player.State.Path, player.State.Duration);
+            queue.Rescan();
             foreach (var it in queue.Items) it.Watched = resumeStore.IsWatched(it.Path);
 
             QueuePopup pop = null;
             pop = new QueuePopup(s, queue, () => st.AutoPlayNext, () => { st.AutoPlayNext = !st.AutoPlayNext; SaveSoon(); });
-            pop.PlayVideo += path => Open(path);
+            pop.PlayVideo += path => OpenFromQueue(path);
             pop.RemoveVideo += path => { queue.Remove(path); };
             pop.MarkUnwatched += path => { resumeStore.MarkUnwatched(path); };
             pop.FormClosed += (o, e) => thumbCts?.Cancel();

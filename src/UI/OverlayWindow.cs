@@ -185,10 +185,13 @@ namespace Blend
         void Pop()
         {
             if (target == null || target.IsDisposed || !target.Visible) return;
-            using (var f = Theme.Ui(9f, s))
-                Size = new Size(TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20), S(28));
             var r = target.RectangleToScreen(anchor);
             var wa = Screen.FromRectangle(r).WorkingArea;
+            using (var f = Theme.Ui(9f, s))
+            {
+                int w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20);
+                Size = new Size(Math.Min(w, Math.Max(S(120), wa.Width - S(16))), S(28));
+            }
             int x = Math.Max(wa.Left + S(4), Math.Min(wa.Right - Width - S(4), r.X + (r.Width - Width) / 2));
             Location = new System.Drawing.Point(x, above ? r.Top - Height - S(8) : r.Bottom + S(6));
             Show();
