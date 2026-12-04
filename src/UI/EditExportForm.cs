@@ -18,7 +18,7 @@ namespace Blend
     {
         public const int FormWidth = 600, FormHeight = 740, FooterHeight = 74;
 
-        readonly float s;
+        float s;
         readonly Settings st;
         readonly string sourcePath;
         readonly EditTimeline timeline;
@@ -34,7 +34,7 @@ namespace Blend
         readonly Panel footer;
         readonly FlatBtn btnExport, btnCancel, btnExtra;
         readonly TextBox tbCustomMb, tbCropW, tbCropH, tbCropX, tbCropY;
-        readonly Font fTitle, fBody, fSmall, fBold;
+        Font fTitle, fBody, fSmall, fBold, fInput;
 
         ExportMode mode = ExportMode.LosslessCopy;
         CropChoice cropChoice = CropChoice.None;
@@ -117,10 +117,7 @@ namespace Blend
             ClientSize = new Size(S(FormWidth), S(FormHeight));
             KeyPreview = true;
 
-            fTitle = Theme.UiSemi(12f);
-            fBody = Theme.Ui(9.5f);
-            fSmall = Theme.Ui(8.5f);
-            fBold = Theme.UiSemi(9.25f);
+            BuildFonts();
 
             tbCustomMb = MakeInput(targetMb.ToString("0.#", CultureInfo.InvariantCulture));
             tbCropW = MakeInput(customCrop.W.ToString());
@@ -174,6 +171,42 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
+        public float ScaleForTest => s;
+
+        void BuildFonts()
+        {
+            var oTitle = fTitle; var oBody = fBody; var oSmall = fSmall; var oBold = fBold; var oInput = fInput;
+            fTitle = Theme.UiSemi(12f, s);
+            fBody = Theme.Ui(9.5f, s);
+            fSmall = Theme.Ui(8.5f, s);
+            fBold = Theme.UiSemi(9.25f, s);
+            fInput = Theme.UiSemi(9.25f, s);
+            if (tbCustomMb != null)
+            {
+                tbCustomMb.Font = fInput;
+                tbCropW.Font = fInput;
+                tbCropH.Font = fInput;
+                tbCropX.Font = fInput;
+                tbCropY.Font = fInput;
+            }
+            oTitle?.Dispose(); oBody?.Dispose(); oSmall?.Dispose(); oBold?.Dispose(); oInput?.Dispose();
+        }
+
+        public void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            BuildFonts();
+            footer.Height = S(FooterHeight);
+            btnExport.SetScale(s); btnExport.Size = new Size(S(104), S(32));
+            btnCancel.SetScale(s); btnCancel.Size = new Size(S(82), S(32));
+            btnExtra.SetScale(s); btnExtra.Size = new Size(S(96), S(32));
+            surface.SetScale(s);
+            ClientSize = new Size(S(FormWidth), S(FormHeight));
+            LayoutFooterButtons();
+            surface.RelayoutAfterScale();
+            footer.Invalidate();
+        }
 
         public ExportMode Mode { get => mode; set { mode = value; surface.Invalidate(); } }
         public void SetModeForTest(ExportMode m) { mode = m; SyncInputs(); surface.Invalidate(); }
@@ -189,7 +222,7 @@ namespace Blend
             BorderStyle = BorderStyle.None,
             BackColor = Theme.CardSoft,
             ForeColor = Theme.Text,
-            Font = Theme.UiSemi(9.25f),
+            Font = fInput,
             Visible = false,
             TextAlign = HorizontalAlignment.Left,
         };
@@ -205,7 +238,25 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (Owner != null) SetScale(Dpi.ForWindow(Handle));
             Theme.ApplyTitleBar(Handle);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Dpi.WM_DPICHANGED)
+            {
+                float newScale = Dpi.FromMessage(m.WParam);
+                var suggested = Dpi.SuggestedRect(m.LParam);
+                SetScale(newScale);
+                var target = SizeFromClientSize(new Size(S(FormWidth), S(FormHeight)));
+                SetBounds(suggested.X, suggested.Y, target.Width, target.Height);
+                LayoutFooterButtons();
+                surface.RelayoutAfterScale();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         protected override async void OnShown(EventArgs e)
@@ -430,7 +481,7 @@ namespace Blend
         sealed class Surface : Control
         {
             readonly EditExportForm f;
-            readonly float s;
+            float s;
             readonly SmoothScroller sc;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
             string hover;
@@ -444,6 +495,8 @@ namespace Blend
             }
 
             int S(float v) => (int)Math.Round(v * s);
+            public void SetScale(float newScale) { s = newScale; }
+            public void RelayoutAfterScale() { PaintLayout(null); sc.Fit(); Invalidate(); }
             public IReadOnlyDictionary<string, Rectangle> Hits { get { PaintLayout(null); return hits; } }
 
             protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(48)); }
@@ -776,7 +829,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { exportCts?.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBold.Dispose(); }
+            if (disposing) { exportCts?.Dispose(); fTitle?.Dispose(); fBody?.Dispose(); fSmall?.Dispose(); fBold?.Dispose(); fInput?.Dispose(); }
             base.Dispose(disposing);
         }
     }

@@ -15,7 +15,7 @@ namespace Blend
     {
         public const int FormWidth = 680, FormHeight = 580, SideWidth = 172;
 
-        readonly float s;
+        float s;
         readonly Settings st;
         readonly Func<bool> isRegistered;
         readonly Action<bool> setRegistered;
@@ -55,6 +55,17 @@ namespace Blend
         public string Warning => view.Warning;
         public void ScrollTo(int y) => view.ScrollTo(y);
         public void HoverForTest(string key) => view.HoverForTest(key);
+        public float ScaleForTest => s;
+
+        public void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            PopupMenu.CloseCurrent();
+            view.SetScale(s);
+            ClientSize = new Size(S(FormWidth), S(FormHeight));
+            view.RelayoutAfterScale();
+        }
 
         public static string Version
         {
@@ -65,7 +76,28 @@ namespace Blend
             }
         }
 
-        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.ApplyTitleBar(Handle); }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (Owner != null) SetScale(Dpi.ForWindow(Handle));
+            Theme.ApplyTitleBar(Handle);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Dpi.WM_DPICHANGED)
+            {
+                float newScale = Dpi.FromMessage(m.WParam);
+                var suggested = Dpi.SuggestedRect(m.LParam);
+                SetScale(newScale);
+                var target = SizeFromClientSize(new Size(S(FormWidth), S(FormHeight)));
+                SetBounds(suggested.X, suggested.Y, target.Width, target.Height);
+                view.RelayoutAfterScale();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
 
         // while a shortcut is being picked every key belongs to it, Tab, arrows and Alt combos included
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -186,13 +218,13 @@ namespace Blend
         sealed class View : Control
         {
             readonly SettingsForm f;
-            readonly float s;
+            float s;
             readonly SmoothScroller sc;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
             readonly List<Placed> placed = new List<Placed>();
             readonly List<Rectangle> cards = new List<Rectangle>();
             readonly List<Group> shown = new List<Group>();
-            readonly Font fTitle, fHead, fBody, fSmall, fBold, fGlyph, fNav;
+            Font fTitle, fHead, fBody, fSmall, fBold, fGlyph, fNav;
             string hover, pressed, drag, listening, warning;
             Keys pending;
             int contentHeight;
@@ -208,6 +240,14 @@ namespace Blend
                 f = form;
                 s = form.s;
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                BuildFonts();
+                sc = new SmoothScroller(this, () => contentHeight - Height) { S = v => S(v) };
+            }
+
+            void BuildFonts()
+            {
+                var oTitle = fTitle; var oHead = fHead; var oBody = fBody;
+                var oSmall = fSmall; var oBold = fBold; var oGlyph = fGlyph; var oNav = fNav;
                 fTitle = Theme.UiSemi(13f, s);
                 fHead = Theme.UiSemi(10.5f, s);
                 fBody = Theme.Ui(9.75f, s);
@@ -215,7 +255,22 @@ namespace Blend
                 fBold = Theme.UiSemi(9.5f, s);
                 fGlyph = Theme.Icons(7.5f, s);
                 fNav = Theme.UiSemi(9.75f, s);
-                sc = new SmoothScroller(this, () => contentHeight - Height) { S = v => S(v) };
+                oTitle?.Dispose(); oHead?.Dispose(); oBody?.Dispose();
+                oSmall?.Dispose(); oBold?.Dispose(); oGlyph?.Dispose(); oNav?.Dispose();
+            }
+
+            public void SetScale(float newScale)
+            {
+                if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+                s = newScale;
+                BuildFonts();
+            }
+
+            public void RelayoutAfterScale()
+            {
+                DoLayout();
+                sc.Fit();
+                Invalidate();
             }
 
             int S(float v) => (int)Math.Round(v * s);

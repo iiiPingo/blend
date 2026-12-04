@@ -13,13 +13,13 @@ namespace Blend
     // Every change goes through the editor's undo history.
     sealed class PartsPopup : Form, IBlendPopup
     {
-        readonly float s;
+        float s;
         readonly EditTimeline timeline;
         readonly EditHistory history;
         readonly HintWindow hint;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
-        readonly Font fTitle, fBold, fBody, fSmall, fGlyph;
+        Font fTitle, fBold, fBody, fSmall, fGlyph;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
 
         Control ownerCtrl;
@@ -47,15 +47,34 @@ namespace Blend
             BackColor = Theme.Bg;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
+            BuildFonts();
+            hint = new HintWindow(scale);
+            sc = new SmoothScroller(this, () => ListContentH - ListRect().Height) { S = v => S(v) };
+            fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
+            ResizeForContent();
+        }
+
+        void BuildFonts()
+        {
+            var oTitle = fTitle; var oBold = fBold; var oBody = fBody; var oSmall = fSmall; var oGlyph = fGlyph;
             fTitle = Theme.UiSemi(10.5f, s);
             fBold = Theme.UiSemi(9f, s);
             fBody = Theme.Ui(9f, s);
             fSmall = Theme.Ui(8.25f, s);
             fGlyph = Theme.Icons(8.5f, s);
-            hint = new HintWindow(scale);
-            sc = new SmoothScroller(this, () => ListContentH - ListRect().Height) { S = v => S(v) };
-            fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
+            oTitle?.Dispose(); oBold?.Dispose(); oBody?.Dispose(); oSmall?.Dispose(); oGlyph?.Dispose();
+        }
+
+        public float ScaleForTest => s;
+
+        public void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            BuildFonts();
+            hint.SetScale(s);
             ResizeForContent();
+            Invalidate();
         }
 
         int S(float v) => (int)Math.Round(v * s);
@@ -111,6 +130,7 @@ namespace Blend
             ownerCtrl = owner;
             triggerId = trigger;
             anchor = anchorScreen ?? (owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient);
+            SetScale(Dpi.ForRect(anchor));
             ResizeForContent();
             Place();
             var form = owner?.FindForm();

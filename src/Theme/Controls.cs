@@ -17,7 +17,7 @@ namespace Blend
 
     abstract class MbControl : Control
     {
-        protected readonly float s;
+        protected float s;
         protected MbControl(float scale)
         {
             s = scale;
@@ -26,19 +26,43 @@ namespace Blend
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
         protected int S(float v) => (int)Math.Round(v * s);
+        public virtual void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            OnScaleChanged();
+            Invalidate();
+        }
+        protected virtual void OnScaleChanged() { }
     }
 
     class Toggle : MbControl
     {
         bool on;
+        Font ownedFont, ownedHintFont;
         public event Action Changed;
         public string Hint = null;
         public Toggle(string text, float scale) : base(scale)
         {
             Text = text;
-            Font = Theme.Ui(10f);
+            BuildFonts();
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.Selectable, true);
+            Height = S(28);
+        }
+        void BuildFonts()
+        {
+            var oldF = ownedFont;
+            var oldH = ownedHintFont;
+            ownedFont = Theme.Ui(10f, s);
+            ownedHintFont = Theme.Ui(8.75f, s);
+            Font = ownedFont;
+            oldF?.Dispose();
+            oldH?.Dispose();
+        }
+        protected override void OnScaleChanged()
+        {
+            BuildFonts();
             Height = S(28);
         }
         public bool On { get => on; set { if (on != value) { on = value; Invalidate(); } } }
@@ -67,9 +91,13 @@ namespace Blend
             var tr = new Rectangle(S(52), (int)pill.Y - S(2), Width - S(52), S(24));
             TextRenderer.DrawText(g, Text, Font, tr, Enabled ? ForeColor : Theme.Dim, Ux.L);
             if (Hint != null)
-                using (var f = Theme.Ui(8.75f))
-                    TextRenderer.DrawText(g, Hint, f, new Rectangle(S(52), tr.Bottom, Width - S(52), Height - tr.Bottom), Theme.Dim,
-                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, Hint, ownedHintFont, new Rectangle(S(52), tr.Bottom, Width - S(52), Height - tr.Bottom), Theme.Dim,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { ownedFont?.Dispose(); ownedHintFont?.Dispose(); ownedFont = ownedHintFont = null; }
+            base.Dispose(disposing);
         }
     }
 
@@ -77,15 +105,24 @@ namespace Blend
     {
         public bool Primary;
         bool hover, down;
+        Font ownedFont;
         public FlatBtn(string text, float scale, bool primary = false) : base(scale)
         {
             Text = text;
             Primary = primary;
-            Font = primary ? Theme.UiSemi(10f) : Theme.Ui(10f);
+            BuildFont();
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.Selectable, true);
             Size = new Size(S(120), S(32));
         }
+        void BuildFont()
+        {
+            var old = ownedFont;
+            ownedFont = Primary ? Theme.UiSemi(10f, s) : Theme.Ui(10f, s);
+            Font = ownedFont;
+            old?.Dispose();
+        }
+        protected override void OnScaleChanged() => BuildFont();
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = down = false; Invalidate(); }
         protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); down = true; Invalidate(); }
@@ -108,6 +145,11 @@ namespace Blend
             if (!Primary && Theme.Hairline != Color.Empty) Theme.Stroke(g, r, Theme.Hairline, S(6), Math.Max(1, s));
             if (Focused && !Primary && Enabled) Theme.Stroke(g, r, Theme.Sub, S(6), Math.Max(1, s));
             TextRenderer.DrawText(g, Text, Font, r, fg, Ux.C);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { ownedFont?.Dispose(); ownedFont = null; }
+            base.Dispose(disposing);
         }
     }
     // Smooth scrolling for the owner-drawn lists: the wheel moves a target, the view eases toward it at ~60 fps.

@@ -883,5 +883,136 @@ namespace Blend
                 KeepAwake.SetOverride = null;
             }
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref Blend.Dpi.RECT lParam);
+
+        static void SendDpiChanged(Form f, int dpi, Rectangle suggested)
+        {
+            var r = new Blend.Dpi.RECT { Left = suggested.Left, Top = suggested.Top, Right = suggested.Right, Bottom = suggested.Bottom };
+            IntPtr wp = (IntPtr)((dpi << 16) | (dpi & 0xFFFF));
+            SendMessage(f.Handle, Blend.Dpi.WM_DPICHANGED, wp, ref r);
+        }
+
+        static void PerMonitorDpiDialogs_()
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+
+            // ---- Controls.cs: Toggle and FlatBtn scale fonts by their own scale, not Dpi.Primary
+            using (var tog = new Toggle("Auto", 1.5f) { Hint = "Hint text" })
+            using (var btn = new FlatBtn("Apply", 1.5f, true))
+            using (var f15 = Theme.Ui(10f, 1.5f))
+            using (var f10 = Theme.Ui(10f, 1.0f))
+            {
+                Ok(Math.Abs(tog.Font.Size - f15.Size) < 0.2f, "Toggle uses 1.5x font");
+                Ok(Math.Abs(btn.Font.Size - f15.Size) < 0.2f, "FlatBtn uses 1.5x font");
+                tog.SetScale(1.0f);
+                btn.SetScale(1.0f);
+                Ok(Math.Abs(tog.Font.Size - f10.Size) < 0.2f, "Toggle SetScale(1.0) updates font");
+                Ok(Math.Abs(btn.Font.Size - f10.Size) < 0.2f, "FlatBtn SetScale(1.0) updates font");
+            }
+
+            // ---- SettingsForm: WM_DPICHANGED 150% -> 100% -> 150%, accent swatches never overlap, segments stay in content
+            var st = new Settings();
+            using (var sf = new SettingsForm(1.5f, st, () => false, _ => { }, () => { }) { StartPosition = FormStartPosition.Manual, Location = new Point(40, 40) })
+            {
+                sf.Show(); Pump(80);
+                Eq(1.5f, sf.ScaleForTest, "SettingsForm starts at 1.5x");
+                Eq(new Size(1020, 870), sf.ClientSize, "SettingsForm 1.5x client size");
+
+                // Move 150% -> 100%
+                SendDpiChanged(sf, 96, new Rectangle(60, 60, 700, 620));
+                Pump(60);
+                Eq(1.0f, sf.ScaleForTest, "SettingsForm updates scale to 1.0x on WM_DPICHANGED");
+                Eq(new Size(680, 580), sf.ClientSize, "SettingsForm 1.0x client size after move");
+                var hits100 = sf.Hits;
+                bool noOverlap100 = true;
+                for (int i = 0; i < Theme.Presets.Length - 1; i++)
+                {
+                    if (hits100.TryGetValue("accent:" + i, out var a) && hits100.TryGetValue("accent:" + (i + 1), out var b))
+                        if (a.Right > b.Left) noOverlap100 = false;
+                }
+                Ok(noOverlap100, "accent circles do not overlap after 150% -> 100% move");
+                sf.Page = "playback"; Pump(40);
+                var pbHits = sf.Hits;
+                Ok(pbHits.TryGetValue("anime4k:off", out var offSeg) && offSeg.Left >= SettingsForm.SideWidth, "Playback segments stay right of sidebar at 100%");
+                sf.Page = "general";
+
+                // Move 100% -> 150%
+                SendDpiChanged(sf, 144, new Rectangle(80, 80, 1050, 920));
+                Pump(60);
+                Eq(1.5f, sf.ScaleForTest, "SettingsForm updates scale to 1.5x on WM_DPICHANGED");
+                Eq(new Size(1020, 870), sf.ClientSize, "SettingsForm 1.5x client size after move back");
+                var hits150 = sf.Hits;
+                bool noOverlap150 = true;
+                for (int i = 0; i < Theme.Presets.Length - 1; i++)
+                {
+                    if (hits150.TryGetValue("accent:" + i, out var a) && hits150.TryGetValue("accent:" + (i + 1), out var b))
+                        if (a.Right > b.Left) noOverlap150 = false;
+                }
+                Ok(noOverlap150, "accent circles do not overlap after 100% -> 150% move");
+                sf.Close();
+            }
+
+            // ---- ColorPickerForm: WM_DPICHANGED 150% -> 100% -> 150%
+            using (var cp = new ColorPickerForm(1.5f, Theme.DefaultAccent) { StartPosition = FormStartPosition.Manual, Location = new Point(40, 40) })
+            {
+                cp.Show(); Pump(60);
+                Eq(new Size(426, 474), cp.ClientSize, "ColorPickerForm 1.5x client size");
+                SendDpiChanged(cp, 96, new Rectangle(60, 60, 300, 350));
+                Pump(60);
+                Eq(1.0f, cp.ScaleForTest, "ColorPickerForm updates scale to 1.0x");
+                Eq(new Size(284, 316), cp.ClientSize, "ColorPickerForm 1.0x client size after move");
+                foreach (Control c in cp.Controls)
+                    Ok(c.Right <= cp.ClientSize.Width && c.Bottom <= cp.ClientSize.Height, "ColorPicker child stays inside client bounds after 150% -> 100%");
+                SendDpiChanged(cp, 144, new Rectangle(80, 80, 440, 510));
+                Pump(60);
+                Eq(1.5f, cp.ScaleForTest, "ColorPickerForm updates scale back to 1.5x");
+                Eq(new Size(426, 474), cp.ClientSize, "ColorPickerForm 1.5x client size after move back");
+                cp.Close();
+            }
+
+            // ---- EditExportForm: WM_DPICHANGED 150% -> 100% -> 150%
+            var info = new MediaInfo { Path = @"C:\v\clip.mkv", Duration = 120, Width = 1920, Height = 1080, HasAudio = true, VideoCodec = "h264", AudioCodec = "aac" };
+            var tl = new EditTimeline(); tl.Reset(120);
+            using (var ef = new EditExportForm(1.5f, new Settings(), info.Path, tl, info, new double[0], null, 0, null, null, _ => true) { StartPosition = FormStartPosition.Manual, Location = new Point(40, 40) })
+            {
+                ef.Show(); Pump(60);
+                Eq(new Size(900, 1110), ef.ClientSize, "EditExportForm 1.5x client size");
+                SendDpiChanged(ef, 96, new Rectangle(60, 60, 620, 780));
+                Pump(60);
+                Eq(1.0f, ef.ScaleForTest, "EditExportForm updates scale to 1.0x");
+                Eq(new Size(600, 740), ef.ClientSize, "EditExportForm 1.0x client size after move");
+                SendDpiChanged(ef, 144, new Rectangle(80, 80, 920, 1150));
+                Pump(60);
+                Eq(1.5f, ef.ScaleForTest, "EditExportForm updates scale back to 1.5x");
+                Eq(new Size(900, 1110), ef.ClientSize, "EditExportForm 1.5x client size after move back");
+                ef.Close();
+            }
+
+            // ---- Popups: SetScale updates size and scale cleanly
+            using (var pm = new PopupMenu(1.0f, new[] { new PopupItem { Text = "Option A" }, new PopupItem { Text = "Option B" } }))
+            {
+                int w1 = pm.ClientSize.Width;
+                pm.SetScale(1.5f);
+                Eq(1.5f, pm.ScaleForTest, "PopupMenu SetScale(1.5)");
+                Ok(pm.ClientSize.Width > w1, "PopupMenu widens at 1.5x");
+            }
+            var q = new UpNextQueue();
+            using (var qp = new QueuePopup(1.0f, q, () => true, () => { }))
+            {
+                int w1 = qp.ClientSize.Width;
+                qp.SetScale(1.5f);
+                Eq(1.5f, qp.ScaleForTest, "QueuePopup SetScale(1.5)");
+                Ok(qp.ClientSize.Width > w1, "QueuePopup widens at 1.5x");
+            }
+            using (var pp = new PartsPopup(1.0f, tl, new EditHistory(tl)))
+            {
+                int w1 = pp.ClientSize.Width;
+                pp.SetScale(1.5f);
+                Eq(1.5f, pp.ScaleForTest, "PartsPopup SetScale(1.5)");
+                Ok(pp.ClientSize.Width > w1, "PartsPopup widens at 1.5x");
+            }
+        }
     }
 }

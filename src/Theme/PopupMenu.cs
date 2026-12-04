@@ -72,12 +72,13 @@ namespace Blend
         static long lastClosedMs = long.MinValue / 2, anyClosedMs = long.MinValue / 2;
         static readonly Stopwatch popupClock = Stopwatch.StartNew();
 
-        readonly float s;
+        float s;
         List<PopupItem> items = new List<PopupItem>();
-        readonly Font fItem, fSel, fSmall, fIcon;
+        Font fItem, fSel, fSmall, fIcon;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
-        readonly int maxHeight, minWidth;
+        readonly int maxVisibleRows, minWidth;
+        int maxHeight;
         Control ownerCtrl;
         string triggerId;
         Rectangle anchor;                      // screen rect the popup hangs from
@@ -99,6 +100,7 @@ namespace Blend
         public PopupMenu(float scale, IEnumerable<PopupItem> entries, int maxVisibleRows = 9, int minWidthPx = 0)
         {
             s = scale;
+            this.maxVisibleRows = maxVisibleRows;
             maxHeight = Pad * 2 + maxVisibleRows * S(32);
             minWidth = minWidthPx;
             FormBorderStyle = FormBorderStyle.None;
@@ -109,10 +111,7 @@ namespace Blend
             KeyPreview = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-            fItem = Theme.Ui(9.5f, s);
-            fSel = Theme.UiSemi(9.5f, s);
-            fSmall = Theme.Ui(8.5f, s);
-            fIcon = Theme.Icons(8f, s);
+            BuildFonts();
 
             sc = new SmoothScroller(this, () => ContentH - Height) { S = v => S(v) };
             fade.Tick += (o, e) =>
@@ -123,6 +122,27 @@ namespace Blend
             };
             BackColor = Theme.Bg;
             Load_(entries, true);
+        }
+
+        void BuildFonts()
+        {
+            var oItem = fItem; var oSel = fSel; var oSmall = fSmall; var oIcon = fIcon;
+            fItem = Theme.Ui(9.5f, s);
+            fSel = Theme.UiSemi(9.5f, s);
+            fSmall = Theme.Ui(8.5f, s);
+            fIcon = Theme.Icons(8f, s);
+            oItem?.Dispose(); oSel?.Dispose(); oSmall?.Dispose(); oIcon?.Dispose();
+        }
+
+        public float ScaleForTest => s;
+
+        public void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            maxHeight = Pad * 2 + maxVisibleRows * S(32);
+            BuildFonts();
+            Load_(items, true);
         }
 
         // swap the rows (a sub page, or back). keepScroll: the same page rebuilt
@@ -303,6 +323,7 @@ namespace Blend
             ownerCtrl = owner;
             triggerId = trigger;
             anchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
+            SetScale(Dpi.ForRect(anchor));
             var wa = Screen.FromRectangle(anchor).WorkingArea;
             int gap = S(5);
             opensAbove = PreferAbove && anchor.Top - gap - Height >= wa.Top + gap

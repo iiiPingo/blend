@@ -12,13 +12,13 @@ namespace Blend
     // episode badges, durations, click-to-play, remove, and Auto-play next toggle.
     sealed class QueuePopup : Form, IBlendPopup
     {
-        readonly float s;
+        float s;
         readonly UpNextQueue queue;
         readonly Func<bool> getAutoPlay;
         readonly Action toggleAutoPlay;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
-        readonly Font fTitle, fBody, fSmall, fBadge, fIcon;
+        Font fTitle, fBody, fSmall, fBadge, fIcon;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
 
         Control ownerCtrl;
@@ -44,15 +44,33 @@ namespace Blend
             BackColor = Theme.Bg;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
+            BuildFonts();
+
+            sc = new SmoothScroller(this, () => ContentH - ListRect().Height) { S = v => S(v) };
+            fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
+            ResizeForItems();
+        }
+
+        void BuildFonts()
+        {
+            var oTitle = fTitle; var oBody = fBody; var oSmall = fSmall; var oBadge = fBadge; var oIcon = fIcon;
             fTitle = Theme.UiSemi(10.5f, s);
             fBody = Theme.Ui(9.25f, s);
             fSmall = Theme.Ui(8.25f, s);
             fBadge = Theme.UiSemi(7.75f, s);
             fIcon = Theme.Icons(9f, s);
+            oTitle?.Dispose(); oBody?.Dispose(); oSmall?.Dispose(); oBadge?.Dispose(); oIcon?.Dispose();
+        }
 
-            sc = new SmoothScroller(this, () => ContentH - ListRect().Height) { S = v => S(v) };
-            fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
+        public float ScaleForTest => s;
+
+        public void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            BuildFonts();
             ResizeForItems();
+            Invalidate();
         }
 
         int S(float v) => (int)Math.Round(v * s);
@@ -114,6 +132,7 @@ namespace Blend
             ownerCtrl = owner;
             triggerId = trigger;
             anchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
+            SetScale(Dpi.ForRect(anchor));
             ResizeForItems();
             ScrollToCurrent();
             Place();

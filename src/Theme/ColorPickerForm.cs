@@ -10,13 +10,15 @@ namespace Blend
     // Zero native white dialogs or controls.
     sealed class ColorPickerForm : Form
     {
-        readonly float s;
+        public const int FormWidth = 284, FormHeight = 316;
+
+        float s;
         readonly Color original;
         readonly PickerSurface surface;
         readonly TextBox hexBox;
         readonly Panel hexWrap;
         readonly FlatBtn btnCancel, btnApply;
-        readonly Font fHex;
+        Font fHex;
         bool syncHex;
 
         double hue, sat, val;
@@ -100,11 +102,53 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
+        public float ScaleForTest => s;
+
+        public void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            var oldHex = fHex;
+            fHex = Theme.UiSemi(9.75f, s);
+            hexBox.Font = fHex;
+            oldHex?.Dispose();
+            surface.SetScale(s);
+            btnCancel.SetScale(s);
+            btnApply.SetScale(s);
+            LayoutChildren();
+            ClientSize = new Size(S(FormWidth), S(FormHeight));
+            Invalidate(true);
+        }
+
+        void LayoutChildren()
+        {
+            surface.Bounds = new Rectangle(0, 0, S(FormWidth), S(218));
+            hexWrap.Bounds = new Rectangle(S(16), S(222), S(120), S(32));
+            hexWrap.Padding = new Padding(S(10), S(7), S(8), S(5));
+            btnCancel.Bounds = new Rectangle(S(16), S(268), S(120), S(32));
+            btnApply.Bounds = new Rectangle(S(148), S(268), S(120), S(32));
+        }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (Owner != null) SetScale(Dpi.ForWindow(Handle));
             Theme.ApplyTitleBar(Handle);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Dpi.WM_DPICHANGED)
+            {
+                float newScale = Dpi.FromMessage(m.WParam);
+                var suggested = Dpi.SuggestedRect(m.LParam);
+                SetScale(newScale);
+                var target = SizeFromClientSize(new Size(S(FormWidth), S(FormHeight)));
+                SetBounds(suggested.X, suggested.Y, target.Width, target.Height);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -166,8 +210,8 @@ namespace Blend
         sealed class PickerSurface : Control
         {
             readonly ColorPickerForm f;
-            readonly float s;
-            readonly Font fSample;
+            float s;
+            Font fSample;
             Bitmap svBmp, hueBmp;
             double svHue = -1;
             int dragMode; // 0=none, 1=sv, 2=hue
@@ -179,6 +223,18 @@ namespace Blend
                 fSample = Theme.UiSemi(9.5f, s);
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
                 BackColor = Theme.Bg;
+            }
+
+            public void SetScale(float newScale)
+            {
+                if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+                s = newScale;
+                var old = fSample;
+                fSample = Theme.UiSemi(9.5f, s);
+                old?.Dispose();
+                svBmp?.Dispose(); svBmp = null; svHue = -1;
+                hueBmp?.Dispose(); hueBmp = null;
+                Invalidate();
             }
 
             int S(float v) => (int)Math.Round(v * s);
