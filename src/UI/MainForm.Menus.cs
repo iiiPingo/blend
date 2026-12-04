@@ -199,7 +199,7 @@ namespace Blend
                 list.Add(new PopupItem
                 {
                     Text = "Rotate 90°", Detail = Rotation + "°", KeepOpen = true,
-                    Click = () => { player?.Set("video-rotate", ((Rotation + 90) % 360).ToString(CultureInfo.InvariantCulture)); turn(MorePage(turn), true); },
+                    Click = () => { player?.Set("video-rotate", ((Rotation + 90) % 360).ToString(CultureInfo.InvariantCulture)); SyncVideoShape(); turn(MorePage(turn), true); },
                 });
                 list.Add(AudioSync());
             }
@@ -290,6 +290,7 @@ namespace Blend
             list.Add(Row("Open the editor", "edit", () => SetEditMode(true)));
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
             list.Add(new PopupItem { Text = "Stop after this episode", Selected = stopAfterCurrent, Click = ToggleStopAfterCurrent });
+            list.Add(new PopupItem { Text = "Lock window to video shape", Selected = st.LockVideoShape, KeepOpen = true, Click = () => { ToggleLockVideoShape(); turn(ContextPage(turn), true); } });
             list.Add(Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen));
             list.Add(Row("Settings", "settings", () => BeginInvoke((Action)ShowSettings)));
             return list;

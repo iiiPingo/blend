@@ -65,6 +65,7 @@ namespace Blend
                     { "chapterticks", On(() => st.ChapterTicks, v => st.ChapterTicks = v) },
                     { "seekpreview", On(() => st.SeekPreview, v => st.SeekPreview = v) },
                     { "newwindow", On(() => st.NewWindow, v => st.NewWindow = v) },
+                    { "lockshape", On(() => st.LockVideoShape, v => st.LockVideoShape = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
                     { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
                     { "resume", On(() => st.ResumePlayback, v => st.ResumePlayback = v) },
@@ -208,7 +209,8 @@ namespace Blend
                         Segments("theme", "Theme", 78, () => Theme.ModeName(Theme.Mode), Pair("dark", "Dark"), Pair("oled", "OLED")),
                         new Row { Kind = RowKind.Accents, Key = "accent", Colors = Theme.Presets, Picked = () => Theme.Accent });
                     yield return Card("Windows",
-                        Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"));
+                        Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"),
+                        Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"));
                     yield return Card("Discord",
                         Toggle_("discordrpc", "Show what I'm watching on Discord",
                             DiscordRpc.IsConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"));

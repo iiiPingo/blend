@@ -205,10 +205,11 @@ namespace Blend
             anime.Changed += () => { bar.Anime4K = anime.Mode; bar.Comparing = anime.Comparing; bar.Invalidate(); };
             anime.Apply();
             appliedSmoothMotion = st.SmoothMotion;
+            appliedLockVideoShape = st.LockVideoShape;
             if (st.SmoothMotion) SmoothMotion.Apply(player, true);
             if (st.DialogueBoost) DialogueBoost.Apply(player, true);
             bars = new BlackBars(player, () => tools.EnsureFfmpegAsync(p => { }, CancellationToken.None));
-            bars.Changed += () => { bar.BlackBars = bars.On; bar.BlackBarsBusy = bars.Busy; bar.Invalidate(); };
+            bars.Changed += () => { bar.BlackBars = bars.On; bar.BlackBarsBusy = bars.Busy; bar.Invalidate(); SyncVideoShape(); };
             if (st.BlackBars) _ = bars.SetAsync(true, video.Width, video.Height);   // remembered: applies when a file loads
             player.StateChanged += OnState;
             player.FileLoaded += OnFileLoaded;
@@ -275,6 +276,7 @@ namespace Blend
             bar.ActiveSkip = ps.HasFile ? ChapterSkip.At(segs, ps.Position)?.Kind : null;
             bar.Invalidate();
             SyncEmptyView();
+            SyncVideoShape();
             TryApplyPendingResume();
             if (fileLoadedForCurrent && ps.HasFile && !string.IsNullOrEmpty(ps.Path))
             {
@@ -658,6 +660,8 @@ namespace Blend
             }
             loadingPath = path;
             SaveResumeProgress();
+            StopShapeAnim();
+            shapeAnimTimer?.Dispose();
             scrubber.Cancel(player);
             CancelSeekThumbs();
             CancelAniSkip();
@@ -1787,6 +1791,8 @@ namespace Blend
             base.OnFormClosing(e);
             if (e.Cancel) return;
             SaveResumeProgress();
+            StopShapeAnim();
+            shapeAnimTimer?.Dispose();
             scrubber.Cancel(player);
             gestures.Cancel();
             EndBoost();

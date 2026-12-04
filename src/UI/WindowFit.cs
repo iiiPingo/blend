@@ -73,5 +73,147 @@ namespace Blend
             int y = toWork.Top + (int)Math.Round(ry * Math.Max(0, toWork.Height - h));
             return new Rectangle(x, y, w, h);
         }
+
+        // Displayed video shape after optional "Remove black bars" crop and user rotation (0/90/180/270).
+        public static Size DisplayedShape(int frameW, int frameH, CropRect? crop, int rotateDeg)
+        {
+            int w = crop.HasValue && crop.Value.W > 1 && crop.Value.H > 1 ? crop.Value.W : frameW;
+            int h = crop.HasValue && crop.Value.W > 1 && crop.Value.H > 1 ? crop.Value.H : frameH;
+            if (w <= 1 || h <= 1) return Size.Empty;
+            int rot = MediaProbe.NormalizeRotation(rotateDeg);
+            return rot == 90 || rot == 270 ? new Size(h, w) : new Size(w, h);
+        }
+
+        // True when a normal window is snapped with Win+Arrow or Windows 11 Snap Layouts against the monitor's work area.
+        public static bool IsSnapped(Rectangle bounds, Rectangle workArea, int fx, int fy)
+        {
+            if (workArea.Width <= 0 || workArea.Height <= 0 || bounds.Width <= 0 || bounds.Height <= 0) return false;
+            int visLeft = bounds.Left + fx;
+            int visRight = bounds.Right - fx;
+            int visTop = bounds.Top;
+            int visBottom = bounds.Bottom - fy;
+            int visW = visRight - visLeft;
+            int visH = visBottom - visTop;
+            if (visW <= 0 || visH <= 0) return false;
+
+            const int tol = 4;
+            bool atLeft = Math.Abs(visLeft - workArea.Left) <= tol;
+            bool atRight = Math.Abs(visRight - workArea.Right) <= tol;
+            bool atTop = Math.Abs(visTop - workArea.Top) <= tol;
+            bool atBottom = Math.Abs(visBottom - workArea.Bottom) <= tol;
+
+            // Full-height snap (Win+Left, Win+Right, 3-column Snap Layout, Shift+Win+Up)
+            if (atTop && atBottom) return true;
+            // Full-width top/bottom half snap
+            if (atLeft && atRight && (atTop || atBottom)) return true;
+            // Quarter / grid Snap Layout: flush with a corner and both sides match standard snap fractions
+            if ((atLeft || atRight) && (atTop || atBottom) &&
+                MatchesSnapFraction(visW, workArea.Width) && MatchesSnapFraction(visH, workArea.Height))
+                return true;
+            return false;
+        }
+
+        static bool MatchesSnapFraction(int size, int total)
+        {
+            if (total <= 0) return false;
+            const int tol = 12;
+            return Math.Abs(size * 2 - total) <= tol * 2 ||
+                   Math.Abs(size * 3 - total) <= tol * 3 ||
+                   Math.Abs(size * 3 - total * 2) <= tol * 3 ||
+                   Math.Abs(size * 4 - total) <= tol * 4 ||
+                   Math.Abs(size * 4 - total * 3) <= tol * 4;
+        }
+
+        // Pure WM_SIZING math: keeps the client (video) area locked to videoShape's aspect ratio while dragging any
+        // edge or corner (WMSZ_LEFT..WMSZ_BOTTOMRIGHT). Keeps the opposite edge/corner anchored, respects minimum
+        // window size and monitor working area, and stops cleanly at limits without jumping.
+        public static Rectangle ConstrainResize(
+            Rectangle proposed,
+            Rectangle current,
+            int edge,
+            Size videoShape,
+            Size frameSize,
+            Size minWindow,
+            Rectangle workArea)
+        {
+            if (videoShape.Width <= 0 || videoShape.Height <= 0) return proposed;
+            double aspect = videoShape.Width / (double)videoShape.Height;
+            int fw = Math.Max(0, frameSize.Width);
+            int fh = Math.Max(0, frameSize.Height);
+
+            bool anchorRight = edge == Native.WMSZ_LEFT || edge == Native.WMSZ_TOPLEFT || edge == Native.WMSZ_BOTTOMLEFT;
+            bool anchorBottom = edge == Native.WMSZ_TOP || edge == Native.WMSZ_TOPLEFT || edge == Native.WMSZ_TOPRIGHT;
+
+            bool driveWidth;
+            switch (edge)
+            {
+                case Native.WMSZ_LEFT:
+                case Native.WMSZ_RIGHT:
+                    driveWidth = true;
+                    break;
+                case Native.WMSZ_TOP:
+                case Native.WMSZ_BOTTOM:
+                    driveWidth = false;
+                    break;
+                default:
+                    // Corners follow whichever side moved more from the current bounds
+                    int dw = Math.Abs(proposed.Width - current.Width);
+                    int dh = Math.Abs(proposed.Height - current.Height);
+                    driveWidth = dw >= dh;
+                    break;
+            }
+
+            int anchorX = anchorRight ? proposed.Right : proposed.Left;
+            int anchorY = anchorBottom ? proposed.Bottom : proposed.Top;
+
+            double minCW = Math.Max(1, minWindow.Width - fw);
+            double minCH = Math.Max(1, minWindow.Height - fh);
+
+            // Compute available client room from the anchored edge to the monitor's working area edge
+            double maxCW = double.PositiveInfinity;
+            double maxCH = double.PositiveInfinity;
+            if (workArea.Width > 0 && workArea.Height > 0)
+            {
+                int availWinW = anchorRight ? anchorX - workArea.Left : workArea.Right - anchorX;
+                int availWinH = anchorBottom ? anchorY - workArea.Top : workArea.Bottom - anchorY;
+                availWinW = Math.Min(workArea.Width, Math.Max(minWindow.Width, availWinW));
+                availWinH = Math.Min(workArea.Height, Math.Max(minWindow.Height, availWinH));
+                maxCW = Math.Max(1, availWinW - fw);
+                maxCH = Math.Max(1, availWinH - fh);
+            }
+
+            double cw = Math.Max(1, proposed.Width - fw);
+            double ch = Math.Max(1, proposed.Height - fh);
+            if (driveWidth) ch = cw / aspect;
+            else cw = ch * aspect;
+
+            // Clamp to minimum while keeping exact aspect
+            if (cw < minCW) { cw = minCW; ch = cw / aspect; }
+            if (ch < minCH) { ch = minCH; cw = ch * aspect; }
+
+            // Clamp to monitor working area while keeping exact aspect (stops cleanly at limit without jumping)
+            if (cw > maxCW) { cw = maxCW; ch = cw / aspect; }
+            if (ch > maxCH) { ch = maxCH; cw = ch * aspect; }
+
+            int winW = Math.Max(1, (int)Math.Round(cw) + fw);
+            int winH = Math.Max(1, (int)Math.Round(ch) + fh);
+
+            int left = anchorRight ? anchorX - winW : anchorX;
+            int top = anchorBottom ? anchorY - winH : anchorY;
+            return new Rectangle(left, top, winW, winH);
+        }
+
+        // Ease-out cubic interpolation between two window rectangles (for smooth next-video shape transitions).
+        public static Rectangle LerpRect(Rectangle from, Rectangle to, double progress)
+        {
+            double t = Math.Max(0, Math.Min(1, progress));
+            double ease = 1 - Math.Pow(1 - t, 3);
+            int Lerp(int a, int b) => (int)Math.Round(a + (b - a) * ease);
+            return new Rectangle(
+                Lerp(from.X, to.X),
+                Lerp(from.Y, to.Y),
+                Math.Max(1, Lerp(from.Width, to.Width)),
+                Math.Max(1, Lerp(from.Height, to.Height)));
+        }
     }
 }

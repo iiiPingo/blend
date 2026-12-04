@@ -38,6 +38,7 @@ namespace Blend
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
         public bool SeekPreview = true;                  // seekpreview=0: hide seekbar thumbnail preview
         public bool NewWindow;                           // newwindow=1: open each video in its own Blend window
+        public bool LockVideoShape = true;               // lockshape=0: allow free window resizing without locking to video aspect
         public int ScrollStep = 5;                       // scrollstep: volume per wheel notch over the video
         public int SeekShort = 5;                        // seekshort: Left / Right seek step in seconds
         public int SeekLong = 30;                        // seeklong: Shift+Left / Right, J and L seek step in seconds
@@ -125,6 +126,7 @@ namespace Blend
                         case "chapterticks": s.ChapterTicks = v != "0"; break;
                         case "seekpreview": s.SeekPreview = v != "0"; break;
                         case "newwindow": s.NewWindow = v == "1"; break;
+                        case "lockshape": s.LockVideoShape = v != "0"; break;
                         case "scrollstep": if (int.TryParse(v, out int step)) s.ScrollStep = step; break;
                         case "seekshort": if (int.TryParse(v, out int sh)) s.SeekShort = sh; break;
                         case "seeklong": if (int.TryParse(v, out int lg)) s.SeekLong = lg; break;
@@ -210,6 +212,7 @@ namespace Blend
                 ["chapterticks"] = Flag(ChapterTicks),
                 ["seekpreview"] = Flag(SeekPreview),
                 ["newwindow"] = Flag(NewWindow),
+                ["lockshape"] = Flag(LockVideoShape),
                 ["scrollstep"] = ScrollStep.ToString(CultureInfo.InvariantCulture),
                 ["seekshort"] = SeekShort.ToString(CultureInfo.InvariantCulture),
                 ["seeklong"] = SeekLong.ToString(CultureInfo.InvariantCulture),

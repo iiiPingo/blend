@@ -1638,5 +1638,186 @@ namespace Blend
                 Ok(efTrim.SaveEnabledForTest, "Save button is enabled immediately when timeline is trimmed");
             }
         }
+
+        static void LockVideoShape_()
+        {
+            var frame = new Size(16, 8);        // 2*fx=16, fy=8 (typical 100% Windows resize frame)
+            var minWin = new Size(560, 360);
+            var work = new Rectangle(0, 0, 1920, 1040);
+            var hd = new Size(1920, 1080);      // 16:9
+            double hdAspect = 16.0 / 9.0;
+
+            double ClientAspect(Rectangle r) => (r.Width - frame.Width) / (double)(r.Height - frame.Height);
+            bool AspectNear(Rectangle r, double target) => Math.Abs(ClientAspect(r) - target) < 0.015;
+
+            // Starting window: client 800x450 -> window 816x458 at (200, 150)
+            var cur = new Rectangle(200, 150, 816, 458);
+
+            // 1. WMSZ_LEFT: right & top stay put, width drives height
+            var rLeft = WindowFit.ConstrainResize(Rectangle.FromLTRB(100, 150, cur.Right, cur.Bottom), cur, Native.WMSZ_LEFT, hd, frame, minWin, work);
+            Eq(cur.Right, rLeft.Right, "WMSZ_LEFT anchors Right edge");
+            Eq(cur.Top, rLeft.Top, "WMSZ_LEFT anchors Top edge");
+            Ok(rLeft.Width > cur.Width && AspectNear(rLeft, hdAspect), "WMSZ_LEFT keeps 16:9 client aspect");
+
+            // 2. WMSZ_RIGHT: left & top stay put, width drives height
+            var rRight = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left, cur.Top, cur.Right + 160, cur.Bottom), cur, Native.WMSZ_RIGHT, hd, frame, minWin, work);
+            Eq(cur.Left, rRight.Left, "WMSZ_RIGHT anchors Left edge");
+            Eq(cur.Top, rRight.Top, "WMSZ_RIGHT anchors Top edge");
+            Ok(rRight.Width > cur.Width && AspectNear(rRight, hdAspect), "WMSZ_RIGHT keeps 16:9 client aspect");
+
+            // 3. WMSZ_TOP: bottom & left stay put, height drives width
+            var rTop = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left, cur.Top - 90, cur.Right, cur.Bottom), cur, Native.WMSZ_TOP, hd, frame, minWin, work);
+            Eq(cur.Bottom, rTop.Bottom, "WMSZ_TOP anchors Bottom edge");
+            Eq(cur.Left, rTop.Left, "WMSZ_TOP anchors Left edge");
+            Ok(rTop.Height > cur.Height && AspectNear(rTop, hdAspect), "WMSZ_TOP keeps 16:9 client aspect");
+
+            // 4. WMSZ_BOTTOM: top & left stay put, height drives width
+            var rBot = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left, cur.Top, cur.Right, cur.Bottom + 90), cur, Native.WMSZ_BOTTOM, hd, frame, minWin, work);
+            Eq(cur.Top, rBot.Top, "WMSZ_BOTTOM anchors Top edge");
+            Eq(cur.Left, rBot.Left, "WMSZ_BOTTOM anchors Left edge");
+            Ok(rBot.Height > cur.Height && AspectNear(rBot, hdAspect), "WMSZ_BOTTOM keeps 16:9 client aspect");
+
+            // 5. WMSZ_TOPLEFT: right & bottom stay put, follows larger delta
+            var rTL = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left - 160, cur.Top - 20, cur.Right, cur.Bottom), cur, Native.WMSZ_TOPLEFT, hd, frame, minWin, work);
+            Eq(cur.Right, rTL.Right, "WMSZ_TOPLEFT anchors Right");
+            Eq(cur.Bottom, rTL.Bottom, "WMSZ_TOPLEFT anchors Bottom");
+            Ok(Math.Abs(rTL.Width - (cur.Width + 160)) <= 2 && AspectNear(rTL, hdAspect), "WMSZ_TOPLEFT follows width when width moved more");
+
+            // 6. WMSZ_TOPRIGHT: left & bottom stay put, follows height when height moved more
+            var rTR = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left, cur.Top - 120, cur.Right + 20, cur.Bottom), cur, Native.WMSZ_TOPRIGHT, hd, frame, minWin, work);
+            Eq(cur.Left, rTR.Left, "WMSZ_TOPRIGHT anchors Left");
+            Eq(cur.Bottom, rTR.Bottom, "WMSZ_TOPRIGHT anchors Bottom");
+            Ok(Math.Abs(rTR.Height - (cur.Height + 120)) <= 2 && AspectNear(rTR, hdAspect), "WMSZ_TOPRIGHT follows height when height moved more");
+
+            // 7. WMSZ_BOTTOMLEFT: right & top stay put
+            var rBL = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left - 120, cur.Top, cur.Right, cur.Bottom + 10), cur, Native.WMSZ_BOTTOMLEFT, hd, frame, minWin, work);
+            Eq(cur.Right, rBL.Right, "WMSZ_BOTTOMLEFT anchors Right");
+            Eq(cur.Top, rBL.Top, "WMSZ_BOTTOMLEFT anchors Top");
+            Ok(AspectNear(rBL, hdAspect), "WMSZ_BOTTOMLEFT keeps 16:9 client aspect");
+
+            // 8. WMSZ_BOTTOMRIGHT: left & top stay put
+            var rBR = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left, cur.Top, cur.Right + 10, cur.Bottom + 110), cur, Native.WMSZ_BOTTOMRIGHT, hd, frame, minWin, work);
+            Eq(cur.Left, rBR.Left, "WMSZ_BOTTOMRIGHT anchors Left");
+            Eq(cur.Top, rBR.Top, "WMSZ_BOTTOMRIGHT anchors Top");
+            Ok(Math.Abs(rBR.Height - (cur.Height + 110)) <= 2 && AspectNear(rBR, hdAspect), "WMSZ_BOTTOMRIGHT follows height when height moved more");
+
+            // 9. Minimum size clamp: shrinking below minWin stops cleanly at minWin while keeping aspect
+            var rMin = WindowFit.ConstrainResize(Rectangle.FromLTRB(cur.Left, cur.Top, cur.Left + 200, cur.Bottom), cur, Native.WMSZ_RIGHT, hd, frame, minWin, work);
+            Ok(rMin.Width >= minWin.Width && rMin.Height >= minWin.Height, "minimum size clamp enforces both min width and height");
+            Eq(cur.Left, rMin.Left, "minimum clamp never jumps anchored Left");
+            Eq(cur.Top, rMin.Top, "minimum clamp never jumps anchored Top");
+            Ok(AspectNear(rMin, hdAspect), "minimum clamp preserves 16:9 aspect");
+
+            // 10. Monitor working area clamp: dragging past right/bottom edge stops cleanly without jumping
+            var nearEdge = new Rectangle(1200, 400, 656, 368);
+            var rClamp = WindowFit.ConstrainResize(Rectangle.FromLTRB(nearEdge.Left, nearEdge.Top, 2400, nearEdge.Bottom), nearEdge, Native.WMSZ_RIGHT, hd, frame, minWin, work);
+            Eq(nearEdge.Left, rClamp.Left, "work-area clamp keeps Left anchored (no jump)");
+            Eq(nearEdge.Top, rClamp.Top, "work-area clamp keeps Top anchored (no jump)");
+            Ok(rClamp.Right <= work.Right && rClamp.Bottom <= work.Bottom, "work-area clamp stays inside monitor working area");
+            Ok(AspectNear(rClamp, hdAspect), "work-area clamp preserves 16:9 aspect");
+
+            // 11. Rotated video (90° portrait: 1920x1080 -> 1080x1920, aspect 9:16)
+            var portrait = WindowFit.DisplayedShape(1920, 1080, null, 90);
+            Eq(new Size(1080, 1920), portrait, "90° rotation swaps width and height");
+            var rPort = WindowFit.ConstrainResize(Rectangle.FromLTRB(200, 50, 700, 900), new Rectangle(200, 50, 500, 800), Native.WMSZ_BOTTOM, portrait, frame, minWin, work);
+            Ok(AspectNear(rPort, 9.0 / 16.0), "rotated video locks to 9:16 portrait aspect");
+
+            // 12. Cropped video ("Remove black bars": 4:3 inside 16:9, and 2.4:1 letterbox)
+            var cropped43 = WindowFit.DisplayedShape(1920, 1080, new CropRect(1440, 1080, 240, 0), 0);
+            Eq(new Size(1440, 1080), cropped43, "4:3 black-bar crop updates displayed shape");
+            var rCrop43 = WindowFit.ConstrainResize(Rectangle.FromLTRB(100, 100, 900, 500), new Rectangle(100, 100, 800, 500), Native.WMSZ_RIGHT, cropped43, frame, minWin, work);
+            Ok(AspectNear(rCrop43, 4.0 / 3.0), "cropped 4:3 video locks to 4:3 aspect");
+
+            var croppedScope = WindowFit.DisplayedShape(1920, 1080, new CropRect(1920, 800, 0, 140), 0);
+            var rCropScope = WindowFit.ConstrainResize(Rectangle.FromLTRB(100, 100, 1100, 600), new Rectangle(100, 100, 900, 500), Native.WMSZ_RIGHT, croppedScope, frame, minWin, work);
+            Ok(AspectNear(rCropScope, 1920.0 / 800.0), "cropped 2.4:1 video locks to 2.4:1 aspect");
+
+            // 13. Snap detection
+            Ok(WindowFit.IsSnapped(new Rectangle(-8, 0, 976, 1048), work, 8, 8), "Win+Left half snap detected");
+            Ok(WindowFit.IsSnapped(new Rectangle(952, 0, 976, 1048), work, 8, 8), "Win+Right half snap detected");
+            Ok(WindowFit.IsSnapped(new Rectangle(-8, 0, 976, 528), work, 8, 8), "Top-left quarter snap detected");
+            Ok(!WindowFit.IsSnapped(new Rectangle(200, 150, 816, 458), work, 8, 8), "Normal floating window is not snapped");
+
+            // 14. Settings persistence (on by default)
+            var st = new Settings();
+            Ok(st.LockVideoShape, "LockVideoShape is on by default");
+            string ini = Path.Combine(sandbox, "lockshape.ini");
+            st.LockVideoShape = false;
+            st.Save(ini);
+            var st2 = Settings.Load(ini);
+            Ok(!st2.LockVideoShape, "LockVideoShape=false persisted to settings.ini");
+            st2.LockVideoShape = true;
+            st2.Save(ini);
+            Ok(Settings.Load(ini).LockVideoShape, "LockVideoShape=true persisted to settings.ini");
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref Native.RECT l);
+
+        static void LockVideoShapeWindow_()
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            KeepAwake.SetOverride = flags => 0;
+            var st = new Settings { Window = new Rectangle(120, 100, 816, 458), LockVideoShape = true };
+            FakePlayer fp = null;
+            using (var f = new MainForm(st, null) { PlayerFactory = _ => fp = new FakePlayer(), ClipboardSink = _ => true, CursorSource = () => new Point(-4000, -4000) })
+            {
+                try
+                {
+                    f.Show();
+                    Pump(100);
+                    fp.State.VideoW = 1920; fp.State.VideoH = 1080;
+                    f.Open(@"C:\v\ep1.mkv");
+                    Pump(200);
+
+                    // 1. WM_SIZING locks drag to 16:9 client aspect
+                    var rect = new Native.RECT { Left = f.Left, Top = f.Top, Right = f.Left + 1000, Bottom = f.Bottom };
+                    SendMessage(f.Handle, Native.WM_SIZING, (IntPtr)Native.WMSZ_RIGHT, ref rect);
+                    int fx = Native.FrameXForDpi(f.Handle), fy = Native.FrameYForDpi(f.Handle);
+                    double gotAspect = ((rect.Right - rect.Left) - 2 * fx) / (double)((rect.Bottom - rect.Top) - fy);
+                    Ok(Math.Abs(gotAspect - 16.0 / 9.0) < 0.02, "WM_SIZING locks MainForm client area to 16:9 (" + gotAspect.ToString("0.00") + ")");
+
+                    // 2. Shift held allows free resize for that drag
+                    f.ShiftOverrideForTest = true;
+                    var freeRect = new Native.RECT { Left = f.Left, Top = f.Top, Right = f.Left + 1000, Bottom = f.Bottom };
+                    SendMessage(f.Handle, Native.WM_SIZING, (IntPtr)Native.WMSZ_RIGHT, ref freeRect);
+                    Eq(f.Bottom, freeRect.Bottom, "holding Shift allows free resize without changing height");
+                    f.ShiftOverrideForTest = null;
+                    SendMessage(f.Handle, Native.WM_EXITSIZEMOVE, IntPtr.Zero, ref freeRect);
+
+                    // 3. Context menu has synced "Lock window to video shape" checkbox
+                    var ctx = f.ContextPage((rows, keep) => { });
+                    var item = ctx.FirstOrDefault(i => i.Text == "Lock window to video shape");
+                    Ok(item != null && item.Selected, "context menu shows checked Lock window to video shape");
+                    item.Click();
+                    Ok(!st.LockVideoShape, "clicking context menu item toggles LockVideoShape off");
+                    item.Click();
+                    Ok(st.LockVideoShape, "clicking context menu item toggles LockVideoShape back on");
+
+                    // 4. Mini-player stays locked to video shape on WM_SIZING
+                    f.SetPinForTest(true, true);
+                    Pump(100);
+                    var miniRect = new Native.RECT { Left = f.Left, Top = f.Top, Right = f.Left + 520, Bottom = f.Bottom };
+                    SendMessage(f.Handle, Native.WM_SIZING, (IntPtr)Native.WMSZ_RIGHT, ref miniRect);
+                    double miniAspect = ((miniRect.Right - miniRect.Left) - 2 * fx) / (double)((miniRect.Bottom - miniRect.Top) - fy);
+                    Ok(Math.Abs(miniAspect - 16.0 / 9.0) < 0.02, "mini-player WM_SIZING locks to 16:9 (" + miniAspect.ToString("0.00") + ")");
+                    f.SetPinForTest(false, false);
+                    Pump(100);
+
+                    // 5. Next video with a different shape (4:3) smoothly resizes the window to 4:3
+                    fp.State.VideoW = 1440; fp.State.VideoH = 1080;
+                    f.Open(@"C:\v\ep2_4x3.mkv");
+                    Pump(260);
+                    double afterNext = f.ClientSize.Width / (double)f.ClientSize.Height;
+                    Ok(Math.Abs(afterNext - 4.0 / 3.0) < 0.03, "next 4:3 video smoothly resizes window to 4:3 (" + afterNext.ToString("0.00") + ")");
+                }
+                finally
+                {
+                    f.Close();
+                    Pump(60);
+                    KeepAwake.SetOverride = null;
+                }
+            }
+        }
     }
 }

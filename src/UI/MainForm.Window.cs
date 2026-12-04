@@ -11,6 +11,13 @@ namespace Blend
     sealed partial class MainForm
     {
         bool fullscreen, miniMode, beforeFullMax, beforeMiniMax, overlaysReady, modal, positionChanged, adjustingMonitor;
+        bool inSizeMove, freeResizeDrag, appliedLockVideoShape;
+        Size lastLockedVideoShape;
+        System.Windows.Forms.Timer shapeAnimTimer;
+        Rectangle shapeAnimStart, shapeAnimEnd;
+        long shapeAnimStartMs;
+        const int ShapeAnimMs = 140;
+        public bool? ShiftOverrideForTest { get; set; }
         Rectangle beforeFull, beforeMini;
         string lastScreenDevice;
         Point? lastMouse;
@@ -128,8 +135,21 @@ namespace Blend
                 }
                 else
                 {
+                    var target = suggested;
+                    if (st.LockVideoShape && WindowState == FormWindowState.Normal && !IsWindowSnapped())
+                    {
+                        var shape = CurrentVideoShape();
+                        if (shape.Width > 1 && shape.Height > 1)
+                        {
+                            var minWin = miniMode ? MiniMinimum : NormalMinimum;
+                            var maxClient = miniMode ? new Size(newScreen.WorkingArea.Width / 2, newScreen.WorkingArea.Height / 2) : ClientOf(newScreen.WorkingArea.Size, newScale);
+                            var c = WindowFit.Scale(shape, ClientOf(suggested.Size, newScale), ClientOf(minWin, newScale), maxClient);
+                            var w = WindowOf(c, newScale);
+                            target = new Rectangle(suggested.X, suggested.Y, w.Width, w.Height);
+                        }
+                    }
                     adjustingMonitor = true;
-                    try { Native.SetWindowPos(Handle, IntPtr.Zero, suggested.X, suggested.Y, suggested.Width, suggested.Height, 0x0014); }
+                    try { Native.SetWindowPos(Handle, IntPtr.Zero, target.X, target.Y, target.Width, target.Height, 0x0014); }
                     finally { adjustingMonitor = false; }
                     lastScreenDevice = newScreen.DeviceName;
                 }
@@ -139,6 +159,44 @@ namespace Blend
                 bars?.Refit(video.Width, video.Height);
                 m.Result = IntPtr.Zero;
                 return;
+            }
+            if (m.Msg == Native.WM_ENTERSIZEMOVE)
+            {
+                inSizeMove = true;
+                freeResizeDrag = false;
+                StopShapeAnim();
+            }
+            else if (m.Msg == Native.WM_EXITSIZEMOVE)
+            {
+                inSizeMove = false;
+                freeResizeDrag = false;
+            }
+            else if (m.Msg == Native.WM_SIZING && m.LParam != IntPtr.Zero)
+            {
+                try
+                {
+                    bool shift = ShiftOverrideForTest ?? Native.IsShiftDown();
+                    if (shift) freeResizeDrag = true;
+                    if (!freeResizeDrag && ShouldLockShape())
+                    {
+                        var shape = CurrentVideoShape();
+                        var rect = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
+                        var proposed = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                        int fx = Native.FrameXForDpi(Handle);
+                        int fy = Native.FrameYForDpi(Handle);
+                        var wa = Screen.FromHandle(Handle).WorkingArea;
+                        var minWin = miniMode ? MiniMinimum : NormalMinimum;
+                        var locked = WindowFit.ConstrainResize(proposed, Bounds, (int)m.WParam, shape, new Size(2 * fx, fy), minWin, wa);
+                        rect.Left = locked.Left;
+                        rect.Top = locked.Top;
+                        rect.Right = locked.Right;
+                        rect.Bottom = locked.Bottom;
+                        Marshal.StructureToPtr(rect, m.LParam, false);
+                        m.Result = (IntPtr)1;
+                        return;
+                    }
+                }
+                catch (Exception ex) { Log.Crash(ex); }
             }
             if (m.Msg == Native.WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
             {
@@ -232,6 +290,7 @@ namespace Blend
         // ---------------------------------------------------------------- fullscreen, maximize
         void ToggleFullscreen()
         {
+            StopShapeAnim();
             PopupMenu.CloseCurrent();
             if (!fullscreen)
             {
@@ -268,14 +327,118 @@ namespace Blend
 
         void ToggleMaximize()
         {
+            StopShapeAnim();
             if (fullscreen) { ToggleFullscreen(); return; }
             WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+        }
+
+        // ---------------------------------------------------------------- video-shape window lock
+        public Size CurrentVideoShape()
+        {
+            if (player?.State.HasFile != true) return Size.Empty;
+            int pw = Int(player.Get("video-params/w"));
+            int ph = Int(player.Get("video-params/h"));
+            bool hasStored = pw > 1 && ph > 1;
+            bool hasDisplay = player.State.VideoW > 1 && player.State.VideoH > 1;
+            if (!hasStored && !hasDisplay) return Size.Empty;
+            var frame = FramePixels();
+            CropRect? activeCrop = bars != null && bars.On ? bars.Current : null;
+            return WindowFit.DisplayedShape(frame.Width, frame.Height, activeCrop, Rotation);
+        }
+
+        bool IsWindowSnapped()
+        {
+            if (miniMode || fullscreen || WindowState != FormWindowState.Normal || !IsHandleCreated) return false;
+            var wa = Screen.FromHandle(Handle).WorkingArea;
+            return WindowFit.IsSnapped(Bounds, wa, Native.FrameXForDpi(Handle), Native.FrameYForDpi(Handle));
+        }
+
+        bool ShouldLockShape()
+        {
+            if (!st.LockVideoShape || fullscreen || WindowState != FormWindowState.Normal || IsWindowSnapped()) return false;
+            var shape = CurrentVideoShape();
+            return shape.Width > 1 && shape.Height > 1;
+        }
+
+        void ToggleLockVideoShape()
+        {
+            st.LockVideoShape = !st.LockVideoShape;
+            appliedLockVideoShape = st.LockVideoShape;
+            SaveSoon();
+            if (st.LockVideoShape) SyncVideoShape(true);
+            else StopShapeAnim();
+            ShowToast(st.LockVideoShape ? "Locked window to video shape" : "Free window resize");
+        }
+
+        void SyncVideoShape(bool force = false)
+        {
+            if (closing || player?.State.HasFile != true)
+            {
+                lastLockedVideoShape = Size.Empty;
+                StopShapeAnim();
+                return;
+            }
+            var shape = CurrentVideoShape();
+            if (shape.Width <= 1 || shape.Height <= 1) return;
+            bool changed = force || lastLockedVideoShape.IsEmpty || !WindowFit.SameAspect(lastLockedVideoShape, shape);
+            if (!changed) return;
+            lastLockedVideoShape = shape;
+
+            if (!ShouldLockShape() || inSizeMove || cropMode || !IsHandleCreated || !Visible) return;
+            if (WindowFit.SameAspect(ClientOf(Bounds.Size), shape)) return;
+
+            var wa = Screen.FromHandle(Handle).WorkingArea;
+            var minClient = ClientOf(miniMode ? MiniMinimum : NormalMinimum);
+            var maxClient = miniMode ? new Size(wa.Width / 2, wa.Height / 2) : ClientOf(wa.Size);
+            var targetClient = WindowFit.Scale(shape, ClientOf(Bounds.Size), minClient, maxClient);
+            var targetWin = WindowOf(targetClient);
+            var targetRect = WindowFit.Anchor(Bounds, targetWin, wa, miniMode);
+            if (targetRect == Bounds) return;
+            StartShapeAnim(targetRect);
+        }
+
+        void StartShapeAnim(Rectangle target)
+        {
+            StopShapeAnim();
+            shapeAnimStart = Bounds;
+            shapeAnimEnd = target;
+            shapeAnimStartMs = Now;
+            if (shapeAnimTimer == null)
+            {
+                shapeAnimTimer = new System.Windows.Forms.Timer { Interval = 16 };
+                shapeAnimTimer.Tick += (o, e) => Log.Safe(StepShapeAnim);
+            }
+            shapeAnimTimer.Start();
+        }
+
+        void StepShapeAnim()
+        {
+            if (closing || !IsHandleCreated || inSizeMove || fullscreen || WindowState != FormWindowState.Normal)
+            {
+                StopShapeAnim();
+                return;
+            }
+            double t = (Now - shapeAnimStartMs) / (double)ShapeAnimMs;
+            if (t >= 1)
+            {
+                StopShapeAnim();
+                Native.SetWindowPos(Handle, IntPtr.Zero, shapeAnimEnd.X, shapeAnimEnd.Y, shapeAnimEnd.Width, shapeAnimEnd.Height, 0x0014);
+                return;
+            }
+            var r = WindowFit.LerpRect(shapeAnimStart, shapeAnimEnd, t);
+            Native.SetWindowPos(Handle, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, 0x0014);
+        }
+
+        void StopShapeAnim()
+        {
+            shapeAnimTimer?.Stop();
         }
 
         // ---------------------------------------------------------------- Pin: keep on top, or the small mini-player
         // restoring: Blend is opening as the mini-player it was closed as, so its saved size comes back exactly
         void SetPin(bool pinned, bool mini, bool restoring = false)
         {
+            StopShapeAnim();
             mini &= pinned;
             if (fullscreen && mini != miniMode) ToggleFullscreen();
             if (mini && !miniMode)
@@ -527,6 +690,12 @@ namespace Blend
             if (anime != null && anime.Mode != st.Anime4K) SetAnime4K(st.Anime4K);
             if (bars != null && bars.On != st.BlackBars) SetBlackBars(st.BlackBars);
             if (st.SmoothMotion != appliedSmoothMotion) { appliedSmoothMotion = st.SmoothMotion; SmoothMotion.Apply(player, st.SmoothMotion); }
+            if (st.LockVideoShape != appliedLockVideoShape)
+            {
+                appliedLockVideoShape = st.LockVideoShape;
+                if (st.LockVideoShape) SyncVideoShape(true);
+                else StopShapeAnim();
+            }
             if (!st.SeekPreview) CancelSeekThumbs();
             else if (player.State.HasFile && !seekThumbs.IsReadyFor(player.State.Path)) StartSeekThumbs(player.State.Path, player.State.Duration);
             if (!st.AniSkip) CancelAniSkip();

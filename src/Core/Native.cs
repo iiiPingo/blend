@@ -31,6 +31,9 @@ namespace Blend
 
         // ---------------------------------------------------------------- window chrome and input
         public const int WM_NCCALCSIZE = 0x0083, WM_WINDOWPOSCHANGED = 0x0047, WM_NCHITTEST = 0x0084, WM_NCLBUTTONDOWN = 0x00A1, WM_MOUSEACTIVATE = 0x0021, WM_PARENTNOTIFY = 0x0210, WM_SYSCOMMAND = 0x0112;
+        public const int WM_SIZING = 0x0214, WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
+        public const int WMSZ_LEFT = 1, WMSZ_RIGHT = 2, WMSZ_TOP = 3, WMSZ_TOPLEFT = 4, WMSZ_TOPRIGHT = 5, WMSZ_BOTTOM = 6, WMSZ_BOTTOMLEFT = 7, WMSZ_BOTTOMRIGHT = 8;
+        public const int VK_SHIFT = 0x10;
         public const int HTTRANSPARENT = -1, HTCLIENT = 1, HTCAPTION = 2, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, MA_NOACTIVATE = 3;
         public const uint GW_HWNDNEXT = 2, GW_CHILD = 5;
         public const uint SC_SIZE = 0xF000, SC_MOVE = 0xF010, SC_MINIMIZE = 0xF020, SC_MAXIMIZE = 0xF030, SC_CLOSE = 0xF060, SC_RESTORE = 0xF120;
@@ -56,6 +59,8 @@ namespace Blend
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+        [DllImport("user32.dll")] static extern short GetKeyState(int nVirtKey);
+        public static bool IsShiftDown() => (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
         public static System.Drawing.Point LParamPoint(IntPtr l) { long v = (long)l; return new System.Drawing.Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF)); }
         public static IntPtr MakeLParam(System.Drawing.Point p) => (IntPtr)unchecked(((p.Y & 0xFFFF) << 16) | (p.X & 0xFFFF));
