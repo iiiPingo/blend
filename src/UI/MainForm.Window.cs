@@ -61,8 +61,17 @@ namespace Blend
             skipToast?.SetScale(s);
             volumeHud?.SetScale(s);
             cropOverlay?.SetScale(s);
-            var icon = Logo.AppIcon;
-            if (icon != null) Icon = icon;
+            ApplyIcon();
+        }
+
+        void ApplyIcon()
+        {
+            var next = Logo.CloneAppIcon();
+            if (next == null) return;
+            var old = ownedIcon;
+            ownedIcon = next;
+            Icon = next;
+            if (old != null) { try { old.Dispose(); } catch { } }
         }
 
         protected override void OnShown(EventArgs e)
@@ -501,8 +510,7 @@ namespace Blend
                 emptyView.Invalidate();
                 topWin.Retheme();
                 barWin.Retheme();
-                var icon = Logo.AppIcon;
-                if (icon != null) Icon = icon;
+                ApplyIcon();
             }
             zoom.StepPercent = st.ZoomStep;
             gestures.HoldEnabled = st.Hold2x;

@@ -830,5 +830,58 @@ namespace Blend
             }
             finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
         }
+
+        static void MultiWindowAccentIcon_()
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            KeepAwake.SetOverride = flags => 0;
+            var origAccent = Theme.Accent;
+            var st1 = new Settings { Window = new Rectangle(120, 90, 900, 580) };
+            var st2 = new Settings { Window = new Rectangle(220, 140, 900, 580) };
+            var f1 = new MainForm(st1, null) { PlayerFactory = h => new FakePlayer(), CursorSource = () => new Point(-4000, -4000) };
+            var f2 = new MainForm(st2, null) { PlayerFactory = h => new FakePlayer(), CursorSource = () => new Point(-4000, -4000) };
+            try
+            {
+                f1.Show(); f2.Show(); Pump(120);
+                Ok(f1.Icon != null && f2.Icon != null, "both windows have icons");
+                Ok(!ReferenceEquals(f1.Icon, f2.Icon), "each window owns a distinct Icon instance");
+
+                var accents = new[]
+                {
+                    Color.FromArgb(255, 92, 158),   // Fizz pink
+                    Color.FromArgb(242, 193, 78),   // honey
+                    Color.FromArgb(61, 219, 176),   // mint
+                    Theme.DefaultAccent,            // default
+                    Color.FromArgb(176, 124, 255),  // ube
+                };
+
+                foreach (var acc in accents)
+                {
+                    Theme.SetAccent(acc);
+                    // Even before either window runs ApplySettings, neither window's Icon is disposed
+                    using (var b1 = f1.Icon.ToBitmap())
+                    using (var b2 = f2.Icon.ToBitmap())
+                        Ok(b1.Width > 0 && b2.Width > 0, "open window icons stay valid immediately after Theme.SetAccent(" + Theme.Hex(acc) + ")");
+
+                    st1.Accent = acc.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(acc);
+                    f1.ApplySettingsForTest();
+                    // Second window still hasn't refreshed; its icon must still be live
+                    using (var b2 = f2.Icon.ToBitmap())
+                        Ok(b2.Width > 0, "second window icon stays valid while first refreshes");
+
+                    st2.Accent = st1.Accent;
+                    f2.ApplySettingsForTest();
+                    using (var b1 = f1.Icon.ToBitmap())
+                    using (var b2 = f2.Icon.ToBitmap())
+                        Ok(b1.Width > 0 && b2.Width > 0 && !ReferenceEquals(f1.Icon, f2.Icon), "both windows hold distinct live icons after refresh");
+                }
+            }
+            finally
+            {
+                f1.Close(); f2.Close(); Pump(60);
+                Theme.SetAccent(origAccent);
+                KeepAwake.SetOverride = null;
+            }
+        }
     }
 }

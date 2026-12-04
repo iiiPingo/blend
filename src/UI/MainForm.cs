@@ -59,6 +59,7 @@ namespace Blend
         bool fileLoadedForCurrent, playbackRestartedForCurrent;
         List<string> pendingSubs = new List<string>();
         PartsPopup partsPop;
+        Icon ownedIcon;
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
         bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
         double prevEditPos;
@@ -85,7 +86,7 @@ namespace Blend
             KeyPreview = true;
             AllowDrop = true;
             MinimumSize = NormalMinimum;
-            Icon = Logo.AppIcon ?? Icon;
+            ApplyIcon();
             zoom.StepPercent = st.ZoomStep;
             history = new EditHistory(timeline);
             resumeStore.Load(Paths.Resume);
@@ -1616,6 +1617,7 @@ namespace Blend
         {
             if (disposing) { setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose(); }
             base.Dispose(disposing);
+            if (disposing && ownedIcon != null) { try { ownedIcon.Dispose(); } catch { } ownedIcon = null; }
         }
 
         // what the window tests look at

@@ -224,27 +224,41 @@ namespace Blend
 
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
 
+        static Icon EnsureIconLocked()
+        {
+            if (cachedIcon != null) return cachedIcon;
+            if (IsDefaultAccent)
+            {
+                try
+                {
+                    string exe = System.Windows.Forms.Application.ExecutablePath;
+                    if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                        cachedIcon = Icon.ExtractAssociatedIcon(exe);
+                }
+                catch { }
+            }
+            if (cachedIcon == null) cachedIcon = MakeIcon(64);
+            return cachedIcon;
+        }
+
         // window icon: built-in .ico on default accent; 64px accent-tinted render otherwise (cached per accent)
         public static Icon AppIcon
         {
             get
             {
-                lock (cacheGate)
-                {
-                    if (cachedIcon != null) return cachedIcon;
-                    if (IsDefaultAccent)
-                    {
-                        try
-                        {
-                            string exe = System.Windows.Forms.Application.ExecutablePath;
-                            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
-                                cachedIcon = Icon.ExtractAssociatedIcon(exe);
-                        }
-                        catch { }
-                    }
-                    if (cachedIcon == null) cachedIcon = MakeIcon(64);
-                    return cachedIcon;
-                }
+                lock (cacheGate) return EnsureIconLocked();
+            }
+        }
+
+        // per-window owned copy so Theme.SetAccent / ClearCache never disposes an Icon still held by an open Form
+        public static Icon CloneAppIcon()
+        {
+            lock (cacheGate)
+            {
+                var ic = EnsureIconLocked();
+                if (ic == null) return null;
+                try { return (Icon)ic.Clone(); }
+                catch { return MakeIcon(64); }
             }
         }
 
