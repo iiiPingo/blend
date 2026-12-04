@@ -1,4 +1,4 @@
-Blend 1.1.0 (beta)
+Blend 1.1.1 (beta)
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
@@ -7,6 +7,16 @@ ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Bl
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
 
 This is a beta. Things may still break.
+
+NEW IN 1.1.1:
+- Added Copy clip in the export window: pick 10 MB (default), 25 MB, 50 MB, 100 MB, 500 MB or Original, and the edited clip lands on the clipboard as an .mp4 you can paste with Ctrl+V into a chat or a folder. With a size limit it is encoded as H.264 and AAC to land under that size, at a smaller resolution when needed; a clip too long for the size gets a message instead of a broken file. Original has no limit. Clips are kept in %TEMP%\Blend\clips and old ones are cleared out.
+- Added a second subtitle (Subtitles > Secondary subtitle), shown at the top while the main one stays at the bottom.
+- Added a subtitle offset remembered per folder: Apply offset to this folder, and Clear folder offset.
+- Added Reset speed (Ctrl+D).
+- Added Picture sliders in Settings > Playback: brightness, contrast, saturation, gamma and hue. Double-click a slider to reset it.
+- Moved the editor button from the bottom bar to an Edit video button beside Settings in the top bar. It opens the export window; E still opens the editor.
+- The Up next popup now stays open while you use it, and closes with a click outside, Esc, or its button.
+- Redrew the Shuffle and Repeat icons.
 
 NEW IN 1.1.0:
 - Fixed seekbar scrubbing and hover thumbnails on heavy 4K HEVC HDR and Dolby Vision files: smooth mouse tracking with single-in-flight keyframe seeks, exact seek on release, silent audio while dragging, HDR tone-mapped PNG thumbnails (fixed Dolby Vision Profile 5 Vulkan/libplacebo args with safe fallback), automatic ffmpeg download when needed for thumbnails, and non-blocking async player commands.
@@ -23,7 +33,6 @@ NEW IN 1.1.0:
 - Added optional AniSkip intro/outro lookup (AniList primary with Jikan fallback, better filename/season matching, partial-chapter merging, seekbar markers), guarded cold-open "Intro" chapters from false auto-skips, and updated menu labels to show Skip intro / Skip outro dynamically.
 - Added optional Discord status support (off by default) with a built-in setup dialog to save your Discord Application ID in settings.ini and enable it right away.
 - Added Auto-skip intro/outro, Smooth motion, and Stop after this episode in the right-click menu, Dialogue boost in Audio, customizable short/long seek steps, a playback speed cycle shortcut (D / Shift+D), optional multi-window mode, and cleaner resource cleanup on exit.
-- Added Reset speed (Ctrl+D), Picture sliders in Settings > Playback (brightness, contrast, saturation, gamma, hue; double-click a slider to reset it), and an Edit video button beside Settings in the top bar (it replaces the editor button on the bottom bar; E still opens the editor). The Up next popup now stays open while you use it, and closes with a click outside, Esc, or its button.
 
 What's in it:
 - Hardware decoding, HDR tone mapping, volume up to 150%, Smooth motion, Dialogue boost
@@ -33,6 +42,7 @@ What's in it:
 - Sub, Dub or Custom track picking by language
 - Subtitle styling, sync in 0.1s steps, subfolder/episode auto-load, and optional auto-sync (off by default)
 - Editor: cut, split, merge, reorder, crop, rotate, undo and redo, export or shrink, with or without audio
+- Copy clip: the edited clip as an .mp4 on the clipboard, with a size limit if you want one
 - Up next queue, mini-player, zoom, copy a frame, remove black bars, optional multi-window mode
 - Dark and OLED themes with accent colours
 

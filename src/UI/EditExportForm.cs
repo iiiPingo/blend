@@ -16,7 +16,7 @@ namespace Blend
     // cut/merge, permanent crop/rotate, target MB / CRF compression, GPU probe/fallback and cancelable progress.
     sealed class EditExportForm : Form
     {
-        public const int FormWidth = 600, FormHeight = 740, FooterHeight = 74;
+        public const int FormWidth = 600, FormHeight = 740, FooterHeight = 86;
 
         float s;
         readonly Settings st;
@@ -36,7 +36,9 @@ namespace Blend
 
         readonly Surface surface;
         readonly Panel footer;
-        readonly FlatBtn btnExport, btnSave, btnCancel, btnExtra;
+        readonly FlatBtn btnExport, btnSave, btnCancel, btnExtra, btnClip, btnClipSize;
+        PopupMenu clipSizeMenu;
+        string copyTarget;                      // what "Copy file" puts on the clipboard
         readonly TextBox tbCustomMb, tbCropW, tbCropH, tbCropX, tbCropY;
         Font fTitle, fBody, fSmall, fBold, fInput;
 
@@ -162,22 +164,30 @@ namespace Blend
             footer.Paint += PaintFooter;
 
             btnExport = new FlatBtn("Export", s, true) { Width = S(104), Height = S(32) };
-            btnSave = new FlatBtn("Save", s, false) { Width = S(84), Height = S(32) };
-            btnCancel = new FlatBtn("Close", s, false) { Width = S(82), Height = S(32) };
-            btnExtra = new FlatBtn("Copy file", s, false) { Width = S(96), Height = S(32), Visible = false };
+            btnSave = new FlatBtn("Save", s, false) { Width = S(80), Height = S(32) };
+            btnCancel = new FlatBtn("Close", s, false) { Width = S(76), Height = S(32) };
+            btnExtra = new FlatBtn("Copy file", s, false) { Width = S(88), Height = S(32), Visible = false };
+            btnClip = new FlatBtn("Copy clip", s, false) { Width = S(90), Height = S(32) };
+            btnClipSize = new DropBtn(ClipMath.Label(st.ClipSizeMb), s) { Width = S(90), Height = S(32) };
 
             btnExport.Click += (o, e) => Log.Safe(StartExportAsync);
             btnSave.Click += (o, e) => Log.Safe(StartSaveAsync);
             btnCancel.Click += (o, e) => { if (busy) exportCts?.Cancel(); else Close(); };
             btnExtra.Click += (o, e) =>
             {
-                if (!string.IsNullOrEmpty(lastOutputPath) && File.Exists(lastOutputPath) && clipboardFileSink(lastOutputPath))
+                if (!string.IsNullOrEmpty(copyTarget) && File.Exists(copyTarget) && clipboardFileSink(copyTarget))
                 {
                     statusText = "Copied file to clipboard";
+                    errorText = null;
                     footer.Invalidate();
                 }
             };
 
+            btnClip.Click += (o, e) => Log.Safe(StartCopyClipAsync);
+            btnClipSize.Click += (o, e) => Log.Safe(OpenClipSizeMenu);
+
+            footer.Controls.Add(btnClipSize);
+            footer.Controls.Add(btnClip);
             footer.Controls.Add(btnExport);
             footer.Controls.Add(btnSave);
             footer.Controls.Add(btnCancel);
@@ -220,9 +230,12 @@ namespace Blend
             BuildFonts();
             footer.Height = S(FooterHeight);
             btnExport.SetScale(s); btnExport.Size = new Size(S(104), S(32));
-            btnSave.SetScale(s); btnSave.Size = new Size(S(84), S(32));
-            btnCancel.SetScale(s); btnCancel.Size = new Size(S(82), S(32));
-            btnExtra.SetScale(s); btnExtra.Size = new Size(S(96), S(32));
+            btnSave.SetScale(s); btnSave.Size = new Size(S(80), S(32));
+            btnCancel.SetScale(s); btnCancel.Size = new Size(S(76), S(32));
+            btnExtra.SetScale(s); btnExtra.Size = new Size(S(88), S(32));
+            btnClip.SetScale(s); btnClip.Size = new Size(S(90), S(32));
+            btnClipSize.SetScale(s); btnClipSize.Size = new Size(S(90), S(32));
+            clipSizeMenu?.CloseMenu();
             surface.SetScale(s);
             ClientSize = new Size(S(FormWidth), S(FormHeight));
             LayoutFooterButtons();
@@ -250,6 +263,8 @@ namespace Blend
         void UpdateSaveEnabled()
         {
             if (btnSave == null) return;
+            // after an in-place Save the parts no longer match the file, so there is nothing right to cut a clip from
+            btnClip.Enabled = btnClipSize.Enabled = !busy && !savedInPlace && !string.IsNullOrEmpty(sourcePath);
             bool hasKept = timeline == null || timeline.Segments.Count == 0 || timeline.KeptCount > 0;
             btnSave.Enabled = !busy && !string.IsNullOrEmpty(sourcePath) && HasEdits && hasKept;
         }
@@ -267,11 +282,13 @@ namespace Blend
 
         void LayoutFooterButtons()
         {
-            int y = S(22), right = footer.Width - S(16);
+            int y = S(44), right = footer.Width - S(16);
             btnExport.Location = new Point(right - btnExport.Width, y);
             btnSave.Location = new Point(btnExport.Left - S(8) - btnSave.Width, y);
-            btnCancel.Location = new Point(btnSave.Left - S(8) - btnCancel.Width, y);
-            btnExtra.Location = new Point(btnCancel.Left - S(8) - btnExtra.Width, y);
+            btnClip.Location = new Point(btnSave.Left - S(8) - btnClip.Width, y);
+            btnClipSize.Location = new Point(btnClip.Left - S(4) - btnClipSize.Width, y);
+            btnCancel.Location = new Point(S(16), y);
+            btnExtra.Location = new Point(btnCancel.Right + S(8), y);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -331,6 +348,7 @@ namespace Blend
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (busy) exportCts?.Cancel();
+            clipSizeMenu?.CloseMenu();
             base.OnFormClosing(e);
         }
 
@@ -394,6 +412,7 @@ namespace Blend
             statusText = "Preparing ffmpeg...";
             btnExport.Enabled = false;
             btnSave.Enabled = false;
+            btnClip.Enabled = btnClipSize.Enabled = false;
             btnCancel.Text = "Cancel";
             surface.Invalidate();
             footer.Invalidate();
@@ -437,7 +456,7 @@ namespace Blend
                 }
                 else if (result.Ok)
                 {
-                    lastOutputPath = result.OutputPath;
+                    lastOutputPath = copyTarget = result.OutputPath;
                     string extra = result.CopiedToClipboard ? " · Copied to clipboard" : "";
                     if (result.UsedFallback) extra += " (used CPU x264 fallback)";
                     statusText = "Saved " + Path.GetFileName(result.OutputPath) + " (" + FfmpegProgress.FormatBytes(result.OutputBytes) + ")" + extra;
@@ -487,6 +506,7 @@ namespace Blend
             statusText = "Preparing ffmpeg...";
             btnExport.Enabled = false;
             btnSave.Enabled = false;
+            btnClip.Enabled = btnClipSize.Enabled = false;
             btnCancel.Text = "Cancel";
             surface.Invalidate();
             footer.Invalidate();
@@ -563,7 +583,7 @@ namespace Blend
                 }
                 else if (result.Ok)
                 {
-                    lastOutputPath = result.FinalPath;
+                    lastOutputPath = copyTarget = result.FinalPath;
                     savedInPlace = true;
                     string extra = result.ExtensionChanged ? " as " + Path.GetFileName(result.FinalPath) : "";
                     if (result.CopiedToClipboard) extra += " · Copied to clipboard";
@@ -598,6 +618,211 @@ namespace Blend
             }
         }
 
+        // ---------------------------------------------------------------- copy clip
+        public List<PopupItem> ClipSizeItems()
+        {
+            var items = new List<PopupItem> { PopupItem.Header("Clip size") };
+            foreach (int preset in ClipMath.Presets)
+            {
+                int mb = preset;
+                items.Add(new PopupItem
+                {
+                    Text = ClipMath.Label(mb),
+                    Detail = mb == ClipMath.Original ? "no limit" : null,
+                    Selected = st.ClipSizeMb == mb,
+                    Click = () => SetClipSize(mb),
+                });
+            }
+            return items;
+        }
+
+        void SetClipSize(int mb)
+        {
+            st.ClipSizeMb = mb;
+            st.Save();
+            if (IsDisposed) return;
+            btnClipSize.Text = ClipMath.Label(st.ClipSizeMb);
+            btnClipSize.Invalidate();
+        }
+
+        void OpenClipSizeMenu()
+        {
+            if (busy || PopupMenu.ShouldSwallowTrigger(footer, "clipsize")) return;
+            clipSizeMenu = new PopupMenu(s, ClipSizeItems(), 9, S(150)) { PreferAbove = true };
+            clipSizeMenu.OpenAt(footer, btnClipSize.Bounds, "clipsize");
+        }
+
+        // the edit as Export would write it, aimed at an .mp4 under the picked size
+        public ExportRequest BuildClipRequest(out ClipBudget budget)
+        {
+            budget = null;
+            var req = BuildRequest();
+            req.CopyToClipboard = false;
+            req.ForClip = true;
+            if (st.ClipSizeMb == ClipMath.Original)
+            {
+                if (req.Mode == ExportMode.TargetSize) req.Mode = ExportMode.LosslessCopy;
+            }
+            else
+            {
+                req.Mode = ExportMode.TargetSize;
+                req.TargetMb = st.ClipSizeMb;
+                budget = ClipMath.Budget(req.OutputDuration, st.ClipSizeMb, req.KeepsAudio, SourceKbps());
+                if (budget.Ok)
+                {
+                    req.Budget = budget.Bitrate;
+                    req.ResolutionCap = ClipMath.Tighter(req.ResolutionCap, budget.Cap);
+                }
+            }
+            // H.264 needs even sides
+            if (FfmpegArgs.RequiresReencode(req) && !req.Crop.HasValue && frame.Width > 2 && frame.Height > 2 && ((frame.Width | frame.Height) & 1) != 0)
+                req.Crop = new CropRect(frame.Width & ~1, frame.Height & ~1, 0, 0);
+            return req;
+        }
+
+        double SourceKbps() => info.SizeBytes > 0 && info.Duration > 0 ? info.SizeBytes * 8.0 / info.Duration / 1000.0 : 0;
+
+        async void StartCopyClipAsync() => await CopyClipAsync();
+
+        public async Task CopyClipAsync()
+        {
+            if (busy || savedInPlace) return;
+            string outPath = null;
+            bool keep = false;
+            try
+            {
+                var req = BuildClipRequest(out ClipBudget budget);
+                string refuse = req.Segments.Count == 0 && timeline != null && timeline.Segments.Count > 0
+                    ? "No kept segments selected. Mark at least one segment to keep."
+                    : budget?.Error;
+                if (refuse != null)
+                {
+                    errorText = refuse;
+                    progressFrac = -1;
+                    footer.Invalidate();
+                    return;
+                }
+
+                errorText = null;
+                btnExtra.Visible = false;
+                busy = true;
+                progressFrac = 0;
+                statusText = "Preparing ffmpeg...";
+                btnExport.Enabled = false;
+                btnSave.Enabled = false;
+                btnClip.Enabled = btnClipSize.Enabled = false;
+                btnCancel.Text = "Cancel";
+                surface.Invalidate();
+                footer.Invalidate();
+
+                exportCts?.Dispose();
+                exportCts = new CancellationTokenSource();
+                var ct = exportCts.Token;
+
+                string ffmpeg = await ensureFfmpeg();
+                if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg))
+                    throw new InvalidOperationException("ffmpeg isn't ready yet.");
+                if (!gpuProbed)
+                {
+                    detectedGpu = await Task.Run(() => VideoExporter.ProbeGpuEncoders(ffmpeg), ct);
+                    gpuProbed = true;
+                }
+                ct.ThrowIfCancellationRequested();
+
+                ClipFiles.Cleanup(Paths.Clips, ClipFiles.ClipboardFiles(), DateTime.UtcNow);
+                outPath = ClipFiles.Reserve(Paths.Clips, sourcePath);
+                if (outPath == null) throw new IOException("Couldn't create the clip in the temp folder.");
+                req.OutputPath = outPath;
+
+                double shrink = 1;
+                for (int attempt = 1; ; attempt++)
+                {
+                    var result = await exporter.ExportAsync(ffmpeg, req, detectedGpu, ReportProgress, null, ct);
+                    if (IsDisposed) return;
+                    if (result.Canceled || ct.IsCancellationRequested) { statusText = "Canceled"; progressFrac = -1; return; }
+                    if (!result.Ok)
+                    {
+                        // some sources can't be copied into .mp4 as they are
+                        if (attempt == 1 && !FfmpegArgs.RequiresReencode(req)) { req.Mode = ExportMode.Quality; req.Crf = 18; continue; }
+                        ClipFailed(result.Error ?? "Export failed");
+                        return;
+                    }
+                    if (budget != null && result.OutputBytes > budget.LimitBytes)
+                    {
+                        // came out over the limit: aim lower and let x264's two passes hit it
+                        shrink *= budget.TargetBytes / (double)result.OutputBytes * 0.97;
+                        budget = ClipMath.Budget(req.OutputDuration, st.ClipSizeMb, req.KeepsAudio, SourceKbps(), shrink);
+                        if (attempt >= 3 || !budget.Ok)
+                        {
+                            ClipFailed("Couldn't get the clip under " + ClipMath.Label(st.ClipSizeMb) + ". Trim it shorter or pick a bigger size.");
+                            return;
+                        }
+                        req.Budget = budget.Bitrate;
+                        req.Encoder = EncoderChoice.X264;
+                        continue;
+                    }
+
+                    keep = true;
+                    progressFrac = 1;
+                    if (clipboardFileSink(outPath)) statusText = "Copied to clipboard (" + ClipMath.SizeText(result.OutputBytes) + ")";
+                    else
+                    {
+                        statusText = "Clip ready";
+                        errorText = "The clipboard is busy. Press Copy file to try again.";
+                        copyTarget = outPath;
+                        btnExtra.Visible = true;
+                    }
+                    return;
+                }
+            }
+            catch (OperationCanceledException) { statusText = "Canceled"; progressFrac = -1; }
+            catch (Exception ex) { Log.Crash(ex); ClipFailed(ex.Message); }
+            finally
+            {
+                if (!keep) ClipFiles.Delete(outPath);
+                if (!IsDisposed && busy)
+                {
+                    busy = false;
+                    btnExport.Enabled = true;
+                    UpdateSaveEnabled();
+                    btnCancel.Text = "Close";
+                    surface.Invalidate();
+                    footer.Invalidate();
+                }
+            }
+        }
+
+        void ClipFailed(string why)
+        {
+            errorText = why;
+            statusText = "Clip not copied";
+            progressFrac = -1;
+        }
+
+        void ReportProgress(ExportProgress p)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed || !busy) return;
+                    progressFrac = p.Fraction;
+                    string spd = double.IsNaN(p.Speed) ? "" : "  ·  " + p.Speed.ToString("0.0", CultureInfo.InvariantCulture) + "x";
+                    string eta = FfmpegProgress.FormatEta(p.EtaSeconds);
+                    if (eta.Length > 0) eta = "  ·  " + eta;
+                    string pct = p.Fraction >= 0 && p.Fraction < 1 ? " " + (int)Math.Round(p.Fraction * 100) + "%" : "";
+                    statusText = p.Phase + pct + spd + eta;
+                    footer.Invalidate();
+                }));
+            }
+            catch (InvalidOperationException) { }      // the window went away mid-report
+        }
+
+        public VideoExporter ExporterForTest => exporter;
+        public string StatusForTest => errorText ?? statusText;
+        public Rectangle[] FooterButtonsForTest => new[] { btnCancel.Bounds, btnExtra.Bounds, btnClipSize.Bounds, btnClip.Bounds, btnSave.Bounds, btnExport.Bounds };
+
         async void PickBlackBarsAsync()
         {
             cropChoice = CropChoice.BlackBars;
@@ -625,15 +850,14 @@ namespace Blend
             using (var p = new Pen(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border))
                 g.DrawLine(p, 0, 0, footer.Width, 0);
 
-            int textW = (btnExtra.Visible ? btnExtra.Left : btnCancel.Left) - S(28);
-            var barRect = new RectangleF(S(16), S(10), footer.Width - S(32), S(4));
+            var barRect = new RectangleF(S(16), S(9), footer.Width - S(32), S(4));
             Theme.Fill(g, barRect, Theme.Track, S(2));
             if (progressFrac > 0)
                 Theme.Fill(g, new RectangleF(barRect.X, barRect.Y, (float)(barRect.Width * Math.Min(1, progressFrac)), barRect.Height), Theme.Accent, S(2));
 
             string msg = errorText ?? statusText;
             Color col = errorText != null ? Theme.Red : progressFrac >= 1 ? Theme.Accent : Theme.Sub;
-            TextRenderer.DrawText(g, msg, fSmall, new Rectangle(S(16), S(20), Math.Max(S(60), textW), S(38)), col, Ux.L);
+            TextRenderer.DrawText(g, msg, fSmall, new Rectangle(S(16), S(17), Math.Max(S(60), footer.Width - S(32)), S(24)), col, Ux.L);
         }
 
         static ResolutionCap ParseCap(int c) => c == 1080 ? ResolutionCap.P1080 : c == 720 ? ResolutionCap.P720 : c == 480 ? ResolutionCap.P480 : ResolutionCap.Original;
@@ -649,6 +873,21 @@ namespace Blend
             }
         }
         static string EncoderKey(EncoderChoice c) => c == EncoderChoice.Nvenc ? "nvenc" : c == EncoderChoice.Qsv ? "qsv" : c == EncoderChoice.Amf ? "amf" : c == EncoderChoice.X264 ? "x264" : "auto";
+
+        // a FlatBtn with a small chevron: opens the dark popup instead of a native combo box
+        sealed class DropBtn : FlatBtn
+        {
+            public DropBtn(string text, float scale) : base(text, scale, false) { }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float x = Width - S(12), y = Height / 2f, d = S(3);
+                using (var p = new Pen(Enabled ? Theme.Sub : Theme.Dim, Math.Max(1f, 1.3f * s)))
+                    g.DrawLines(p, new[] { new PointF(x - d, y - d / 2), new PointF(x, y + d / 2), new PointF(x + d, y - d / 2) });
+            }
+        }
 
         // ---------------------------------------------------------------- custom-drawn card list surface
         sealed class Surface : Control

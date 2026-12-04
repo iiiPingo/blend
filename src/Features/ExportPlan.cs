@@ -37,6 +37,8 @@ namespace Blend
         public EncoderChoice Encoder = EncoderChoice.Auto;
         public bool TwoPass = true;                     // Used for libx264 in TargetSize mode
         public bool CopyToClipboard;
+        public BitratePlan Budget;                      // TargetSize: a ready-made budget (Copy clip); null = worked out from TargetMb
+        public bool ForClip;                            // lossless copy keeps one picture and the audio only, so any source fits in .mp4
 
         public double OutputDuration => Segments != null && Segments.Count > 0 ? Segments.Sum(s => s.Duration) : Math.Max(0, SourceDuration);
     }
@@ -223,6 +225,8 @@ namespace Blend
 
         // a lossless copy keeps the audio streams, or drops them all when muted
         static string Audio(ExportRequest req) => req.MuteAudio ? "-an " : "-map 0:a? ";
+        static string Video(ExportRequest req) => req.ForClip ? "-map 0:v:0 " : "-map 0:v ";
+        static string Subs(ExportRequest req) => req.ForClip ? "-sn " : "-map 0:s? ";
 
         static string Fmt(double seconds) => Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture);
         static string Q(string s) => "\"" + (s ?? "").Replace("\"", "\\\"") + "\"";
@@ -253,7 +257,7 @@ namespace Blend
                     var seg = segs[0];
                     string ss = !isSingleFull ? "-ss " + Fmt(seg.Start) + " " : "";
                     string t = !isSingleFull && seg.Duration > 0 ? "-t " + Fmt(seg.Duration) + " " : "";
-                    string map = outExt == ".mkv" ? (req.MuteAudio ? "-map 0 -map -0:a -an " : "-map 0 ") : "-map 0:v " + Audio(req) + "-map 0:s? ";
+                    string map = outExt == ".mkv" ? (req.MuteAudio ? "-map 0 -map -0:a -an " : "-map 0 ") : Video(req) + Audio(req) + Subs(req);
                     plan.Steps.Add(new ExportStep
                     {
                         Description = isSingleFull ? "Writing lossless copy" : "Trimming clip",
@@ -281,7 +285,7 @@ namespace Blend
                             DurationSec = Math.Max(0.5, seg.Duration),
                             Weight = Math.Max(0.1, seg.Duration / totalDur) * 0.7,
                             Args = "-nostdin -hide_banner -loglevel warning -stats -y " + rotPrefix + "-ss " + Fmt(seg.Start) + " -i " + Q(req.SourcePath) +
-                                " -t " + Fmt(seg.Duration) + " -map 0:v " + Audio(req) + "-map 0:s? -c copy -avoid_negative_ts make_zero " + Q(part),
+                                " -t " + Fmt(seg.Duration) + " " + Video(req) + Audio(req) + Subs(req) + "-c copy -avoid_negative_ts make_zero " + Q(part),
                         });
                     }
                     string concatList = Path.Combine(tempDir, "concat.txt");
@@ -292,7 +296,7 @@ namespace Blend
                         DurationSec = totalDur,
                         Weight = 0.3,
                         Args = "-nostdin -hide_banner -loglevel warning -stats -y -f concat -safe 0 -i " + Q(concatList) +
-                            " -c copy " + (req.MuteAudio ? "-an " : "") + "-avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                            " -c copy " + (req.MuteAudio ? "-an " : "") + (req.ForClip ? "-sn " : "") + "-avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
                     });
                 }
                 return plan;
@@ -338,7 +342,7 @@ namespace Blend
             bool runTwoPass = false;
             if (req.Mode == ExportMode.TargetSize)
             {
-                var br = BitrateMath.Calculate(outDur, req.TargetMb, req.KeepsAudio);
+                var br = req.Budget ?? BitrateMath.Calculate(outDur, req.TargetMb, req.KeepsAudio);
                 audioKbps = br.AudioKbps;
                 int vKbps = Math.Max(BitrateMath.MinVideoKbps, br.VideoKbps);
                 int maxKbps = (int)Math.Ceiling(vKbps * 1.15);

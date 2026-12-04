@@ -63,6 +63,7 @@ namespace Blend
         public int ExportTargetMb = 25;                  // exportmb: last picked target file size in MB
         public int ExportResCap = 0;                     // exportcap: 0 | 1080 | 720 | 480
         public string ExportEncoder = "auto";            // exportenc: auto | nvenc | qsv | amf | x264
+        public int ClipSizeMb = ClipMath.DefaultPreset;  // clipsize=10|25|50|100|500|original: size limit for Copy clip
         public readonly ShortcutMap Shortcuts = new ShortcutMap();  // key.<action>=Shift+Left,J (only changed ones are written)
 
         public void Clamp()
@@ -76,6 +77,7 @@ namespace Blend
             foreach (var n in PictureAdjust.Names) PictureAdjust.Set(this, n, PictureAdjust.Get(this, n));
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
+            if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
             Subs.Clamp();
         }
 
@@ -159,6 +161,7 @@ namespace Blend
                         case "exportmb": if (int.TryParse(v, out int emb)) s.ExportTargetMb = emb; break;
                         case "exportcap": if (int.TryParse(v, out int cap)) s.ExportResCap = cap; break;
                         case "exportenc": s.ExportEncoder = v; break;
+                        case "clipsize": s.ClipSizeMb = ClipMath.Parse(v); break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
                         case "mini": s.Mini = v == "1"; break;
                         case "hold2x": s.Hold2x = v != "0"; break;
@@ -249,6 +252,7 @@ namespace Blend
                 ["exportmb"] = ExportTargetMb.ToString(CultureInfo.InvariantCulture),
                 ["exportcap"] = ExportResCap.ToString(CultureInfo.InvariantCulture),
                 ["exportenc"] = ExportEncoder,
+                ["clipsize"] = ClipMath.Stored(ClipSizeMb),
                 ["watch"] = TrackPicker.ModeName(Watch),
                 ["audiolang"] = AudioLang,
                 ["sublang"] = SubLang,
@@ -278,7 +282,7 @@ namespace Blend
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "discordrpc", "discordclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

@@ -16,7 +16,154 @@ namespace Blend
         {
             SecondarySubLogic();
             SubOffsetStoreChecks();
+            ClipMathChecks();
+            ClipSettingsChecks();
+            ClipFilesChecks();
+            ClipDialogChecks();
             if (OnHiddenDesktop) ExtrasWindow();
+        }
+
+        static void ClipMathChecks()
+        {
+            Eq("10 MB,25 MB,50 MB,100 MB,500 MB,Original", string.Join(",", ClipMath.Presets.Select(ClipMath.Label)), "the presets");
+            foreach (int mb in ClipMath.Presets.Where(m => m != ClipMath.Original))
+                foreach (bool audio in new[] { true, false })
+                {
+                    var b = ClipMath.Budget(60, mb, audio);
+                    Ok(b.Ok && b.LimitBytes == mb * 1048576L && b.TargetBytes == (long)Math.Floor(b.LimitBytes * 0.94), mb + " MB: aims 6% under");
+                    Ok((b.Bitrate.VideoKbps + b.Bitrate.AudioKbps) * 125.0 * 60 <= b.TargetBytes, mb + " MB: the bitrates fit the aim");
+                    Ok(audio ? b.Bitrate.AudioKbps > 0 : b.Bitrate.AudioKbps == 0, mb + " MB: audio share");
+                }
+            Eq("9.4 MB", ClipMath.SizeText(ClipMath.Budget(60, 10, true).TargetBytes), "10 MB aims for 9.4");
+            Ok(ClipMath.Budget(60, 10, true).TargetBytes < 10000000, "under a decimal 10 MB too");
+
+            var longest = ClipMath.Budget(480, 10, true);
+            Ok(longest.Ok && longest.Cap == ResolutionCap.P480, "8 minutes in 10 MB: works, at 480p");
+            var tooLong = ClipMath.Budget(3 * 3600, 10, true);
+            Ok(!tooLong.Ok && tooLong.Bitrate == null && tooLong.Error.StartsWith("Too long for 10 MB") && tooLong.Error.Contains("bigger size"), "3 hours in 10 MB is refused: " + tooLong.Error);
+            Ok(!ClipMath.Budget(100 * 3600, 500, true).Ok && ClipMath.Budget(100 * 3600, 500, true).Error.Contains("pick Original"), "too long for the biggest size");
+            double edge = ClipMath.Budget(1, 10, true).TargetBytes * 8.0 / 1000 / 164;
+            Ok(ClipMath.Budget(edge - 1, 10, true).Ok && !ClipMath.Budget(edge + 1, 10, true).Ok, "the guard sits at the shortest watchable bitrate");
+            Ok(!ClipMath.Budget(0, 10, true).Ok && !ClipMath.Budget(double.NaN, 10, true).Ok, "unknown duration is refused");
+
+            Eq(6000, ClipMath.Budget(5, 500, true, 3000).Bitrate.VideoKbps, "a short clip isn't blown up past twice the source");
+            Eq(ClipMath.MaxVideoKbps, ClipMath.Budget(1, 500, true).Bitrate.VideoKbps, "and never past the ceiling");
+            Ok(ClipMath.Budget(60, 10, true, 0, 0.8).Bitrate.VideoKbps < ClipMath.Budget(60, 10, true).Bitrate.VideoKbps, "shrink lowers the aim");
+            Eq(ResolutionCap.P720, ClipMath.Tighter(ResolutionCap.P1080, ResolutionCap.P720), "the smaller picture wins");
+            Eq(ResolutionCap.P480, ClipMath.Tighter(ResolutionCap.P480, ResolutionCap.Original), "Original never loosens a cap");
+        }
+
+        static void ClipSettingsChecks()
+        {
+            string ini = Path.Combine(sandbox, "extras", "clip-settings.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(ini));
+            Eq(10, new Settings().ClipSizeMb, "default 10 MB");
+            File.WriteAllText(ini, "clipsize=777\n");
+            Eq(10, Settings.Load(ini).ClipSizeMb, "junk reads as the default");
+            var a = Settings.Load(ini);
+            var b = Settings.Load(ini);
+            a.ClipSizeMb = ClipMath.Original; a.Save(ini);
+            b.Volume = 55; b.Save(ini);
+            var read = Settings.Load(ini);
+            Ok(read.ClipSizeMb == ClipMath.Original && read.Volume == 55, "saved, and another window's save keeps it");
+            Ok(File.ReadAllText(ini).Contains("clipsize=original"), "stored as a word");
+            read.ClipSizeMb = 500; read.Save(ini);
+            Eq(500, Settings.Load(ini).ClipSizeMb, "500 round-trips");
+        }
+
+        static void ClipFilesChecks()
+        {
+            string dir = Path.Combine(sandbox, "extras", "clips");
+            Directory.CreateDirectory(dir);
+            string old = Path.Combine(dir, "old.mp4"), held = Path.Combine(dir, "held.mp4"), fresh = Path.Combine(dir, "fresh.mp4"), other = Path.Combine(dir, "note.txt");
+            foreach (var f in new[] { old, held, fresh, other }) File.WriteAllText(f, "x");
+            foreach (var f in new[] { old, held, other }) File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddHours(-2));
+            ClipFiles.Cleanup(dir, null, DateTime.UtcNow);
+            Ok(File.Exists(old), "clipboard unreadable: nothing is deleted");
+            ClipFiles.Cleanup(dir, new[] { held.ToUpperInvariant() }, DateTime.UtcNow);
+            Ok(!File.Exists(old) && File.Exists(held) && File.Exists(fresh) && File.Exists(other), "old clips go; the copied one, fresh ones and other files stay");
+            string one = ClipFiles.Reserve(dir, @"C:\v\My show.mkv"), two = ClipFiles.Reserve(dir, @"C:\v\My show.mkv");
+            Ok(one.EndsWith(@"\My show.mp4") && two.EndsWith(@"\My show (2).mp4") && File.Exists(two), "named after the video, never reused");
+            Ok(!string.Equals(ClipFiles.Reserve(dir, held), held, StringComparison.OrdinalIgnoreCase), "a clip made from a clip doesn't overwrite it");
+            Ok(ClipFiles.Reserve(Path.Combine(held, "under-a-file"), @"C:\v\a.mkv") == null, "an impossible folder: no crash");
+        }
+
+        static void ClipDialogChecks()
+        {
+            var realClipboard = ClipFiles.ClipboardFiles;
+            ClipFiles.ClipboardFiles = () => new string[0];
+            try
+            {
+                string ffmpeg = Path.Combine(sandbox, "extras", "ffmpeg.exe");
+                File.WriteAllText(ffmpeg, "stub");
+                var info = new MediaInfo { Path = @"C:\v\a.mkv", Duration = 60, Width = 1920, Height = 1080, HasVideo = true, HasAudio = true };
+                var tl = new EditTimeline(); tl.Reset(60);
+                var st = new Settings();
+                var copied = new List<string>();
+                var runs = new List<string>();
+                var sizes = new Queue<long>();
+                bool failCopy = false;
+                Func<string, string, CancellationToken, Action<string>, System.Threading.Tasks.Task<int>> run = (exe, args, ct, line) =>
+                {
+                    runs.Add(args);
+                    if (failCopy && args.Contains("-c copy")) return System.Threading.Tasks.Task.FromResult(1);
+                    if (!args.EndsWith("NUL"))
+                    {
+                        int end = args.LastIndexOf('"'), start = args.LastIndexOf('"', end - 1);
+                        using (var f = new FileStream(args.Substring(start + 1, end - start - 1), FileMode.Create)) f.SetLength(sizes.Count > 0 ? sizes.Dequeue() : 9 * 1048576L);
+                    }
+                    return System.Threading.Tasks.Task.FromResult(0);
+                };
+                EditExportForm Form(EditTimeline t, MediaInfo i)
+                {
+                    var form = new EditExportForm(1f, st, i.Path, t, i, new double[0], null, 0, () => System.Threading.Tasks.Task.FromResult(ffmpeg), null, p => { copied.Add(p); return true; });
+                    form.SetDetectedGpuForTest();
+                    form.ExporterForTest.RunStepOverride = run;
+                    return form;
+                }
+
+                using (var form = Form(tl, info))
+                {
+                    var b = form.FooterButtonsForTest;
+                    for (float scale = 1f; scale <= 1.5f; scale += 0.5f)
+                    {
+                        form.SetScale(scale);
+                        b = form.FooterButtonsForTest;
+                        Ok(b.All(r => r.Left >= 0 && r.Right <= form.ClientSize.Width) && !b.Any(r => b.Any(o => o != r && o.IntersectsWith(r))), "footer buttons fit at " + scale);
+                    }
+                    Eq("Clip size,10 MB,25 MB,50 MB,100 MB,500 MB,Original", string.Join(",", form.ClipSizeItems().Select(i => i.Text)), "the size list");
+                    form.CopyClipAsync().Wait(5000);
+                    Ok(copied.Count == 1 && copied[0].StartsWith(Paths.Clips) && copied[0].EndsWith("a.mp4") && File.Exists(copied[0]), "the clip lands in the clips folder and on the clipboard");
+                    Eq("Copied to clipboard (9.0 MB)", form.StatusForTest, "status");
+                    Ok(runs.Count == 2 && runs[1].Contains("-c:v libx264") && runs[1].Contains("-c:a aac") && runs[1].Contains("-b:v " + ClipMath.Budget(60, 10, true).Bitrate.VideoKbps + "k") && runs[1].Contains("scale=1280:720"), "two-pass H.264 + AAC at the clip budget: " + runs.LastOrDefault());
+                    Ok(!form.Exported, "copying a clip doesn't close the editor");
+
+                    runs.Clear(); copied.Clear(); sizes.Enqueue(11 * 1048576L);
+                    form.CopyClipAsync().Wait(5000);
+                    Ok(runs.Count == 4 && copied.Count == 1 && new FileInfo(copied[0]).Length <= 10 * 1048576L, "over the limit: encoded again, lower");
+
+                    runs.Clear(); copied.Clear();
+                    int before = Directory.GetFiles(Paths.Clips).Length;
+                    for (int i = 0; i < 3; i++) sizes.Enqueue(11 * 1048576L);
+                    form.CopyClipAsync().Wait(5000);
+                    Ok(copied.Count == 0 && form.StatusForTest.StartsWith("Couldn't get the clip under 10 MB") && Directory.GetFiles(Paths.Clips).Length == before, "never under: no file left, nothing copied");
+
+                    runs.Clear(); failCopy = true;
+                    form.ClipSizeItems().First(i => i.Text == "Original").Click();
+                    form.CopyClipAsync().Wait(5000);
+                    Ok(runs.Count == 2 && runs[0].Contains("-c copy") && runs[0].Contains("-sn") && runs[1].Contains("-crf 18") && copied.Count == 1, "Original: a copy, or a quality encode when .mp4 can't hold the source");
+                    failCopy = false;
+                }
+
+                st.ClipSizeMb = 10; runs.Clear(); copied.Clear();
+                var movie = new EditTimeline(); movie.Reset(3 * 3600);
+                using (var form = Form(movie, new MediaInfo { Path = @"C:\v\movie.mkv", Duration = 3 * 3600, Width = 1920, Height = 1080, HasVideo = true, HasAudio = true }))
+                {
+                    form.CopyClipAsync().Wait(5000);
+                    Ok(runs.Count == 0 && copied.Count == 0 && form.StatusForTest.StartsWith("Too long for 10 MB") && !File.Exists(Path.Combine(Paths.Clips, "movie.mp4")), "too long: a plain message and no file");
+                }
+            }
+            finally { ClipFiles.ClipboardFiles = realClipboard; }
         }
 
         static MediaTrack Sub(int id, string lang, string title = null, bool selected = false, bool external = false) =>

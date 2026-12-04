@@ -7,7 +7,7 @@
 - Plays local videos with hardware decoding, HDR tone mapping and volume up to 150%. The controls hide while you watch.
 - Anime4K upscaling, smooth motion, dialogue boost, skip intro and outro (chapters first, optional AniSkip lookup), Sub or Dub track picking and auto-sync for subtitles.
 - Resume where you left off, watched ticks in Up next, HDR-safe seekbar thumbnail preview and stop after this episode.
-- Editor in the bar: cut, split, merge and crop with undo, then export or shrink to a target size.
+- Editor in the bar: cut, split, merge and crop with undo, then export, shrink to a target size or copy the clip to the clipboard.
 - Pin as a mini-player, configurable zoom steps, hold for 2x speed, copy a frame, remove black bars, Per-Monitor v2 DPI scaling and optional multi-window mode.
 - Up next queue, customizable seek steps and shortcuts, Windows media keys, optional Discord status, Dark and OLED themes with custom accent colour picker.
 - No tray icon and nothing left running.
