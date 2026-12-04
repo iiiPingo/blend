@@ -13,8 +13,9 @@ namespace Blend
     // every 30s if Discord isn't running, never sends the file path, and never blocks or crashes the UI.
     sealed class DiscordRpc : IDisposable
     {
-        // Optional built-in Application ID; users can also set discordclientid= in settings.ini.
-        public const string ClientId = "";
+        // Blend's public Discord Application ID; discordclientid= in settings.ini overrides it.
+        public const string ClientId = "1578528094682095666";
+        public const string LargeImageKey = "blend_logo";      // Rich Presence art asset on that application
 
         public static string EffectiveClientId(string customId) => !string.IsNullOrWhiteSpace(customId) ? customId.Trim() : ClientId;
         public static bool IsConfiguredWith(string customId) => !string.IsNullOrWhiteSpace(EffectiveClientId(customId));
@@ -174,6 +175,7 @@ namespace Blend
                 long start = Math.Max(0, utcNowSec - (long)Math.Floor(Math.Max(0, positionSec)));
                 sb.Append(",\"timestamps\":{\"start\":").Append(start.ToString(CultureInfo.InvariantCulture)).Append('}');
             }
+            sb.Append(",\"assets\":{\"large_image\":\"").Append(LargeImageKey).Append("\",\"large_text\":\"Blend\"}");
             sb.Append("}},\"nonce\":\"").Append(JsonEsc(nonce ?? "1")).Append("\"}");
             return sb.ToString();
         }

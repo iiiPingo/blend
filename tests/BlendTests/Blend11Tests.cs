@@ -812,8 +812,9 @@ namespace Blend
                 Ok(bar.Tip("skip").Contains("Skip outro"), "skip button tooltip says Skip outro");
             }
 
-            // ---- Discord RPC: framing, Watching type=3, paused omits timestamps, never leaks path, 15s rate limit, unconfigured guard
-            Ok(!DiscordRpc.IsConfigured, "Discord ClientId starts empty (Needs setup)");
+            // ---- Discord RPC: framing, Watching type=3, paused omits timestamps, never leaks path, 15s rate limit, built-in ID
+            Ok(DiscordRpc.IsConfigured && DiscordRpc.ClientId == "1578528094682095666", "Blend's Discord Application ID is built in");
+            Eq(DiscordRpc.ClientId, DiscordRpc.EffectiveClientId("  "), "blank discordclientid falls back to the built-in ID");
             byte[] frame = DiscordRpc.EncodeFrame(DiscordRpc.OpHandshake, DiscordRpc.BuildHandshakeJson("123456"));
             Ok(DiscordRpc.TryDecodeFrame(frame, out int op, out string decJson) && op == 0 && decJson.Contains("\"client_id\":\"123456\""), "Discord IPC 8-byte header + JSON round-trips");
 
@@ -823,6 +824,9 @@ namespace Blend
 
             string pausedJson = DiscordRpc.BuildActivityJson(42, "Sousou no Frieren", 5, true, 120, 1700000120, "n2");
             Ok(pausedJson.Contains("\"state\":\"Paused\"") && !pausedJson.Contains("timestamps"), "paused activity shows Paused with no timer");
+
+            const string logoAssets = "\"assets\":{\"large_image\":\"blend_logo\",\"large_text\":\"Blend\"}}},\"nonce\"";
+            Ok(playingJson.Contains(logoAssets) && pausedJson.Contains(logoAssets), "activity shows the Blend logo, playing or paused");
 
             string clearJson = DiscordRpc.BuildClearJson(42, "n3");
             Ok(clearJson.Contains("\"activity\":null"), "clear activity sets activity:null");
