@@ -76,8 +76,17 @@ namespace Blend
                 Run("ExportPlan", ExportPlan_);
                 Run("VideoExporter", VideoExporter_);
                 Run("EditUI", EditUI_);
+                Run("EditHistory", EditHistory_);
+                Run("CropMath", CropMath_);
+                Run("CropExport", CropExport_);
+                Run("MuteExport", MuteExport_);
+                Run("EditorBar", EditorBar_);
+                Run("EditorShortcuts", EditorShortcuts_);
+                Run("FasterBars", FasterBars_);
+                Run("WindowFit", WindowFit_);
+                Run("Zoom", Zoom_);
                 Run("Logo", Logo_);
-                if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); }
+                if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); }
                 else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
                 Say(pass + " checks, " + fail + " failed");
                 return fail == 0 ? 0 : 1;

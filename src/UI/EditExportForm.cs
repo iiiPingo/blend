@@ -16,7 +16,7 @@ namespace Blend
     // cut/merge, permanent crop/rotate, target MB / CRF compression, GPU probe/fallback and cancelable progress.
     sealed class EditExportForm : Form
     {
-        public const int FormWidth = 600, FormHeight = 708, FooterHeight = 74;
+        public const int FormWidth = 600, FormHeight = 740, FooterHeight = 74;
 
         readonly float s;
         readonly Settings st;
@@ -46,8 +46,9 @@ namespace Blend
         bool customMbActive;
         int crf = 22;
         EncoderChoice encoder;
-        bool copyClipboard;
+        bool copyClipboard, muteAudio;
         string exportFolder;
+        readonly Size frame;                    // the picture ffmpeg filters see: stored size turned by the file's rotation
         string[] detectedGpu = new string[0];
         bool gpuProbed;
 
@@ -83,17 +84,18 @@ namespace Blend
             this.clipboardFileSink = clipboardFileSink ?? VideoExporter.CopyFileToClipboard;
 
             rotateDeg = MediaProbe.NormalizeRotation(currentRotation);
+            frame = EditCrop.FrameSize(info.Width, info.Height, info.SourceRotation);
             if (initialEditCrop.HasValue)
             {
                 cropChoice = CropChoice.Custom;
-                customCrop = EditCrop.ClampEven(initialEditCrop.Value, info.Width, info.Height);
+                customCrop = EditCrop.ClampEven(initialEditCrop.Value, frame.Width, frame.Height);
             }
             else if (activeBlackBars.HasValue)
             {
                 cropChoice = CropChoice.BlackBars;
                 customCrop = activeBlackBars.Value;
             }
-            else customCrop = new CropRect(Math.Max(2, info.Width), Math.Max(2, info.Height), 0, 0);
+            else customCrop = new CropRect(Math.Max(2, frame.Width), Math.Max(2, frame.Height), 0, 0);
             resCap = ParseCap(st.ExportResCap);
             targetMb = Math.Max(1, st.ExportTargetMb);
             customMbActive = targetMb != 10 && targetMb != 25 && targetMb != 50;
@@ -177,6 +179,8 @@ namespace Blend
         public void SetModeForTest(ExportMode m) { mode = m; SyncInputs(); surface.Invalidate(); }
         public void SetDetectedGpuForTest(params string[] gpus) { detectedGpu = gpus ?? new string[0]; gpuProbed = true; surface.Invalidate(); }
         public IReadOnlyDictionary<string, Rectangle> Hits => surface.Hits;
+        public bool Exported => lastOutputPath != null;          // a file was written (the editor then closes)
+        public bool MuteAudio { get => muteAudio; set { muteAudio = value && info.HasAudio; surface.Invalidate(); } }
         public void Press(string key) => surface.Press(key);
 
         TextBox MakeInput(string text) => new TextBox
@@ -251,9 +255,10 @@ namespace Blend
                 Mode = mode,
                 Segments = kept,
                 SourceDuration = timeline?.TotalDuration > 0 ? timeline.TotalDuration : info.Duration,
-                SourceWidth = info.Width,
-                SourceHeight = info.Height,
+                SourceWidth = frame.Width,
+                SourceHeight = frame.Height,
                 HasAudio = info.HasVideo ? info.HasAudio : true,
+                MuteAudio = muteAudio,
                 Crop = ActiveCrop(),
                 RotateDegrees = rotateDeg,
                 ResolutionCap = resCap,
@@ -490,6 +495,7 @@ namespace Blend
                     case "enc:amf": f.encoder = EncoderChoice.Amf; f.st.ExportEncoder = "amf"; break;
                     case "enc:x264": f.encoder = EncoderChoice.X264; f.st.ExportEncoder = "x264"; break;
                     case "copyclip": f.copyClipboard = !f.copyClipboard; f.st.ExportCopyFile = f.copyClipboard; break;
+                    case "mute": if (f.info.HasAudio) f.muteAudio = !f.muteAudio; break;
                     case "folder":
                         using (var d = new FolderBrowserDialog { Description = "Choose export folder", SelectedPath = f.exportFolder })
                             if (d.ShowDialog(f) == DialogResult.OK) { f.exportFolder = d.SelectedPath; f.st.ExportFolder = d.SelectedPath; }
@@ -561,7 +567,7 @@ namespace Blend
                         ("mode:crf", "Quality", f.mode == ExportMode.Quality),
                     });
                     string note = f.mode == ExportMode.LosslessCopy
-                        ? (reencode ? "Crop or resize is on, so frames will re-encode cleanly." : "Fast stream copy with zero quality loss (rotation uses metadata).")
+                        ? (reencode ? "Crop or resize is on, so frames will re-encode cleanly." : f.muteAudio ? "Fast stream copy with zero quality loss, without the audio." : "Fast stream copy with zero quality loss (rotation uses metadata).")
                         : f.mode == ExportMode.TargetSize ? "Two-pass CPU or VBR GPU compression sized to fit your MB target."
                         : "Balanced H.264 quality encode without a hard MB limit.";
                     if (g != null) TextRenderer.DrawText(g, note, f.fSmall, new Rectangle(pad + S(14), y + S(66), w - S(28), S(20)), Theme.Dim, Ux.L);
@@ -636,7 +642,7 @@ namespace Blend
                             ry += S(36);
                             if (g != null)
                             {
-                                string budget = "~" + br.VideoKbps + " kbps video" + (br.AudioKbps > 0 ? " + " + br.AudioKbps + " kbps audio" : "");
+                                string budget = "~" + br.VideoKbps + " kbps video" + (br.AudioKbps > 0 ? " + " + br.AudioKbps + " kbps audio" : f.muteAudio ? ", no audio, so it all goes to the picture" : "");
                                 TextRenderer.DrawText(g, br.Warning ?? budget, f.fSmall, new Rectangle(pad + S(14), ry, w - S(28), S(24)),
                                     br.IsTooSmall ? Theme.Red : br.IsTight ? Theme.Accent : Theme.Sub, Ux.L);
                             }
@@ -664,8 +670,8 @@ namespace Blend
                     y += c4H + S(8);
                 }
 
-                // Card 5: Output path & Clipboard toggle
-                int c5H = S(100);
+                // Card 5: Output path, Remove the audio and Clipboard toggles
+                int c5H = S(132);
                 Card(g, pad, y, w, c5H, () =>
                 {
                     Title(g, pad, y, "Output", string.IsNullOrEmpty(f.exportFolder) ? "Same folder" : Path.GetFileName(f.exportFolder));
@@ -682,21 +688,25 @@ namespace Blend
                     int nameX = pad + S(14) + bw + S(string.IsNullOrEmpty(f.exportFolder) ? 10 : 76);
                     if (g != null) TextRenderer.DrawText(g, Path.GetFileName(req.OutputPath), f.fBody, new Rectangle(nameX, y + S(32), pad + w - S(14) - nameX, S(28)), Theme.Text, Ux.L);
 
-                    var swRect = new Rectangle(pad + S(14), y + S(66), w - S(28), S(26));
-                    hits["copyclip"] = swRect;
-                    if (g != null)
-                    {
-                        var pill = new RectangleF(swRect.X, swRect.Y + S(3), S(38), S(20));
-                        if (f.copyClipboard) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
-                        else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
-                        float d = f.copyClipboard ? S(14) : S(12);
-                        float kx = f.copyClipboard ? pill.Right - S(3) - d : pill.X + S(4);
-                        using (var b = new SolidBrush(f.copyClipboard ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
-                        TextRenderer.DrawText(g, "Copy exported file to clipboard when done", f.fBody, new Rectangle(swRect.X + S(48), swRect.Y, swRect.Width - S(48), swRect.Height), Theme.Text, Ux.L);
-                    }
+                    Switch(g, "mute", new Rectangle(pad + S(14), y + S(66), w - S(28), S(26)), f.muteAudio,
+                        f.info.HasAudio ? "Remove the audio (mute the export)" : "This video has no audio", f.info.HasAudio);
+                    Switch(g, "copyclip", new Rectangle(pad + S(14), y + S(98), w - S(28), S(26)), f.copyClipboard, "Copy exported file to clipboard when done", true);
                 });
                 y += c5H + S(10);
                 contentH = y + sc.Value;
+            }
+
+            void Switch(Graphics g, string key, Rectangle r, bool on, string text, bool enabled)
+            {
+                if (enabled) hits[key] = r;
+                if (g == null) return;
+                var pill = new RectangleF(r.X, r.Y + S(3), S(38), S(20));
+                if (on) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
+                else Theme.Stroke(g, pill, enabled ? Theme.Sub : Theme.Dim, pill.Height / 2, Math.Max(1, s));
+                float d = on ? S(14) : S(12);
+                float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
+                using (var b = new SolidBrush(on ? Theme.Ink : enabled ? Theme.Sub : Theme.Dim)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+                TextRenderer.DrawText(g, text, f.fBody, new Rectangle(r.X + S(48), r.Y, r.Width - S(48), r.Height), enabled ? Theme.Text : Theme.Dim, Ux.L);
             }
 
             void Card(Graphics g, int x, int y, int w, int h, Action body)

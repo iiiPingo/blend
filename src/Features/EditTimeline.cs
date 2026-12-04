@@ -51,6 +51,14 @@ namespace Blend
             }
         }
 
+        // undo and redo put a saved set of parts back
+        public void Restore(IEnumerable<EditSegment> segments, int selected)
+        {
+            Segments.Clear();
+            Segments.AddRange(segments);
+            Selected = Segments.Count == 0 ? -1 : Math.Max(0, Math.Min(Segments.Count - 1, selected));
+        }
+
         public void SelectIndex(int index)
         {
             if (Segments.Count == 0) { Selected = -1; return; }

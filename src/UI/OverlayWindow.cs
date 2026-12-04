@@ -14,7 +14,7 @@ namespace Blend
         readonly double full;
         readonly Timer fade = new Timer { Interval = 15 };
         readonly Stopwatch fading = new Stopwatch();
-        public const double FadeInMs = 80, FadeOutMs = 180;
+        public const double FadeInMs = 80, FadeOutMs = 180 / 1.38;   // ~130 ms: out 1.38x quicker than before
         double fadeFrom;
         bool wanted;
 

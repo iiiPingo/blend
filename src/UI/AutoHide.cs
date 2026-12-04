@@ -15,7 +15,7 @@ namespace Blend
     // mouse rests, playing or paused, and at once when the cursor leaves Blend.
     sealed class AutoHide
     {
-        public const long DefaultIdleMs = 1000;
+        public static readonly long DefaultIdleMs = (long)System.Math.Round(Settings.DefaultHideDelay * 1000);   // 725 ms
         public long IdleMs = DefaultIdleMs;
         long hideAt;
 

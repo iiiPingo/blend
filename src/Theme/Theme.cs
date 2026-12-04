@@ -141,7 +141,8 @@ namespace Blend
 
         public const string GMinimize = "", GMaximize = "", GRestore = "", GClose = "",
             GFull = "", GExitFull = "", GAudio = "", GSubs = "", GMore = "", GSkip = "",
-            GBack = "", GChevron = "", GQueue = "\uE8FD";
+            GBack = "", GChevron = "", GQueue = "\uE8FD",
+            GUndo = "\uE7A7", GRedo = "\uE7A6", GDelete = "\uE74D", GChevronUp = "\uE70E", GChevronDown = "\uE70D", GZoom = "\uE71E";
 
         // Keep on top / mini-player: the same two-window mark Pour and Pulp draw (16-unit grid)
         public static void DrawOnTopIcon(Graphics g, RectangleF box, Color c, float scale)

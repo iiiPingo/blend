@@ -17,18 +17,18 @@ namespace Blend
             var still = new BarSight { Over = true };
             var moved = new BarSight { Over = true, Moved = true };
             var away = new BarSight();
-            Eq(1000L, a.IdleMs, "bars leave after 1s by default");
+            Eq(725L, a.IdleMs, "bars leave after 0.725s by default (1.38x quicker than 1s)");
             Ok(!a.Visible(0, still), "nothing shows for a mouse that just sits there (startup, paused or playing)");
             Ok(a.Visible(1000, moved), "moving over Blend shows them");
-            Ok(a.Visible(1999, still), "still up just under a second later");
-            Ok(!a.Visible(2000, still), "gone after a second of rest");
+            Ok(a.Visible(1724, still), "still up just under 0.725s later");
+            Ok(!a.Visible(2000, still), "gone after 0.725s of rest");
             Ok(!a.Visible(60000, still), "and they stay gone");
             a.Visible(70000, moved);
             Ok(!a.Visible(70010, away), "leaving the window hides them at once");
             Ok(!a.Visible(70020, still), "and coming back without moving shows nothing");
             Ok(!a.Visible(70030, new BarSight { Moved = true }), "movement outside Blend shows nothing");
             Ok(a.Visible(80000, new BarSight { Over = true, OnBar = true }) && a.Visible(90000, new BarSight { Over = true, OnBar = true }), "resting on a bar keeps them");
-            Ok(a.Visible(90900, still) && !a.Visible(91100, still), "off the bar onto the video: a second more");
+            Ok(a.Visible(90700, still) && !a.Visible(90800, still), "off the bar onto the video: 0.725s more");
             Ok(a.Visible(100000, new BarSight { Dragging = true }) && a.Visible(120000, new BarSight { Dragging = true }), "a held seek bar keeps them, even dragged outside");
             Ok(!a.Visible(120050, away), "released outside: gone");
             Ok(a.Visible(130000, new BarSight { Over = true, Menu = true }) && a.Visible(150000, new BarSight { Menu = true }), "an open popup keeps them");
@@ -213,7 +213,7 @@ namespace Blend
         {
             var d = new Settings();
             Ok(!d.ShowSkip && d.ShowAnime4K && d.ShowCompare && d.ShowBarsButton && d.ShowCopy && d.ShowSpeed && d.ChapterTicks, "Skip intro button off by default, the rest on");
-            Ok(d.HideDelay == 1 && d.ScrollStep == 5 && d.SkipSeconds == 85 && !d.AutoSkipIntro && !d.AutoSkipOutro && d.Watch == WatchMode.Custom && d.AutoRegister, "other defaults");
+            Ok(d.HideDelay == Settings.DefaultHideDelay && d.ScrollStep == 5 && d.SkipSeconds == 85 && !d.AutoSkipIntro && !d.AutoSkipOutro && d.Watch == WatchMode.Custom && d.AutoRegister, "other defaults");
             var a = new Settings { ShowSkip = true, ShowAnime4K = false, ShowCompare = false, ShowBarsButton = false, ShowCopy = false, ShowSpeed = false, ChapterTicks = false,
                 HideDelay = 2.5, ScrollStep = 10, AutoSkipIntro = true, AutoSkipOutro = true, SkipSeconds = 60, Watch = WatchMode.Dub, AutoRegister = false };
             string f = Path.Combine(sandbox, "bar.ini");

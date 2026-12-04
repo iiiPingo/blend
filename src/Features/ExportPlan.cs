@@ -27,6 +27,8 @@ namespace Blend
         public double SourceDuration;
         public int SourceWidth, SourceHeight;
         public bool HasAudio = true;
+        public bool MuteAudio;                          // Remove audio: -an, and the whole size budget goes to the picture
+        public bool KeepsAudio => HasAudio && !MuteAudio;
         public CropRect? Crop;
         public int RotateDegrees;                       // 0, 90, 180, 270 clockwise
         public ResolutionCap ResolutionCap = ResolutionCap.Original;
@@ -219,6 +221,9 @@ namespace Blend
         public static string ConcatFileBody(IEnumerable<string> segmentPaths) =>
             string.Join(Environment.NewLine, segmentPaths.Select(p => "file '" + (p ?? "").Replace("'", "'\\''") + "'"));
 
+        // a lossless copy keeps the audio streams, or drops them all when muted
+        static string Audio(ExportRequest req) => req.MuteAudio ? "-an " : "-map 0:a? ";
+
         static string Fmt(double seconds) => Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture);
         static string Q(string s) => "\"" + (s ?? "").Replace("\"", "\\\"") + "\"";
         static bool IsMp4Like(string path)
@@ -248,7 +253,7 @@ namespace Blend
                     var seg = segs[0];
                     string ss = !isSingleFull ? "-ss " + Fmt(seg.Start) + " " : "";
                     string t = !isSingleFull && seg.Duration > 0 ? "-t " + Fmt(seg.Duration) + " " : "";
-                    string map = outExt == ".mkv" ? "-map 0 " : "-map 0:v -map 0:a? -map 0:s? ";
+                    string map = outExt == ".mkv" ? (req.MuteAudio ? "-map 0 -map -0:a -an " : "-map 0 ") : "-map 0:v " + Audio(req) + "-map 0:s? ";
                     plan.Steps.Add(new ExportStep
                     {
                         Description = isSingleFull ? "Writing lossless copy" : "Trimming clip",
@@ -276,7 +281,7 @@ namespace Blend
                             DurationSec = Math.Max(0.5, seg.Duration),
                             Weight = Math.Max(0.1, seg.Duration / totalDur) * 0.7,
                             Args = "-nostdin -hide_banner -loglevel warning -stats -y " + rotPrefix + "-ss " + Fmt(seg.Start) + " -i " + Q(req.SourcePath) +
-                                " -t " + Fmt(seg.Duration) + " -map 0:v -map 0:a? -map 0:s? -c copy -avoid_negative_ts make_zero " + Q(part),
+                                " -t " + Fmt(seg.Duration) + " -map 0:v " + Audio(req) + "-map 0:s? -c copy -avoid_negative_ts make_zero " + Q(part),
                         });
                     }
                     string concatList = Path.Combine(tempDir, "concat.txt");
@@ -287,7 +292,7 @@ namespace Blend
                         DurationSec = totalDur,
                         Weight = 0.3,
                         Args = "-nostdin -hide_banner -loglevel warning -stats -y -f concat -safe 0 -i " + Q(concatList) +
-                            " -c copy -avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                            " -c copy " + (req.MuteAudio ? "-an " : "") + "-avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
                     });
                 }
                 return plan;
@@ -305,7 +310,7 @@ namespace Blend
                 string t = !isSingleFull && seg.Duration > 0 ? "-t " + Fmt(seg.Duration) + " " : "";
                 inputArgs = ss + "-i " + Q(req.SourcePath) + " " + t;
                 if (!string.IsNullOrEmpty(vf)) filterArgs = "-vf " + Q(vf) + " ";
-                mapArgs = "-map 0:v:0 " + (req.HasAudio ? "-map 0:a:0? " : "-an ");
+                mapArgs = "-map 0:v:0 " + (req.KeepsAudio ? "-map 0:a:0? " : "-an ");
             }
             else
             {
@@ -317,13 +322,13 @@ namespace Blend
                     ins.Add("-ss " + Fmt(seg.Start) + " -t " + Fmt(seg.Duration) + " -i " + Q(req.SourcePath));
                     string vLabel = "[v" + i + "]";
                     fc.Add(string.IsNullOrEmpty(vf) ? "[" + i + ":v]null" + vLabel : "[" + i + ":v]" + vf + vLabel);
-                    if (req.HasAudio) fc.Add("[" + i + ":a]anull[a" + i + "]");
+                    if (req.KeepsAudio) fc.Add("[" + i + ":a]anull[a" + i + "]");
                 }
-                string concatIn = string.Concat(Enumerable.Range(0, segs.Count).Select(i => req.HasAudio ? "[v" + i + "][a" + i + "]" : "[v" + i + "]"));
-                fc.Add(concatIn + "concat=n=" + segs.Count + ":v=1:a=" + (req.HasAudio ? "1" : "0") + (req.HasAudio ? "[vout][aout]" : "[vout]"));
+                string concatIn = string.Concat(Enumerable.Range(0, segs.Count).Select(i => req.KeepsAudio ? "[v" + i + "][a" + i + "]" : "[v" + i + "]"));
+                fc.Add(concatIn + "concat=n=" + segs.Count + ":v=1:a=" + (req.KeepsAudio ? "1" : "0") + (req.KeepsAudio ? "[vout][aout]" : "[vout]"));
                 inputArgs = string.Join(" ", ins) + " ";
                 filterArgs = "-filter_complex " + Q(string.Join(";", fc)) + " ";
-                mapArgs = "-map \"[vout]\" " + (req.HasAudio ? "-map \"[aout]\" " : "-an ");
+                mapArgs = "-map \"[vout]\" " + (req.KeepsAudio ? "-map \"[aout]\" " : "-an ");
             }
 
             // clear input display matrix rotation if we baked pixel changes / re-encoded with transpose
@@ -333,7 +338,7 @@ namespace Blend
             bool runTwoPass = false;
             if (req.Mode == ExportMode.TargetSize)
             {
-                var br = BitrateMath.Calculate(outDur, req.TargetMb, req.HasAudio);
+                var br = BitrateMath.Calculate(outDur, req.TargetMb, req.KeepsAudio);
                 audioKbps = br.AudioKbps;
                 int vKbps = Math.Max(BitrateMath.MinVideoKbps, br.VideoKbps);
                 int maxKbps = (int)Math.Ceiling(vKbps * 1.15);
@@ -347,7 +352,7 @@ namespace Blend
                 videoArgs = CodecArgs(plan.CodecUsed, 0, 0, 0, q);
             }
 
-            string audioArgs = !req.HasAudio ? "" : "-c:a aac -b:a " + audioKbps + "k ";
+            string audioArgs = !req.KeepsAudio ? "" : "-c:a aac -b:a " + audioKbps + "k ";
             string pixFmt = "-pix_fmt yuv420p ";
 
             if (runTwoPass)

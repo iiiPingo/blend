@@ -9,7 +9,9 @@ namespace Blend
     {
         public readonly string Id, Label;
         public readonly Keys[] Defaults;
+        public bool Editor;                     // an editor action: works while the editor is open
         public ShortcutAction(string id, string label, params Keys[] defaults) { Id = id; Label = label; Defaults = defaults; }
+        public ShortcutAction InEditor() { Editor = true; return this; }
     }
 
     // Blend's in-window keys: what each action is bound to (pure, tested). They only work while Blend is focused.
@@ -35,14 +37,26 @@ namespace Blend
             new ShortcutAction("nextvideo", "Next video"),
             new ShortcutAction("prevvideo", "Previous video"),
             new ShortcutAction("blackbars", "Remove black bars"),
-            new ShortcutAction("edit", "Edit and cut", Keys.E),
-            new ShortcutAction("markin", "Set start to current time", Keys.OemOpenBrackets),
-            new ShortcutAction("markout", "Set end to current time", Keys.OemCloseBrackets),
-            new ShortcutAction("split", "Split at current time", Keys.X),
-            new ShortcutAction("export", "Export or shrink video", Keys.Control | Keys.E),
             new ShortcutAction("copy", "Copy frame", Keys.Control | Keys.C),
             new ShortcutAction("copysubs", "Copy frame with subtitles"),
             new ShortcutAction("open", "Open a video", Keys.Control | Keys.O),
+            new ShortcutAction("queue", "Up next queue", Keys.Q),
+            new ShortcutAction("settings", "Settings", Keys.Control | Keys.Oemcomma),
+            new ShortcutAction("zoomin", "Zoom in", Keys.Control | Keys.Oemplus, Keys.Add),
+            new ShortcutAction("zoomout", "Zoom out", Keys.Control | Keys.OemMinus, Keys.Subtract),
+            new ShortcutAction("zoomreset", "Reset zoom", Keys.Control | Keys.D0, Keys.NumPad0),
+            new ShortcutAction("edit", "Open or close the editor", Keys.E).InEditor(),
+            new ShortcutAction("markin", "Set start", Keys.OemOpenBrackets).InEditor(),
+            new ShortcutAction("markout", "Set end", Keys.OemCloseBrackets).InEditor(),
+            new ShortcutAction("split", "Split at the playhead", Keys.X).InEditor(),
+            new ShortcutAction("keep", "Keep or cut the part", Keys.K).InEditor(),
+            new ShortcutAction("delpart", "Delete the part", Keys.Delete).InEditor(),
+            new ShortcutAction("undo", "Undo", Keys.Control | Keys.Z).InEditor(),
+            new ShortcutAction("redo", "Redo", Keys.Control | Keys.Y, Keys.Control | Keys.Shift | Keys.Z).InEditor(),
+            new ShortcutAction("crop", "Crop", Keys.C).InEditor(),
+            new ShortcutAction("snapkf", "Snap to keyframes").InEditor(),
+            new ShortcutAction("export", "Export or shrink", Keys.Control | Keys.E).InEditor(),
+            new ShortcutAction("exitedit", "Exit the editor").InEditor(),
         };
 
         readonly Dictionary<string, List<Keys>> map = new Dictionary<string, List<Keys>>();
@@ -118,7 +132,7 @@ namespace Blend
         static readonly KeyName[] Names =
         {
             new KeyName(Keys.Space, "Space"), new KeyName(Keys.PageUp, "PageUp"), new KeyName(Keys.PageDown, "PageDown"),
-            new KeyName(Keys.Enter, "Enter"), new KeyName(Keys.Back, "Backspace"), new KeyName(Keys.Escape, "Esc"), new KeyName(Keys.Tab, "Tab"),
+            new KeyName(Keys.Enter, "Enter"), new KeyName(Keys.Back, "Backspace"), new KeyName(Keys.Delete, "Delete"), new KeyName(Keys.Escape, "Esc"), new KeyName(Keys.Tab, "Tab"),
             new KeyName(Keys.CapsLock, "CapsLock"), new KeyName(Keys.PrintScreen, "PrintScreen"),
             new KeyName(Keys.OemPeriod, "Period", "."), new KeyName(Keys.Oemcomma, "Comma", ","),
             new KeyName(Keys.Oemplus, "Plus", "="), new KeyName(Keys.OemMinus, "Minus", "-"),

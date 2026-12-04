@@ -28,9 +28,10 @@ namespace Blend
         public string AudioLang = "", SubLang = "";      // audiolang (the dub language) / sublang: mpv language lists, empty = auto
         public readonly SubtitleStyle Subs = new SubtitleStyle();   // subfont, subsize, subpos, subcolor, suboutline, subshadow, subbox, forceass
 
-        public const double MinHideDelay = 0.5, MaxHideDelay = 10, DefaultHideDelay = 1;
+        public const double MinHideDelay = 0.5, MaxHideDelay = 10, OldHideDelay = 1;
+        public static readonly double DefaultHideDelay = Math.Round(OldHideDelay / 1.38, 3);   // 0.725s: the bars leave 1.38x sooner
         public const int MinScrollStep = 1, MaxScrollStep = 25, MinSkipSeconds = 10, MaxSkipSeconds = 240;
-        public double HideDelay = DefaultHideDelay;      // hidedelay: seconds the bars stay after the mouse rests
+        public double HideDelay = DefaultHideDelay;      // barhide: seconds the bars stay after the mouse rests (only written when picked)
         public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
         public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true;
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
@@ -91,7 +92,9 @@ namespace Blend
                         case "registered": s.RegisteredPlayer = v == "1"; break;
                         case "autoregister": s.AutoRegister = v != "0"; break;
                         case "watch": s.Watch = TrackPicker.ParseMode(v); break;
-                        case "hidedelay": if (Number(v, out double delay)) s.HideDelay = delay; break;
+                        // the old key held 1s as the default for everyone: only a value picked by hand carries over
+                        case "hidedelay": if (Number(v, out double old) && Math.Abs(old - OldHideDelay) > 1e-9) s.HideDelay = old; break;
+                        case "barhide": if (Number(v, out double delay)) s.HideDelay = delay; break;
                         case "showskip": s.ShowSkip = v == "1"; break;
                         case "showanime4k": s.ShowAnime4K = v != "0"; break;
                         case "showcompare": s.ShowCompare = v != "0"; break;
@@ -170,7 +173,7 @@ namespace Blend
                     sb.AppendLine("mini=" + (Mini ? "1" : "0"));
                     if (!MiniWindow.IsEmpty) sb.AppendLine("miniwindow=" + Rect(MiniWindow));
                     sb.AppendLine("hold2x=" + (Hold2x ? "1" : "0"));
-                    sb.AppendLine("hidedelay=" + Number(HideDelay));
+                    if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) sb.AppendLine("barhide=" + HideDelay.ToString("0.###", CultureInfo.InvariantCulture));
                     sb.AppendLine("showskip=" + Flag(ShowSkip));
                     sb.AppendLine("showanime4k=" + Flag(ShowAnime4K));
                     sb.AppendLine("showcompare=" + Flag(ShowCompare));

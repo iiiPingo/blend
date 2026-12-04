@@ -35,6 +35,7 @@ namespace Blend
 
         public double Volume { get; private set; } = 100;
         public bool Muted { get; private set; }
+        public int ZoomPercent { get; private set; } = -1;     // >= 0: showing the zoom, not the volume
 
         public VolumeHud(float scale)
         {
@@ -74,7 +75,22 @@ namespace Blend
         {
             Volume = volume;
             Muted = muted;
+            ZoomPercent = -1;
             Size = new Size(S(HudWidth), S(HudHeight));
+        }
+
+        // the zoom: a magnifier and the percentage, in a smaller pill
+        public void PrepareZoom(int percent)
+        {
+            ZoomPercent = Math.Max(0, percent);
+            Size = new Size(S(128), S(HudHeight));
+        }
+
+        public void PopZoom(Form owner, Rectangle videoScreenRect, int percent)
+        {
+            BackColor = Theme.Card;
+            PrepareZoom(percent);
+            Show_(owner, videoScreenRect);
         }
 
         // centred near the top of the video area (screen rect), below where the top bar sits
@@ -82,6 +98,11 @@ namespace Blend
         {
             BackColor = Theme.Card;
             Prepare(volume, muted);
+            Show_(owner, videoScreenRect);
+        }
+
+        void Show_(Form owner, Rectangle videoScreenRect)
+        {
             Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Y + S(TopBar.BarHeight + 14));
             Opacity = Full;
             shownAt = DateTime.UtcNow;
@@ -111,6 +132,12 @@ namespace Blend
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Card);
+            if (ZoomPercent >= 0)
+            {
+                Theme.Glyph(g, Theme.GZoom, fIcon, new Rectangle(S(10), 0, S(28), Height), ZoomPercent == 100 ? Theme.Sub : Theme.Accent);
+                TextRenderer.DrawText(g, ZoomPercent == 100 ? "Zoom 100%" : "Zoom " + ZoomPercent + "%", fText, new Rectangle(S(40), 0, Width - S(52), Height), Theme.Text, Ux.L);
+                return;
+            }
             bool silent = Muted || Volume <= 0;
             Theme.Glyph(g, silent ? Theme.GMute : Theme.GVolume, fIcon, new Rectangle(S(8), 0, S(28), Height), silent ? Theme.Sub : Theme.Text);
 

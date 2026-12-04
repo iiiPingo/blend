@@ -171,7 +171,7 @@ namespace Blend
                 Eq("frame-back-step", Key(Keys.Oemcomma), "frame back");
                 Eq("add volume 5", Key(Keys.Up), "volume up");
                 Eq("add volume -5", Key(Keys.Down), "volume down");
-                Eq("(ignored)", Key(Keys.Q), "other keys left alone");
+                Eq("(ignored)", Key(Keys.W), "other keys left alone");
                 Eq("(ignored)", Key(Keys.Escape), "Esc does nothing in a window");
                 Eq("seek 110 absolute+exact", Key(Keys.S), "S: skip intro goes to the next chapter");
                 Ok(!f.BarForTest.Shows("skip"), "no Skip intro button unless Settings turns it on");

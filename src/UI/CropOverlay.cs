@@ -10,23 +10,27 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // Interactive per-pixel alpha layered overlay over the video host for visual crop adjustment in Edit Mode.
-    // Drag corners/edges/interior to adjust crop; pick aspect presets or Match black bars in the floating top pill bar.
+    // The crop frame over the video in the editor: a per-pixel alpha layered window lying exactly on the video area.
+    // Outside the frame is dimmed; drag a corner or an edge to resize it, the inside to move it; the pill bar picks
+    // an aspect (Free, 16:9, 9:16, 4:3, 1:1), matches the black bars, resets or closes. The frame is held as a
+    // fraction of the picture shown (letterboxing taken off), so a resize of the window, or mpv settling on a new
+    // layout, moves it with the picture. The live size is in real pixels of the export.
     sealed class CropOverlay : Form
     {
         readonly float s;
-        readonly Font fPill, fSmall;
         readonly Dictionary<string, Rectangle> pillHits = new Dictionary<string, Rectangle>();
 
         CropHandle hoverHandle = CropHandle.None, dragHandle = CropHandle.None;
         string hoverPill, activePreset = "free";
-        RectangleF dragStartBox, currentDisplayBox, videoBox;
+        RectangleF dragStartBox, videoBox;
+        RectangleF norm = EditCrop.Full;        // the frame, as a fraction of the picture as shown
         Point dragOrigin;
-        int srcW = 1920, srcH = 1080;
-        CropRect cropRect = new CropRect(1920, 1080, 0, 0);
+        int pixW = 1920, pixH = 1080;           // the picture as shown, in export pixels
 
-        public event Action<CropRect> CropChanged;
+        // the frame moved (final: let go, or a preset / button), as a fraction of the picture shown
+        public event Action<RectangleF, bool> CropChanged;
         public event Action MatchBlackBars, ResetCrop, CloseCrop;
+        public event Action<Point> MenuWanted;  // a right-click on the frame: screen point
 
         public CropOverlay(float scale)
         {
@@ -35,14 +39,16 @@ namespace Blend
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            fPill = Theme.UiSemi(9f);
-            fSmall = Theme.Ui(8.5f);
         }
 
         int S(float v) => (int)Math.Round(v * s);
         public bool Dragging => dragHandle != CropHandle.None;
-        public CropRect CurrentCrop => cropRect;
+        public RectangleF Crop => norm;
+        public CropRect PixelCrop => EditCrop.ToPixels(norm, pixW, pixH);
+        public RectangleF VideoBox => videoBox;
+        public RectangleF DisplayBox => EditCrop.Denormalize(norm, videoBox);
         public string ActivePreset => activePreset;
+        public IReadOnlyDictionary<string, Rectangle> PillsForTest { get { LayoutPills(Width); return pillHits; } }
 
         protected override bool ShowWithoutActivation => true;
 
@@ -56,31 +62,43 @@ namespace Blend
             }
         }
 
-        public void Configure(Rectangle screenClientRect, RectangleF videoDisplayRect, int videoW, int videoH, CropRect? initial)
+        // screenClientRect: the video host on screen; videoDisplayRect: where the picture sits inside it;
+        // pictureW x pictureH: the picture as shown, in export pixels; crop: the frame as a fraction of it
+        public void Configure(Rectangle screenClientRect, RectangleF videoDisplayRect, int pictureW, int pictureH, RectangleF crop)
         {
-            srcW = Math.Max(2, videoW);
-            srcH = Math.Max(2, videoH);
+            pixW = Math.Max(2, pictureW);
+            pixH = Math.Max(2, pictureH);
             videoBox = videoDisplayRect.Width > 1 && videoDisplayRect.Height > 1 ? videoDisplayRect : new RectangleF(0, 0, screenClientRect.Width, screenClientRect.Height);
-            cropRect = initial.HasValue ? EditCrop.ClampEven(initial.Value, srcW, srcH) : new CropRect(srcW & ~1, srcH & ~1, 0, 0);
-            currentDisplayBox = EditCrop.SourceToDisplay(cropRect, videoBox, srcW, srcH);
+            if (!Dragging) norm = EditCrop.Clamp01(crop);
             if (Bounds != screenClientRect) Bounds = screenClientRect;
             if (IsHandleCreated && Visible) RedrawLayered();
+        }
+
+        // the picture moved inside the window (mpv's layout settled): the frame follows it
+        public void SetVideoBox(RectangleF box)
+        {
+            if (box.Width <= 1 || box.Height <= 1 || box == videoBox) return;
+            if (Dragging)
+            {
+                // keep the drag consistent: re-base it on the new box
+                dragStartBox = EditCrop.Denormalize(EditCrop.Normalize(dragStartBox, videoBox), box);
+            }
+            videoBox = box;
+            RedrawLayered();
         }
 
         public void SetPreset(string preset)
         {
             activePreset = preset ?? "free";
-            cropRect = EditCrop.ApplyAspectPreset(cropRect, activePreset, srcW, srcH);
-            currentDisplayBox = EditCrop.SourceToDisplay(cropRect, videoBox, srcW, srcH);
-            CropChanged?.Invoke(cropRect);
+            norm = EditCrop.ApplyAspect(norm, activePreset, pixW, pixH);
+            CropChanged?.Invoke(norm, true);
             RedrawLayered();
         }
 
-        public void SetCrop(CropRect r)
+        // from outside (undo, redo, match black bars, reset): no event
+        public void SetCrop(RectangleF n)
         {
-            cropRect = EditCrop.ClampEven(r, srcW, srcH);
-            currentDisplayBox = EditCrop.SourceToDisplay(cropRect, videoBox, srcW, srcH);
-            CropChanged?.Invoke(cropRect);
+            norm = EditCrop.Clamp01(n);
             RedrawLayered();
         }
 
@@ -93,7 +111,7 @@ namespace Blend
 
         public void HideOverlay()
         {
-            dragHandle = CropHandle.None;
+            if (Dragging) { dragHandle = CropHandle.None; Capture = false; CropChanged?.Invoke(norm, true); }
             if (Visible) Hide();
         }
 
@@ -112,7 +130,7 @@ namespace Blend
         CropHandle HitHandleAt(Point p)
         {
             float pad = S(10);
-            var r = currentDisplayBox;
+            var r = DisplayBox;
             bool nearL = Math.Abs(p.X - r.Left) <= pad;
             bool nearR = Math.Abs(p.X - r.Right) <= pad;
             bool nearT = Math.Abs(p.Y - r.Top) <= pad;
@@ -132,18 +150,29 @@ namespace Blend
             return CropHandle.None;
         }
 
+        // what a drag from 'from' to 'to' does with this handle (the tests drive the frame this way)
+        public void DragForTest(CropHandle h, Point from, Point to)
+        {
+            dragHandle = h; dragStartBox = DisplayBox; dragOrigin = from;
+            DragTo(to);
+            dragHandle = CropHandle.None;
+            CropChanged?.Invoke(norm, true);
+        }
+
+        void DragTo(Point p)
+        {
+            var delta = new PointF(p.X - dragOrigin.X, p.Y - dragOrigin.Y);
+            // the aspect on screen matches the export picture's shape (videoBox has the picture's aspect)
+            var box = EditCrop.Drag(dragStartBox, dragHandle, delta, videoBox, EditCrop.AspectRatio(activePreset));
+            norm = EditCrop.Normalize(box, videoBox);
+            CropChanged?.Invoke(norm, false);
+            RedrawLayered();
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (dragHandle != CropHandle.None)
-            {
-                var delta = new PointF(e.X - dragOrigin.X, e.Y - dragOrigin.Y);
-                currentDisplayBox = EditCrop.Drag(dragStartBox, dragHandle, delta, videoBox, EditCrop.AspectRatio(activePreset));
-                cropRect = EditCrop.DisplayToSource(currentDisplayBox, videoBox, srcW, srcH);
-                CropChanged?.Invoke(cropRect);
-                RedrawLayered();
-                return;
-            }
+            if (dragHandle != CropHandle.None) { DragTo(e.Location); return; }
             LayoutPills(Width);
             string hp = pillHits.FirstOrDefault(kv => kv.Value.Contains(e.Location)).Key;
             var hh = hp == null ? HitHandleAt(e.Location) : CropHandle.None;
@@ -159,24 +188,26 @@ namespace Blend
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Right) { MenuWanted?.Invoke(PointToScreen(e.Location)); return; }
             if (e.Button != MouseButtons.Left) return;
             LayoutPills(Width);
             string hp = pillHits.FirstOrDefault(kv => kv.Value.Contains(e.Location)).Key;
-            if (hp != null)
-            {
-                if (hp.StartsWith("aspect:")) SetPreset(hp.Substring(7));
-                else if (hp == "bars") MatchBlackBars?.Invoke();
-                else if (hp == "reset") ResetCrop?.Invoke();
-                else if (hp == "done") CloseCrop?.Invoke();
-                return;
-            }
+            if (hp != null) { PressPill(hp); return; }
             var hh = HitHandleAt(e.Location);
             if (hh == CropHandle.None) return;
             dragHandle = hh;
-            dragStartBox = currentDisplayBox;
+            dragStartBox = DisplayBox;
             dragOrigin = e.Location;
             Capture = true;
             RedrawLayered();
+        }
+
+        public void PressPill(string key)
+        {
+            if (key.StartsWith("aspect:")) SetPreset(key.Substring(7));
+            else if (key == "bars") MatchBlackBars?.Invoke();
+            else if (key == "reset") { activePreset = "free"; ResetCrop?.Invoke(); }
+            else if (key == "done") CloseCrop?.Invoke();
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -185,8 +216,14 @@ namespace Blend
             if (dragHandle == CropHandle.None) return;
             dragHandle = CropHandle.None;
             Capture = false;
-            currentDisplayBox = EditCrop.SourceToDisplay(cropRect, videoBox, srcW, srcH);
+            CropChanged?.Invoke(norm, true);
             RedrawLayered();
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture && dragHandle != CropHandle.None) { dragHandle = CropHandle.None; CropChanged?.Invoke(norm, true); RedrawLayered(); }
         }
 
         static Cursor CursorFor(CropHandle h)
@@ -208,22 +245,25 @@ namespace Blend
             foreach (var p in BuildPills(width, s, out _)) pillHits[p.Key] = p.Rect;
         }
 
-        static List<(string Key, string Label, Rectangle Rect)> BuildPills(int width, float s, out RectangleF strip)
+        // the pill bar: centred under the top bar; in a small window the long label shortens and the gaps close up
+        public static List<(string Key, string Label, Rectangle Rect)> BuildPills(int width, float s, out RectangleF strip)
         {
             int S_(float v) => (int)Math.Round(v * s);
-            var defs = new (string Key, string Label, int W)[]
+            (string Key, string Label, int W)[] Defs(bool small) => new[]
             {
-                ("aspect:free", "Free", S_(50)),
-                ("aspect:16:9", "16:9", S_(48)),
-                ("aspect:9:16", "9:16", S_(48)),
-                ("aspect:4:3", "4:3", S_(44)),
-                ("aspect:1:1", "1:1", S_(42)),
-                ("bars", "Black bars", S_(84)),
-                ("reset", "Reset", S_(56)),
-                ("done", "Done", S_(54)),
+                ("aspect:free", "Free", S_(small ? 40 : 48)),
+                ("aspect:16:9", "16:9", S_(small ? 40 : 48)),
+                ("aspect:9:16", "9:16", S_(small ? 40 : 48)),
+                ("aspect:4:3", "4:3", S_(small ? 36 : 44)),
+                ("aspect:1:1", "1:1", S_(small ? 34 : 42)),
+                ("bars", small ? "Bars" : "Match black bars", S_(small ? 44 : 124)),
+                ("reset", "Reset", S_(small ? 46 : 56)),
+                ("done", "Done", S_(small ? 46 : 56)),
             };
             int gap = S_(6), ph = S_(28);
+            var defs = Defs(false);
             int total = defs.Sum(x => x.W) + gap * (defs.Length - 1) + S_(16);
+            if (total > width - S_(16)) { gap = S_(3); defs = Defs(true); total = defs.Sum(x => x.W) + gap * (defs.Length - 1) + S_(12); }
             int barX = Math.Max(S_(12), (width - total) / 2), barY = S_(TopBar.BarHeight + 10);
             strip = new RectangleF(barX, barY, total, ph + S_(8));
             int px = barX + S_(8), py = barY + S_(4);
@@ -244,7 +284,7 @@ namespace Blend
                 using (var g = Graphics.FromImage(bmp))
                 {
                     g.Clear(Color.Transparent);
-                    PaintOverlay(g, Size, s, currentDisplayBox, cropRect, activePreset, hoverPill, dragHandle != CropHandle.None, true, pillHits);
+                    PaintOverlay(g, Size, s, DisplayBox, PixelCrop, activePreset, hoverPill, dragHandle != CropHandle.None, true, pillHits);
                 }
                 ApplyLayeredBitmap(bmp);
             }
@@ -302,6 +342,11 @@ namespace Blend
                 g.DrawLine(cp, r - arm, t, r, t); g.DrawLine(cp, r, t, r, t + arm);
                 g.DrawLine(cp, l, b - arm, l, b); g.DrawLine(cp, l, b, l + arm, b);
                 g.DrawLine(cp, r - arm, b, r, b); g.DrawLine(cp, r, b, r, b - arm);
+                // edge handles: short bars at the middle of each side
+                float half = Math.Min(S_(10), Math.Min(w, h) * 0.18f);
+                float mx = l + w / 2f, my = t + h / 2f;
+                g.DrawLine(cp, mx - half, t, mx + half, t); g.DrawLine(cp, mx - half, b, mx + half, b);
+                g.DrawLine(cp, l, my - half, l, my + half); g.DrawLine(cp, r, my - half, r, my + half);
             }
 
             // Floating preset pill bar near top (built first so size badge avoids covering it)
@@ -392,7 +437,6 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fPill.Dispose(); fSmall.Dispose(); }
             base.Dispose(disposing);
         }
     }

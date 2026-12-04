@@ -8,18 +8,18 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // Floating Dark/OLED Editor panel opened by the single Editor button on the bottom bar.
-    // Holds trim controls (Start/End), Split, Keep/Cut, Delete, Crop toggle, reorderable Parts list, and Export.
-    sealed class EditorPopup : Form, IBlendPopup
+    // The editor's Parts list: a small popup hanging from the Parts button in the bar, only while it is wanted.
+    // Pick a part (the video jumps to it), keep or cut it, move it earlier or later (buttons or drag), delete it.
+    // Every change goes through the editor's undo history.
+    sealed class PartsPopup : Form, IBlendPopup
     {
         readonly float s;
         readonly EditTimeline timeline;
-        readonly Func<double> getDuration;
-        readonly Func<bool> getSnapKf, getCropOn;
+        readonly EditHistory history;
         readonly HintWindow hint;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
-        readonly Font fTitle, fBold, fBody, fSmall;
+        readonly Font fTitle, fBold, fBody, fSmall, fGlyph;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
 
         Control ownerCtrl;
@@ -29,16 +29,14 @@ namespace Blend
         int dragPart = -1, dragStartY;
         bool dragMoved;
 
-        public event Action MarkIn, MarkOut, SplitSegment, ToggleKeepCurrent, DeleteCurrent, CropToggle, SnapToggle, ResetAll, ExitEditor, OpenExport, TimelineChanged;
+        public event Action TimelineChanged;
         public event Action<int> SelectPart;
 
-        public EditorPopup(float scale, EditTimeline timeline, Func<double> getDuration, Func<bool> getSnapKf, Func<bool> getCropOn)
+        public PartsPopup(float scale, EditTimeline timeline, EditHistory history)
         {
             s = scale;
             this.timeline = timeline;
-            this.getDuration = getDuration;
-            this.getSnapKf = getSnapKf;
-            this.getCropOn = getCropOn;
+            this.history = history ?? new EditHistory(timeline);
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -53,6 +51,7 @@ namespace Blend
             fBold = Theme.UiSemi(9f);
             fBody = Theme.Ui(9f);
             fSmall = Theme.Ui(8.25f);
+            fGlyph = Theme.Icons(8.5f);
             hint = new HintWindow(scale);
             sc = new SmoothScroller(this, () => ListContentH - ListRect().Height) { S = v => S(v) };
             fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
@@ -60,13 +59,11 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
-        int PopupWidth => S(404);
-        int HeaderH => S(40);
-        int ToolsH => S(76);
-        int FooterH => S(50);
+        int PopupWidth => S(372);
+        int HeaderH => S(38);
         int RowH => S(40);
         int ListContentH => Math.Max(1, timeline.Segments.Count) * RowH;
-        Rectangle ListRect() => new Rectangle(S(10), HeaderH + ToolsH + S(4), Width - S(20), Math.Max(RowH, Height - HeaderH - ToolsH - FooterH - S(8)));
+        Rectangle ListRect() => new Rectangle(S(8), HeaderH, Width - S(16), Math.Max(RowH, Height - HeaderH - S(8)));
 
         public Control OwnerCtrl => ownerCtrl;
         public string TriggerId => triggerId;
@@ -78,7 +75,7 @@ namespace Blend
         public void ResizeForContent()
         {
             int visibleRows = Math.Max(1, Math.Min(6, timeline.Segments.Count));
-            int h = HeaderH + ToolsH + visibleRows * RowH + FooterH + S(12);
+            int h = HeaderH + visibleRows * RowH + S(8);
             ClientSize = new Size(PopupWidth, h);
             sc.Fit();
             if (!anchor.IsEmpty) Place();
@@ -107,12 +104,13 @@ namespace Blend
             Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
         }
 
-        public void OpenAt(Control owner, Rectangle anchorClient, string trigger = "edit")
+        // anchorScreen: where the Parts button is on screen, when the caller knows it better than the control does
+        public void OpenAt(Control owner, Rectangle anchorClient, string trigger = "parts", Rectangle? anchorScreen = null)
         {
             PopupMenu.RegisterOpen(this);
             ownerCtrl = owner;
             triggerId = trigger;
-            anchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
+            anchor = anchorScreen ?? (owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient);
             ResizeForContent();
             Place();
             var form = owner?.FindForm();
@@ -132,6 +130,7 @@ namespace Blend
             int x = Math.Max(wa.Left + gap, Math.Min(anchor.Right - Width, wa.Right - Width - gap));
             int y = anchor.Top - gap - Height;
             if (y < wa.Top + gap) y = Math.Min(wa.Bottom - Height - gap, anchor.Bottom + gap);
+            x = Math.Max(wa.Left + gap, Math.Min(anchor.Left + anchor.Width / 2 - Width / 2, wa.Right - Width - gap));
             Location = new Point(x, y);
         }
 
@@ -154,40 +153,13 @@ namespace Blend
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == Keys.Escape) { ClosePopup(); return true; }
-            if (keyData == Keys.Delete || keyData == Keys.Back) { Press("delpart"); return true; }
+            if ((keyData == Keys.Delete || keyData == Keys.Back) && timeline.Selected >= 0) { Press("del:" + timeline.Selected); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
         void BuildHits()
         {
             hits.Clear();
-            int pad = S(12), innerW = Width - pad * 2;
-            hits["exit"] = new Rectangle(Width - pad - S(72), S(8), S(72), S(26));
-
-            // Row A: Start, End, Split
-            int y1 = HeaderH + S(2), h1 = S(30), gap = S(6);
-            int wStart = (innerW - gap * 2) * 38 / 100;
-            int wEnd = (innerW - gap * 2) * 38 / 100;
-            int wSplit = innerW - gap * 2 - wStart - wEnd;
-            hits["setin"] = new Rectangle(pad, y1, wStart, h1);
-            hits["setout"] = new Rectangle(pad + wStart + gap, y1, wEnd, h1);
-            hits["split"] = new Rectangle(pad + wStart + wEnd + gap * 2, y1, wSplit, h1);
-
-            // Row B: Keep/Cut, Delete, Crop frame, Snap KF, Reset
-            int y2 = y1 + h1 + S(6);
-            var row2 = new[]
-            {
-                ("keep", 56), ("delpart", 62), ("cropedit", 92), ("snapkf", 72), ("editreset", innerW - S(56 + 62 + 92 + 72) - gap * 4)
-            };
-            int rx = pad;
-            foreach (var r in row2)
-            {
-                int w = r.Item2 == row2[4].Item2 ? r.Item2 : S(r.Item2);
-                hits[r.Item1] = new Rectangle(rx, y2, w, h1);
-                rx += w + gap;
-            }
-
-            // Reorderable Parts List
             var lr = ListRect();
             int barPad = ListContentH > lr.Height ? S(10) : 0;
             int py = lr.Y - sc.Value;
@@ -206,67 +178,40 @@ namespace Blend
                 }
                 py += RowH;
             }
-
-            // Footer Export CTA
-            hits["export"] = new Rectangle(pad, Height - FooterH + S(9), innerW, S(34));
         }
 
         string HitAt(Point p)
         {
             BuildHits();
-            // Prioritise small action buttons over row body
+            if (!ListRect().Contains(p)) return null;
+            // the small buttons win over the row under them
             foreach (var kv in hits)
                 if (!kv.Key.StartsWith("part:") && kv.Value.Contains(p)) return kv.Key;
             foreach (var kv in hits)
-                if (kv.Key.StartsWith("part:") && ListRect().Contains(p) && kv.Value.Contains(p)) return kv.Key;
+                if (kv.Key.StartsWith("part:") && kv.Value.Contains(p)) return kv.Key;
             return null;
         }
 
         string Tip(string key)
         {
-            switch (key)
-            {
-                case "setin": return "Set start to current time";
-                case "setout": return "Set end to current time";
-                case "split": return "Split at current time";
-                case "keep": return "Toggle keeping or cutting this part";
-                case "delpart": return timeline.CanRemove() ? "Delete selected part" : "Keep at least one part";
-                case "cropedit": return "Open crop frame over the video";
-                case "snapkf": return "Snap cuts to keyframes for clean lossless copy";
-                case "editreset": return "Reset all cuts";
-                case "exit": return "Close edit mode on the timeline";
-                case "export": return timeline.KeptCount > 0 ? "Open export and video shrinker" : "Keep at least one part to export";
-                default:
-                    if (key != null && key.StartsWith("up:")) return "Move part earlier";
-                    if (key != null && key.StartsWith("down:")) return "Move part later";
-                    if (key != null && key.StartsWith("del:")) return "Delete part";
-                    return null;
-            }
+            if (key == null) return null;
+            if (key.StartsWith("up:")) return "Move earlier in the export";
+            if (key.StartsWith("down:")) return "Move later in the export";
+            if (key.StartsWith("del:")) return int.TryParse(key.Substring(4), out int d) && timeline.CanRemove(d) ? "Delete this part" : "Keep at least one part";
+            if (key.StartsWith("keep:")) return "Keep or cut this part";
+            return null;
         }
 
         public void Press(string key)
         {
             if (string.IsNullOrEmpty(key)) return;
-            switch (key)
-            {
-                case "setin": MarkIn?.Invoke(); break;
-                case "setout": MarkOut?.Invoke(); break;
-                case "split": SplitSegment?.Invoke(); break;
-                case "keep": ToggleKeepCurrent?.Invoke(); break;
-                case "delpart": DeleteCurrent?.Invoke(); break;
-                case "cropedit": ClosePopup(); CropToggle?.Invoke(); return;
-                case "snapkf": SnapToggle?.Invoke(); break;
-                case "editreset": ResetAll?.Invoke(); break;
-                case "exit": ClosePopup(); ExitEditor?.Invoke(); return;
-                case "export": if (timeline.KeptCount > 0) { ClosePopup(); OpenExport?.Invoke(); } return;
-                default:
-                    if (key.StartsWith("part:") && int.TryParse(key.Substring(5), out int pi)) SelectPart?.Invoke(pi);
-                    else if (key.StartsWith("keep:") && int.TryParse(key.Substring(5), out int ki)) { timeline.ToggleKeep(ki); TimelineChanged?.Invoke(); }
-                    else if (key.StartsWith("up:") && int.TryParse(key.Substring(3), out int ui)) { timeline.Move(ui, ui - 1); TimelineChanged?.Invoke(); }
-                    else if (key.StartsWith("down:") && int.TryParse(key.Substring(5), out int di)) { timeline.Move(di, di + 1); TimelineChanged?.Invoke(); }
-                    else if (key.StartsWith("del:") && int.TryParse(key.Substring(4), out int xi)) { timeline.RemoveSegment(xi); TimelineChanged?.Invoke(); }
-                    break;
-            }
+            bool changed = false;
+            if (key.StartsWith("part:") && int.TryParse(key.Substring(5), out int pi)) SelectPart?.Invoke(pi);
+            else if (key.StartsWith("keep:") && int.TryParse(key.Substring(5), out int ki)) changed = history.Do("Keep or cut", () => timeline.ToggleKeep(ki));
+            else if (key.StartsWith("up:") && int.TryParse(key.Substring(3), out int ui)) changed = history.Do("Move part", () => timeline.Move(ui, ui - 1));
+            else if (key.StartsWith("down:") && int.TryParse(key.Substring(5), out int di)) changed = history.Do("Move part", () => timeline.Move(di, di + 1));
+            else if (key.StartsWith("del:") && int.TryParse(key.Substring(4), out int xi)) changed = history.Do("Delete part", () => timeline.RemoveSegment(xi));
+            if (changed) TimelineChanged?.Invoke();
             RefreshView();
         }
 
@@ -281,28 +226,12 @@ namespace Blend
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, S(10));
 
-            // Header
-            int pad = S(12);
-            TextRenderer.DrawText(g, "Editor", fTitle, new Rectangle(pad, S(8), S(80), S(26)), Theme.Text, Ux.L);
-            string summary = timeline.KeptCount + " kept · " + BottomBar.Time(timeline.KeptDuration);
-            TextRenderer.DrawText(g, summary, fSmall, new Rectangle(S(78), S(8), hits["exit"].Left - S(84), S(26)), Theme.Accent, Ux.R);
-            DrawPill("exit", "Exit editor", g, false, false, false, true);
+            // header: Parts, and what the export will hold
+            int pad = S(14);
+            TextRenderer.DrawText(g, "Parts", fTitle, new Rectangle(pad, 0, S(120), HeaderH), Theme.Text, Ux.L);
+            string summary = timeline.KeptCount + " kept, " + BottomBar.Time(timeline.KeptDuration);
+            TextRenderer.DrawText(g, summary, fSmall, new Rectangle(S(90), 0, Width - S(90) - pad, HeaderH), Theme.Accent, Ux.R);
 
-            // Row A & B buttons
-            var cur = timeline.Current;
-            double dur = Math.Max(timeline.TotalDuration, getDuration?.Invoke() ?? 0);
-            DrawPill("setin", "Start " + BottomBar.Time(cur?.Start ?? 0), g, false, false, false, true);
-            DrawPill("setout", "End " + BottomBar.Time(cur?.End ?? dur), g, false, false, false, true);
-            DrawPill("split", "Split", g, false, false, false, true);
-            bool kept = cur == null || cur.Keep;
-            DrawPill("keep", kept ? "Keep" : "Cut", g, kept, false, !kept, true);
-            DrawPill("delpart", "Delete", g, false, false, false, timeline.CanRemove());
-            bool cropOn = getCropOn?.Invoke() ?? false;
-            DrawPill("cropedit", cropOn ? "Crop on" : "Crop frame", g, cropOn, false, false, true);
-            DrawPill("snapkf", "Snap KF", g, getSnapKf?.Invoke() ?? true, false, false, true);
-            DrawPill("editreset", "Reset", g, false, false, false, true);
-
-            // Parts list
             var lr = ListRect();
             g.SetClip(lr);
             int barPad = ListContentH > lr.Height ? S(10) : 0;
@@ -318,50 +247,39 @@ namespace Blend
                     Theme.Fill(g, row, sel ? Theme.MenuHi : hot ? Theme.CardHi : Theme.CardSoft, S(7));
                     if (sel) Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1, s));
 
-                    // Order badge #1
+                    // the order the export plays them in
                     var badgeR = new Rectangle(row.X + S(8), row.Y + (row.Height - S(20)) / 2, S(28), S(20));
                     Theme.Fill(g, badgeR, seg.Keep ? Theme.AccentSoft : Theme.Card, S(5));
-                    TextRenderer.DrawText(g, "#" + (i + 1), fBold, badgeR, seg.Keep ? Theme.Accent : Theme.Dim, Ux.C);
+                    TextRenderer.DrawText(g, (i + 1).ToString(), fBold, badgeR, seg.Keep ? Theme.Accent : Theme.Dim, Ux.C);
 
-                    // Time range + duration
-                    string times = BottomBar.Time(seg.Start) + " - " + BottomBar.Time(seg.End);
-                    string durTxt = " (" + BottomBar.Time(seg.Duration) + ")";
+                    string times = BottomBar.Time(seg.Start) + " to " + BottomBar.Time(seg.End);
                     int tx = badgeR.Right + S(8);
                     int tw = hits.TryGetValue("keep:" + i, out var kr) ? kr.Left - tx - S(4) : S(140);
-                    TextRenderer.DrawText(g, times + durTxt, fBody, new Rectangle(tx, row.Y, Math.Max(20, tw), row.Height), seg.Keep ? Theme.Text : Theme.Dim, Ux.L);
+                    var tr = new Rectangle(tx, row.Y + S(3), Math.Max(20, tw), row.Height / 2 - S(2));
+                    TextRenderer.DrawText(g, times, fBody, tr, seg.Keep ? Theme.Text : Theme.Dim, Ux.L);
+                    TextRenderer.DrawText(g, BottomBar.Time(seg.Duration) + (seg.Keep ? "" : ", cut"), fSmall,
+                        new Rectangle(tx, row.Y + row.Height / 2, Math.Max(20, tw), row.Height / 2 - S(3)), Theme.Sub, Ux.L);
 
                     DrawMiniBtn("keep:" + i, seg.Keep ? "Keep" : "Cut", g, seg.Keep, !seg.Keep, true);
-                    DrawMiniBtn("up:" + i, "▲", g, false, false, i > 0);
-                    DrawMiniBtn("down:" + i, "▼", g, false, false, i < timeline.Segments.Count - 1);
-                    DrawMiniBtn("del:" + i, "×", g, false, timeline.CanRemove(i) && hover == "del:" + i, timeline.CanRemove(i));
+                    DrawMiniGlyph("up:" + i, Theme.GChevronUp, g, i > 0);
+                    DrawMiniGlyph("down:" + i, Theme.GChevronDown, g, i < timeline.Segments.Count - 1);
+                    DrawMiniGlyph("del:" + i, Theme.GDelete, g, timeline.CanRemove(i), timeline.CanRemove(i) && hover == "del:" + i);
                 }
                 py += RowH;
             }
             sc.DrawBar(g);
             g.ResetClip();
 
-            // Footer separator + Export button
-            using (var p = new Pen(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border))
-                g.DrawLine(p, S(10), Height - FooterH, Width - S(10), Height - FooterH);
-            bool canExport = timeline.KeptCount > 0;
-            DrawPill("export", canExport ? "Export or shrink..." : "Keep at least one part to export", g, false, canExport, false, canExport);
-
             Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
         }
 
-        void DrawPill(string key, string text, Graphics g, bool active, bool primary, bool warn, bool enabled)
+        void DrawMiniGlyph(string key, string glyph, Graphics g, bool enabled, bool warn = false)
         {
             if (!hits.TryGetValue(key, out var r)) return;
-            bool hot = enabled && (hover == key || pressed == key);
-            Color bg = !enabled ? Theme.CardSoft
-                : primary ? (hot ? Theme.AccentHover : Theme.Accent)
-                : warn ? Color.FromArgb(hot ? 82 : 48, Theme.Red)
-                : active ? Theme.AccentSoft
-                : hot ? Theme.CardHi : Theme.Card;
-            Color fg = !enabled ? Theme.Dim : primary ? Theme.Ink : warn ? Theme.Red : active ? Theme.Accent : Theme.Text;
-            Theme.Fill(g, r, bg, S(7));
-            if (!primary) Theme.Stroke(g, r, !enabled ? Theme.Border : active ? Theme.Accent : warn ? Theme.Red : Theme.Hairline, S(7), Math.Max(1, s));
-            TextRenderer.DrawText(g, text, primary || active ? fBold : fBody, r, fg, Ux.C);
+            bool hot = enabled && hover == key;
+            if (warn) Theme.Fill(g, r, Color.FromArgb(60, Theme.Red), S(5));
+            else if (hot) Theme.Fill(g, r, Theme.CardHi, S(5));
+            Theme.Glyph(g, glyph, fGlyph, r, !enabled ? Theme.Track : warn ? Theme.Red : hot ? Theme.Text : Theme.Sub);
         }
 
         void DrawMiniBtn(string key, string text, Graphics g, bool active, bool warn, bool enabled)
@@ -405,6 +323,7 @@ namespace Blend
                 {
                     var lr = ListRect();
                     int over = Math.Max(0, Math.Min(timeline.Segments.Count - 1, (e.Y - lr.Y + sc.Value) / RowH));
+                    if (!history.InGesture) history.Begin("Move part");
                     if (over != dragPart && timeline.Move(dragPart, over))
                     {
                         dragPart = over;
@@ -436,6 +355,7 @@ namespace Blend
                 dragMoved = false;
                 Capture = false;
                 pressed = null;
+                if (wasDrag && history.End()) TimelineChanged?.Invoke();
                 if (!wasDrag) Press("part:" + idx);
                 Invalidate();
                 return;
@@ -451,7 +371,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBold.Dispose(); fBody.Dispose(); fSmall.Dispose(); }
+            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBold.Dispose(); fBody.Dispose(); fSmall.Dispose(); fGlyph.Dispose(); }
             base.Dispose(disposing);
         }
     }

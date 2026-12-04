@@ -24,9 +24,11 @@ namespace Blend
         readonly SetupView setup;
         readonly Toast toast, skipToast;
         readonly VolumeHud volumeHud;
-        readonly VolumeWheel wheel = new VolumeWheel();
+        readonly VolumeWheel wheel = new VolumeWheel(), zoomWheel = new VolumeWheel();
+        readonly VideoZoom zoom = new VideoZoom();
         readonly AutoSkip autoSkip = new AutoSkip();
         readonly EditTimeline timeline = new EditTimeline();
+        readonly EditHistory history;
         readonly UpNextQueue queue = new UpNextQueue();
         string appliedLook, appliedTracks;
         readonly ToolInstaller tools = new ToolInstaller(Paths.Tools);
@@ -46,8 +48,8 @@ namespace Blend
         Smtc smtc;
         string pendingFile, shownPath;
         List<string> pendingSubs = new List<string>();
-        CropRect? editCrop;
-        bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode;
+        PartsPopup partsPop;
+        bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
         double prevEditPos;
         long saveDue = -1;
 
@@ -72,7 +74,8 @@ namespace Blend
             AllowDrop = true;
             MinimumSize = NormalMinimum;
             Icon = Logo.MakeIcon(S(32)) ?? Icon;
-            bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline };
+            history = new EditHistory(timeline);
+            bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
             thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober);
@@ -288,6 +291,7 @@ namespace Blend
             player.Set("audio-delay", "0");
             player.Set("sub-delay", "0");
             player.Set("video-rotate", "0");
+            ResetZoom(false);                // every video starts unzoomed
             player.Load(path);
             player.Set("pause", "no");
         }
@@ -407,13 +411,46 @@ namespace Blend
             ShowVolume(target, muted);
         }
 
-        // the wheel over the video (the bars and popups are windows of their own and scroll themselves)
+        // the wheel over the video (the bars and popups are windows of their own and scroll themselves);
+        // with Ctrl held it zooms instead of changing the volume
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
             var menu = PopupMenu.CurrentAny;
             if (menu != null && menu.Bounds.Contains(PointToScreen(e.Location))) { menu.Wheel(e.Delta); return; }
-            if (ClientRectangle.Contains(e.Location)) WheelVolume(e.Delta);
+            if (!ClientRectangle.Contains(e.Location)) return;
+            if ((ModifierKeys & Keys.Control) != 0 || ZoomWheelForTest) WheelZoom(e.Delta);
+            else WheelVolume(e.Delta);
+        }
+
+        // ---------------------------------------------------------------- zoom (mpv video-zoom), shown by the same small HUD
+        void ZoomBy(int steps)
+        {
+            if (player?.State.HasFile != true || cropMode) return;
+            zoom.Step(steps);
+            player.Set("video-zoom", zoom.Mpv);
+            ShowZoom();
+        }
+
+        void ResetZoom(bool show = true)
+        {
+            zoomWheel.Notches(0);
+            zoom.Reset();
+            player?.Set("video-zoom", "0");
+            if (show && player?.State.HasFile == true) ShowZoom();
+        }
+
+        void WheelZoom(int delta)
+        {
+            if (player == null || setupShowing || modal) return;
+            int n = zoomWheel.Notches(delta);
+            if (n != 0) ZoomBy(n);
+        }
+
+        void ShowZoom()
+        {
+            if (closing || !IsHandleCreated || !Visible || setupShowing || WindowState == FormWindowState.Minimized) return;
+            volumeHud.PopZoom(this, RectangleToScreen(ClientRectangle), zoom.Percent);
         }
 
         // ---------------------------------------------------------------- intro and outro
@@ -540,7 +577,9 @@ namespace Blend
             bar.CompareDown += () => anime?.BeginCompare();
             bar.CompareUp += () => anime?.EndCompare();
             bar.BlackBarsToggle += ToggleBlackBars;
-            bar.EditorMenu += OpenEditorPopup;
+            bar.EditorMenu += a => ToggleEditMode();
+            bar.EditorAction += EditorKey;
+            bar.TrimDone += TrimDone;
             bar.QueueMenu += OpenQueuePopup;
             bar.TrimIn += sec => TrimHandle(true, sec);
             bar.TrimOut += sec => TrimHandle(false, sec);
@@ -597,6 +636,7 @@ namespace Blend
             swallowPress = false;
             if (button == MouseButtons.Left) gestures.LeftDown(Now, p, clicks);
             else if (button == MouseButtons.XButton1 || button == MouseButtons.XButton2) gestures.SideDown();
+            else if (button == MouseButtons.Right) { swallowPress = true; ShowContextMenu(video.PointToScreen(p)); }
         }
 
         void VideoUp(MouseButtons button)
@@ -606,17 +646,21 @@ namespace Blend
             else if (button == MouseButtons.XButton1 || button == MouseButtons.XButton2) gestures.SideUp();
         }
 
-        // ---------------------------------------------------------------- edit mode, crop, queue & export
+        // ---------------------------------------------------------------- the editor: in the bar, with undo, crop and export
+        // The editor is never saved: Blend always opens as the player. Its parts, crop and history belong to the
+        // video they were made on and start fresh with the next one.
         void ResetTimelineForPath(double duration)
         {
             probeCts?.Cancel();
             thumbCts?.Cancel();
             CloseCropMode();
-            editCrop = null;
+            partsPop?.ClosePopup();
+            history.Clear();
             bar.HasEditCrop = false;
             bar.Keyframes = new double[0];
             timeline.Reset(duration);
             prevEditPos = 0;
+            ApplyLiveCrop();
         }
 
         async Task LoadKeyframesAsync(string path)
@@ -647,14 +691,22 @@ namespace Blend
         void SetEditMode(bool on)
         {
             if (editMode == on) return;
+            if (on && player?.State.HasFile != true) return;
             editMode = on;
-            bar.EditMode = editMode;
             if (editMode)
             {
+                PopupMenu.CloseCurrent();
                 EnsureTimelineInitialized();
                 _ = LoadKeyframesAsync(player.State.Path);
             }
-            else CloseCropMode();
+            else
+            {
+                CloseCropMode();
+                partsPop?.ClosePopup();
+                history.End();
+            }
+            bar.EditMode = editMode;     // the row under the seek bar slides over to the editor's controls (or back)
+            ApplyLiveCrop();
             LayoutOverlays();
             bar.Invalidate();
         }
@@ -665,24 +717,41 @@ namespace Blend
             SetEditMode(!editMode);
         }
 
-        void OpenEditorPopup(Rectangle anchor)
+        // something in the edit changed: the bar, the parts list, the crop frame and the live crop follow
+        void EditChanged()
         {
-            if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
-            if (PopupMenu.ShouldSwallowTrigger(bar, "edit")) return;
-            if (!editMode) SetEditMode(true);
-            else EnsureTimelineInitialized();
+            bar.HasEditCrop = history.Crop.HasValue;
+            bar.Invalidate();
+            if (partsPop != null && !partsPop.IsClosingOrDisposed) partsPop.RefreshView();
+            if (cropMode && cropOverlay != null) cropOverlay.SetCrop(FrameToShown(history.Crop ?? EditCrop.Full));
+            ApplyLiveCrop();
+        }
 
-            var pop = new EditorPopup(s, timeline, () => player?.State.Duration ?? 0, () => st.SnapKeyframes, () => cropMode || editCrop.HasValue);
-            pop.MarkIn += MarkIn;
-            pop.MarkOut += MarkOut;
-            pop.SplitSegment += SplitAtPlayhead;
-            pop.ToggleKeepCurrent += ToggleKeepSegment;
-            pop.DeleteCurrent += DeleteSelectedPart;
-            pop.CropToggle += ToggleCropMode;
-            pop.SnapToggle += ToggleSnapKeyframes;
-            pop.ResetAll += ResetEdits;
-            pop.ExitEditor += () => SetEditMode(false);
-            pop.OpenExport += () => BeginInvoke((Action)OpenExport);
+        // one press in the editor's row of the bar
+        void EditorKey(string key, Rectangle anchor)
+        {
+            switch (key)
+            {
+                case "setin": MarkIn(); break;
+                case "setout": MarkOut(); break;
+                case "split": SplitAtPlayhead(); break;
+                case "keep": ToggleKeepSegment(); break;
+                case "delpart": DeleteSelectedPart(); break;
+                case "crop": ToggleCropMode(); break;
+                case "snapkf": ToggleSnapKeyframes(); break;
+                case "parts": OpenPartsPopup(anchor); break;
+                case "undo": UndoEdit(); break;
+                case "redo": RedoEdit(); break;
+                case "export": BeginInvoke((Action)OpenExport); break;
+                case "done": SetEditMode(false); break;
+            }
+        }
+
+        void OpenPartsPopup(Rectangle anchor)
+        {
+            if (!editMode || PopupMenu.ShouldSwallowTrigger(bar, "parts")) return;
+            EnsureTimelineInitialized();
+            var pop = new PartsPopup(s, timeline, history);
             pop.SelectPart += idx =>
             {
                 timeline.SelectIndex(idx);
@@ -690,8 +759,14 @@ namespace Blend
                     player.Command("seek", timeline.Current.Start.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
                 bar.Invalidate();
             };
-            pop.TimelineChanged += () => bar.Invalidate();
-            pop.OpenAt(bar, anchor, "edit");
+            pop.TimelineChanged += EditChanged;
+            pop.FormClosed += (o, e) => { if (partsPop == pop) partsPop = null; };
+            partsPop = pop;
+            // the bar's window sits where LayoutOverlays put it, shown or not
+            // (above the whole bar, so the seek bar and its handles stay in view)
+            var screen = new Rectangle(barWin.Left + bar.Left + anchor.X, barWin.Top, anchor.Width, barWin.Height);
+            pop.OpenAt(bar, anchor, "parts", screen);
+            if (pop.Owner == null) pop.Owner = this;     // the bar's window gets its owner once it first shows
         }
 
         void OpenQueuePopup(Rectangle anchor)
@@ -735,10 +810,57 @@ namespace Blend
             }
         }
 
+        // ---------------------------------------------------------------- undo and redo
+        void UndoEdit()
+        {
+            if (!editMode) return;
+            string name = history.UndoName;
+            if (!history.Undo()) { ShowToast("Nothing to undo"); return; }
+            EditChanged();
+            ShowToast("Undo " + name.ToLowerInvariant());
+        }
+
+        void RedoEdit()
+        {
+            if (!editMode) return;
+            string name = history.RedoName;
+            if (!history.Redo()) { ShowToast("Nothing to redo"); return; }
+            EditChanged();
+            ShowToast("Redo " + name.ToLowerInvariant());
+        }
+
+        // ---------------------------------------------------------------- the picture's sizes and the crop
+        static int Int(string v) => int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i) ? i : 0;
+
+        // the video as stored (mpv's video-params) and the rotation its file asks for
+        void Stored(out int w, out int h, out int rotation)
+        {
+            w = Int(player?.Get("video-params/w"));
+            h = Int(player?.Get("video-params/h"));
+            rotation = MediaProbe.NormalizeRotation(Int(player?.Get("video-params/rotate")));
+            if (w > 1 && h > 1) return;
+            // not known yet: what is shown, already turned
+            w = Math.Max(2, player?.State.VideoW ?? 0);
+            h = Math.Max(2, player?.State.VideoH ?? 0);
+            rotation = 0;
+        }
+
+        Size FramePixels() { Stored(out int w, out int h, out int r); return EditCrop.FrameSize(w, h, r); }
+
+        // the picture as it is on screen, in export pixels (Blend's own Rotate turns it)
+        Size ShownPixels()
+        {
+            var f = FramePixels();
+            int r = Rotation;
+            return r == 90 || r == 270 ? new Size(f.Height, f.Width) : f;
+        }
+
+        RectangleF FrameToShown(RectangleF n) => EditCrop.Rotate(n, Rotation);
+        RectangleF ShownToFrame(RectangleF n) => EditCrop.Rotate(n, 360 - Rotation);
+
         RectangleF CurrentVideoDisplayRect()
         {
             var host = video.Size;
-            int vw = player?.State.VideoW ?? 0, vh = player?.State.VideoH ?? 0;
             if (player != null && int.TryParse(player.Get("osd-dimensions/w"), out int ow) && ow > 0 &&
                 int.TryParse(player.Get("osd-dimensions/h"), out int oh) && oh > 0)
             {
@@ -749,21 +871,58 @@ namespace Blend
                 float sx = host.Width / (float)ow, sy = host.Height / (float)oh;
                 return new RectangleF(ml * sx, mt * sy, (ow - ml - mr) * sx, (oh - mt - mb) * sy);
             }
+            int vw = player?.State.VideoW ?? 0, vh = player?.State.VideoH ?? 0;
+            if (vw <= 0 || vh <= 0) { var p = ShownPixels(); vw = p.Width; vh = p.Height; }
             return EditCrop.FitRect(host, vw, vh);
+        }
+
+        // What mpv shows. Cropping: the whole picture (no crop, no zoom) under the frame. In the editor with a crop:
+        // the crop itself, so Done shows the result. Otherwise whatever Remove black bars wants.
+        void ApplyLiveCrop()
+        {
+            if (player == null) return;
+            if (editMode && (cropMode || history.Crop.HasValue))
+            {
+                string want = "";
+                if (!cropMode)
+                {
+                    Stored(out int w, out int h, out int r);
+                    want = EditCrop.ForMpv(history.Crop.Value, w, h, r).ToMpv();
+                }
+                player.Set("video-crop", want);
+                player.Set("panscan", "0");
+                liveCrop = true;
+                return;
+            }
+            if (!liveCrop) return;
+            liveCrop = false;
+            if (bars != null && bars.On && bars.Current.HasValue)
+            {
+                player.Set("video-crop", bars.Current.Value.ToMpv());
+                bars.Refit(video.Width, video.Height);
+            }
+            else { player.Set("video-crop", ""); player.Set("panscan", "0"); }
         }
 
         void ConfigureCropOverlay()
         {
             if (cropOverlay == null || player == null) return;
-            int vw = Math.Max(2, player.State.VideoW), vh = Math.Max(2, player.State.VideoH);
+            var shown = ShownPixels();
             var screenClient = video.RectangleToScreen(video.ClientRectangle);
-            cropOverlay.Configure(screenClient, CurrentVideoDisplayRect(), vw, vh, editCrop ?? bars?.Current);
+            cropOverlay.Configure(screenClient, CurrentVideoDisplayRect(), shown.Width, shown.Height, FrameToShown(history.Crop ?? EditCrop.Full));
         }
 
         void RaiseBarsAboveCrop()
         {
             if (topWin.IsHandleCreated && topWin.Visible) Native.SetWindowPos(topWin.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
             if (barWin.IsHandleCreated && barWin.Visible) Native.SetWindowPos(barWin.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
+        }
+
+        void SetCrop(string name, RectangleF? frameCrop)
+        {
+            RectangleF? val = frameCrop.HasValue && !EditCrop.IsFull(frameCrop.Value) ? frameCrop : null;
+            history.Do(name, () => { history.Crop = val; return true; });
+            EditChanged();
         }
 
         void ToggleCropMode()
@@ -774,34 +933,39 @@ namespace Blend
             PopupMenu.CloseCurrent();
             cropMode = true;
             bar.CropMode = true;
-            // Temporarily clear live mpv crop so user sees the full frame behind the darkened mask
-            if (bars != null && bars.On) player.Set("video-crop", "");
+            ResetZoom(false);    // the frame maps to the whole, unzoomed picture
+            ApplyLiveCrop();     // the whole picture under the frame
 
             if (cropOverlay == null)
             {
                 cropOverlay = new CropOverlay(s);
-                cropOverlay.CropChanged += r =>
+                cropOverlay.CropChanged += (n, final) =>
                 {
-                    editCrop = EditCrop.IsFullFrame(r, Math.Max(2, player?.State.VideoW ?? 0), Math.Max(2, player?.State.VideoH ?? 0)) ? (CropRect?)null : r;
-                    bar.HasEditCrop = editCrop.HasValue;
+                    var frame = ShownToFrame(n);
+                    RectangleF? val = EditCrop.IsFull(frame) ? (RectangleF?)null : frame;
+                    if (!final)
+                    {
+                        if (!history.InGesture) history.Begin("Crop");
+                        history.Crop = val;
+                    }
+                    else if (history.InGesture) { history.Crop = val; history.End(); }
+                    else history.Do("Crop", () => { history.Crop = val; return true; });
+                    bar.HasEditCrop = history.Crop.HasValue;
                     bar.Invalidate();
                 };
                 cropOverlay.MatchBlackBars += async () =>
                 {
                     if (bars == null || player == null) return;
-                    var det = await bars.DetectForFileAsync(player.State.Path, player.State.Duration, player.State.VideoW, player.State.VideoH);
-                    if (det.HasValue && cropOverlay != null && !cropOverlay.IsDisposed) cropOverlay.SetCrop(det.Value);
+                    var frame = FramePixels();
+                    ShowToast("Looking for black bars");
+                    var det = await bars.DetectForFileAsync(player.State.Path, player.State.Duration, frame.Width, frame.Height);
+                    if (closing || player == null) return;
+                    if (det.HasValue) { SetCrop("Crop", EditCrop.FromPixels(det.Value, frame.Width, frame.Height)); ShowToast("Matched the black bars"); }
                     else ShowToast("No black bars found");
                 };
-                cropOverlay.ResetCrop += () =>
-                {
-                    if (player == null) return;
-                    editCrop = null;
-                    bar.HasEditCrop = false;
-                    cropOverlay.SetCrop(new CropRect(Math.Max(2, player.State.VideoW), Math.Max(2, player.State.VideoH), 0, 0));
-                    bar.Invalidate();
-                };
+                cropOverlay.ResetCrop += () => SetCrop("Crop", null);
                 cropOverlay.CloseCrop += CloseCropMode;
+                cropOverlay.MenuWanted += ShowContextMenu;
             }
             ConfigureCropOverlay();
             cropOverlay.ShowOverlay(this);
@@ -815,65 +979,56 @@ namespace Blend
             cropMode = false;
             bar.CropMode = false;
             cropOverlay?.HideOverlay();
-            if (bars != null && bars.On && bars.Current.HasValue && player != null)
-                player.Set("video-crop", bars.Current.Value.ToMpv());
+            ApplyLiveCrop();     // the crop itself now, or back to the black bars
             bar.Invalidate();
+        }
+
+        // ---------------------------------------------------------------- the edits (each one undoable)
+        bool ReadyToEdit()
+        {
+            if (player?.State.HasFile != true) return false;
+            if (!editMode) SetEditMode(true);
+            EnsureTimelineInitialized();
+            return timeline.HasContent;
         }
 
         void MarkIn()
         {
-            if (player?.State.HasFile != true) return;
-            if (!editMode) SetEditMode(true);
-            EnsureTimelineInitialized();
-            if (timeline.SetIn(player.State.Position, bar.Keyframes, st.SnapKeyframes))
-            {
+            if (!ReadyToEdit()) return;
+            if (history.Do("Start", () => timeline.SetIn(player.State.Position, bar.Keyframes, st.SnapKeyframes)))
                 ShowToast("Start " + BottomBar.Time(timeline.Current.Start));
-                bar.Invalidate();
-            }
+            EditChanged();
         }
 
         void MarkOut()
         {
-            if (player?.State.HasFile != true) return;
-            if (!editMode) SetEditMode(true);
-            EnsureTimelineInitialized();
-            if (timeline.SetOut(player.State.Position, bar.Keyframes, st.SnapKeyframes))
-            {
+            if (!ReadyToEdit()) return;
+            if (history.Do("End", () => timeline.SetOut(player.State.Position, bar.Keyframes, st.SnapKeyframes)))
                 ShowToast("End " + BottomBar.Time(timeline.Current.End));
-                bar.Invalidate();
-            }
+            EditChanged();
         }
 
         void SplitAtPlayhead()
         {
-            if (player?.State.HasFile != true) return;
-            if (!editMode) SetEditMode(true);
-            EnsureTimelineInitialized();
-            if (timeline.SplitAt(player.State.Position))
-            {
-                ShowToast("Split at " + BottomBar.Time(player.State.Position));
-                bar.Invalidate();
-            }
-            else ShowToast("Move playhead inside a part to split");
+            if (!ReadyToEdit()) return;
+            if (history.Do("Split", () => timeline.SplitAt(player.State.Position))) ShowToast("Split at " + BottomBar.Time(player.State.Position));
+            else ShowToast("Move the playhead inside a part to split");
+            EditChanged();
         }
 
         void ToggleKeepSegment()
         {
-            if (timeline.ToggleKeep())
-            {
-                ShowToast(timeline.Current.Keep ? "Keeping part" : "Cutting part");
-                bar.Invalidate();
-            }
+            if (!editMode || timeline.Current == null) return;
+            if (history.Do("Keep or cut", () => timeline.ToggleKeep())) ShowToast(timeline.Current.Keep ? "Keeping this part" : "Cutting this part");
+            EditChanged();
         }
 
         void DeleteSelectedPart()
         {
-            if (timeline.RemoveSegment())
-            {
-                ShowToast("Part deleted");
-                bar.Invalidate();
-            }
+            if (!editMode) return;
+            if (history.Do("Delete part", () => timeline.RemoveSegment())) ShowToast("Part deleted");
             else ShowToast(timeline.Segments.Count <= 1 ? "Split first to delete a part" : "Keep at least one part");
+            EditChanged();
         }
 
         void ToggleSnapKeyframes()
@@ -887,16 +1042,17 @@ namespace Blend
 
         void ResetEdits()
         {
-            timeline.Reset(player?.State.Duration ?? timeline.TotalDuration);
-            editCrop = null;
-            bar.HasEditCrop = false;
-            bar.Invalidate();
-            ShowToast("Cuts cleared");
+            if (!editMode) return;
+            double d = player?.State.Duration ?? timeline.TotalDuration;
+            if (history.Do("Reset", () => { timeline.Reset(d); history.Crop = null; return true; })) ShowToast("Cuts and crop cleared");
+            EditChanged();
         }
 
+        // dragging a Start or End handle on the seek bar: one undo step for the whole drag
         void TrimHandle(bool isIn, double sec)
         {
             EnsureTimelineInitialized();
+            if (!history.InGesture) history.Begin(isIn ? "Start" : "End");
             bool ok = isIn
                 ? timeline.SetIn(sec, bar.Keyframes, st.SnapKeyframes)
                 : timeline.SetOut(sec, bar.Keyframes, st.SnapKeyframes);
@@ -905,22 +1061,32 @@ namespace Blend
             player.Command("seek", preview.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
         }
 
+        void TrimDone()
+        {
+            history.End();
+            EditChanged();
+        }
+
+        // ---------------------------------------------------------------- export
         async void OpenExport()
         {
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
             EnsureTimelineInitialized();
             if (timeline.KeptCount == 0) { ShowToast("Keep at least one part to export"); return; }
             CloseCropMode();
+            partsPop?.ClosePopup();
+            history.End();
             var ps = player.State;
             string path = ps.Path;
-            int vw = ps.VideoW, vh = ps.VideoH;
+            var shownFrame = FramePixels();
             double dur = ps.Duration;
             bool hasAudio = ps.Tracks.Count == 0 || ps.Tracks.Any(t => t.Type == "audio");
 
             MediaInfo info = prober?.TryCachedInfo(path);
             if (info == null)
             {
-                info = new MediaInfo { Path = path, Duration = dur, Width = vw, Height = vh, HasVideo = true, HasAudio = hasAudio };
+                Stored(out int sw, out int sh, out int srot);
+                info = new MediaInfo { Path = path, Duration = dur, Width = sw, Height = sh, SourceRotation = srot, HasVideo = true, HasAudio = hasAudio };
                 if (PlayerFactory == null && prober != null)
                 {
                     try
@@ -933,17 +1099,24 @@ namespace Blend
             }
             if (closing || player == null) return;
             var kf = prober?.TryCachedKeyframes(path) ?? bar.Keyframes;
+            // the crop in the pixels ffmpeg will see (it turns the picture by the file's rotation first)
+            var crop = EditCrop.ForExport(history.Crop, info.Width, info.Height, info.SourceRotation);
+            var frame = EditCrop.FrameSize(info.Width, info.Height, info.SourceRotation);
 
+            bool exported;
             using (var f = new EditExportForm(
                 s, st, path, timeline, info, kf, bars?.Current, Rotation,
                 () => tools.EnsureFfmpegAsync(p => { }, CancellationToken.None),
-                (p, d) => bars != null ? bars.DetectForFileAsync(p, d, info.Width > 0 ? info.Width : vw, info.Height > 0 ? info.Height : vh) : Task.FromResult<CropRect?>(null),
-                ClipboardFileSink, editCrop))
+                (p, d) => bars != null ? bars.DetectForFileAsync(p, d, frame.Width > 0 ? frame.Width : shownFrame.Width, frame.Height > 0 ? frame.Height : shownFrame.Height) : Task.FromResult<CropRect?>(null),
+                ClipboardFileSink, crop))
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;
                 WithDialog(() => f.ShowDialog(this));
+                exported = f.Exported;
             }
+            // a finished export closes the editor; the parts stay for this video if it is opened again
+            if (exported && !closing) SetEditMode(false);
         }
 
         // the video area on screen, less the room the bottom bar takes when asked
@@ -974,15 +1147,17 @@ namespace Blend
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        // Esc: closes the crop frame, then leaves fullscreen, then closes the editor
         public bool HandleKey(Keys keyData)
         {
             if (keyData == Keys.Escape)
             {
                 if (cropMode) { CloseCropMode(); return true; }
                 if (fullscreen) { ToggleFullscreen(); return true; }
+                if (editMode) { SetEditMode(false); return true; }
                 return false;
             }
-            if (editMode && (keyData == Keys.Delete || keyData == Keys.Back) && player != null && !setupShowing && !PopupMenu.IsOpen)
+            if (editMode && keyData == Keys.Back && player != null && !setupShowing)
             {
                 DeleteSelectedPart();
                 return true;
@@ -991,14 +1166,32 @@ namespace Blend
             if (action == null) return false;
             if (action == "fullscreen") { ToggleFullscreen(); return true; }
             if (player == null || setupShowing) return false;
+            // editor keys only mean something while it is open (Ctrl+Z in the player does nothing)
+            if (!editMode && EditorOnly.Contains(action)) return false;
             RunAction(action);
             return true;
         }
 
-        void RunAction(string action)
+        static readonly HashSet<string> EditorOnly = new HashSet<string> { "keep", "delpart", "undo", "redo", "crop", "snapkf", "exitedit" };
+
+        public void RunAction(string action)
         {
             switch (action)
             {
+                case "keep": ToggleKeepSegment(); break;
+                case "delpart": DeleteSelectedPart(); break;
+                case "undo": UndoEdit(); break;
+                case "redo": RedoEdit(); break;
+                case "crop": ToggleCropMode(); break;
+                case "snapkf": ToggleSnapKeyframes(); break;
+                case "exitedit": SetEditMode(false); break;
+                case "reset": ResetEdits(); break;
+                case "queue": if (player.State.HasFile) BeginInvoke((Action)(() => OpenQueuePopup(bar.Hits.TryGetValue("queue", out var q) ? q : bar.ClientRectangle))); break;
+                case "settings": BeginInvoke((Action)ShowSettings); break;
+                case "zoomin": ZoomBy(1); break;
+                case "zoomout": ZoomBy(-1); break;
+                case "zoomreset": ResetZoom(); break;
+                case "fullscreen": ToggleFullscreen(); break;
                 case "play": TogglePause(); break;
                 case "skipintro": SkipIntro(); break;
                 case "back": SeekBy(-5); break;
@@ -1033,6 +1226,8 @@ namespace Blend
             long now = Now;
             gestures.Tick(now);
             video.PassThrough();
+            // the picture can move under the crop frame (mpv settles its layout a moment after a change)
+            if (cropMode && cropOverlay != null && cropOverlay.Visible) cropOverlay.SetVideoBox(CurrentVideoDisplayRect());
             UpdateBars(now);
             if (saveDue >= 0 && now >= saveDue) { saveDue = -1; st.Save(); }
         }
@@ -1057,6 +1252,7 @@ namespace Blend
             setupCts?.Cancel();
             probeCts?.Cancel();
             thumbCts?.Cancel();
+            SetEditMode(false);      // never saved: Blend always opens as the player
             CloseCropMode();
             PopupMenu.CloseCurrent();
             toast.Dismiss(); skipToast.Dismiss(); volumeHud.Dismiss();
@@ -1100,5 +1296,16 @@ namespace Blend
         public Toast SkipToastForTest => skipToast;
         public VolumeHud VolumeHudForTest => volumeHud;
         public void WheelForTest(int delta) => OnMouseWheel(new MouseEventArgs(MouseButtons.None, 0, ClientSize.Width / 2, ClientSize.Height / 2, delta));
+        public bool EditModeForTest => editMode;
+        public bool ZoomWheelForTest { get; set; }        // tests can't hold Ctrl: this stands in for it
+        public VideoZoom ZoomForTest => zoom;
+        public bool CropModeForTest => cropMode;
+        public EditHistory HistoryForTest => history;
+        public EditTimeline TimelineForTest => timeline;
+        public CropOverlay CropOverlayForTest => cropOverlay;
+        public PartsPopup PartsForTest => partsPop;
+        public void SetEditModeForTest(bool on) => SetEditMode(on);
+        public void EditorKeyForTest(string key) => EditorKey(key, bar.Hits.TryGetValue(key, out var r) ? r : bar.ClientRectangle);
+        public CropRect? ExportCropForTest(int w, int h, int rotation) => EditCrop.ForExport(history.Crop, w, h, rotation);
     }
 }

@@ -59,21 +59,34 @@ namespace Blend
                 tl.SelectIndex(2);
                 tl.SetIn(612);
                 tl.SetOut(1290);
+                var hist = new EditHistory(tl);
+                hist.Do("Split", () => true);
+                hist.Do("Crop", () => { hist.Crop = new RectangleF(0.125f, 0, 0.75f, 1); return true; });
                 using (var ebar = new BottomBar(Dpi)
                 {
                     HasFile = true, Paused = true, Position = 780, Duration = 1440, EditMode = true, HasEditCrop = true,
-                    Timeline = tl, Keyframes = Enumerable.Range(0, 48).Select(i => i * 30.0).ToArray(),
-                    Chapters = chapters, BlackBars = true,
+                    Timeline = tl, History = hist, Keyframes = Enumerable.Range(0, 48).Select(i => i * 30.0).ToArray(),
+                    Chapters = chapters, BlackBars = true, Volume = 80,
                 })
                 using (var top = new TopBar(Dpi) { Title = "[Group] Frieren - 12 (BD 1080p).mkv" })
                 {
                     Scene(dir, t + "-edit-bar.png", new Size(1400, 788), top, ebar);
-                    CropScene(dir, t + "-edit-crop.png", new Size(1400, 788), top, ebar);
-                    var ep = new EditorPopup(Dpi, tl, () => 1440, () => true, () => true);
-                    ep.DisableAutoCloseForTest();
-                    ep.RefreshView();
-                    Snap(ep, dir, t + "-editor-popup.png");
+                    ebar.HoverForTest("undo");
+                    Scene(dir, t + "-edit-bar-narrow.png", new Size(900, 506), top, ebar);
+                    ebar.HoverForTest(null);
+                    Scene(dir, t + "-edit-bar-mini.png", new Size(480, 270), top, ebar);
+                    ebar.CropMode = true;
+                    CropScene(dir, t + "-edit-crop.png", new Size(1400, 788), top, ebar, 0.125f, 0.75f, "free");
+                    CropScene(dir, t + "-edit-crop-square.png", new Size(1100, 620), top, ebar, 0.21875f, 0.5625f, "1:1");
+                    ebar.CropMode = false;
+                    var pp = new PartsPopup(Dpi, tl, hist);
+                    pp.DisableAutoCloseForTest();
+                    pp.RefreshView();
+                    Snap(pp, dir, t + "-parts-popup.png");
                 }
+                var zh = new VolumeHud(Dpi);
+                zh.PrepareZoom(125);
+                Snap(zh, dir, t + "-hud-zoom.png");
 
                 QueuePicture(dir, t);
                 ExportPictures(dir, t);
@@ -197,6 +210,11 @@ namespace Blend
                 Popup("speed", f.SpeedPage(none, null), 160);
                 Popup("more", f.MorePage(none), 290, 4);
                 Popup("pin", f.PinPage(), 220);
+                Popup("context", f.ContextPage(none), 300, 2);
+                f.SetEditModeForTest(true); Pump(30);
+                f.RunAction("split");
+                Popup("context-editor", f.ContextPage(none), 300, 4);
+                f.SetEditModeForTest(false); Pump(30);
                 f.Close(); Pump(60);
             }
             KeepAwake.SetOverride = null;
@@ -231,6 +249,10 @@ namespace Blend
             Snap(Make(ExportMode.LosslessCopy, 25, false), dir, t + "-export-cut.png");
             Snap(Make(ExportMode.TargetSize, 25, true), dir, t + "-export-shrink.png");
             Snap(Make(ExportMode.TargetSize, 10, false), dir, t + "-export-warn.png");
+            var muted = Make(ExportMode.TargetSize, 25, true);
+            muted.Press("mute");
+            muted.Press("copyclip");
+            Snap(muted, dir, t + "-export-mute.png");
         }
 
         static void QueuePicture(string dir, string t)
@@ -256,14 +278,15 @@ namespace Blend
             t1.Dispose(); t2.Dispose();
         }
 
-        static void CropScene(string dir, string name, Size logical, TopBar top, BottomBar bar)
+        static void CropScene(string dir, string name, Size logical, TopBar top, BottomBar bar, float x, float w, string preset)
         {
             var area = new Rectangle(0, 0, (int)(logical.Width * Dpi), (int)(logical.Height * Dpi));
             MainForm.OverlayLayout(area, Dpi, out var tr, out var br);
             top.Size = tr.Size; bar.Size = br.Size;
             var videoBox = EditCrop.FitRect(area.Size, 1920, 1080);
-            var crop = new CropRect(1440, 1080, 240, 0);
-            var dispCrop = EditCrop.SourceToDisplay(crop, videoBox, 1920, 1080);
+            var n = new RectangleF(x, 0, w, 1);
+            var crop = EditCrop.ToPixels(n, 1920, 1080);
+            var dispCrop = EditCrop.Denormalize(n, videoBox);
             using (var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb))
             {
                 using (var g = Graphics.FromImage(bmp))
@@ -271,8 +294,8 @@ namespace Blend
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.Clear(Color.Black);
                     Picture(g, area);
-                    CropOverlay.PaintOverlay(g, area.Size, Dpi, dispCrop, crop, "4:3", null, true, false);
-                    Layer(g, top, tr, 0.94f, 0);
+                    CropOverlay.PaintOverlay(g, area.Size, Dpi, dispCrop, crop, preset, null, false, false);
+                    // cropping: no top bar; the bottom bar as when the mouse goes down to it
                     Layer(g, bar, br, 0.96f, 8 * Dpi);
                 }
                 bmp.Save(Path.Combine(dir, name), ImageFormat.Png);

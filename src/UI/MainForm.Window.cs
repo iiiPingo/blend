@@ -49,7 +49,7 @@ namespace Blend
         {
             base.OnShown(e);
             overlaysReady = true;
-            if (st.KeepOnTop) SetPin(true, st.Mini);
+            if (st.KeepOnTop) SetPin(true, st.Mini, true);
             LayoutOverlays();
             UpdateBars(Now);
             ticker.Start();
@@ -177,26 +177,30 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- Pin: keep on top, or the small mini-player
-        void SetPin(bool pinned, bool mini)
+        // restoring: Blend is opening as the mini-player it was closed as, so its saved size comes back exactly
+        void SetPin(bool pinned, bool mini, bool restoring = false)
         {
             mini &= pinned;
             if (fullscreen && mini != miniMode) ToggleFullscreen();
             if (mini && !miniMode)
             {
+                // the shape on screen right now (a maximized window: the picture it shows)
+                var shape = ClientSize;
                 beforeMiniMax = WindowState == FormWindowState.Maximized;
                 if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
                 beforeMini = Bounds;
                 miniMode = true;
                 MinimumSize = MiniMinimum;
-                Bounds = MiniTarget(beforeMini);
+                Bounds = MiniTarget(beforeMini, shape, restoring);
             }
             else if (!mini && miniMode)
             {
+                var shape = ClientSize;
                 if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
                 st.MiniWindow = Bounds;
                 miniMode = false;
                 MinimumSize = NormalMinimum;
-                Bounds = beforeMini;
+                Bounds = beforeMiniMax ? beforeMini : FullTarget(beforeMini, shape);
                 if (beforeMiniMax) WindowState = FormWindowState.Maximized;
             }
             TopMost = pinned;
@@ -209,14 +213,31 @@ namespace Blend
             SaveSoon();
         }
 
-        // where the mini-player goes: where it was last, else the bottom right of the screen Blend is on
-        Rectangle MiniTarget(Rectangle from)
+        static Size ClientOf(Size window) => new Size(Math.Max(1, window.Width - 2 * Native.FrameX), Math.Max(1, window.Height - Native.FrameY));
+        static Size WindowOf(Size client) => new Size(client.Width + 2 * Native.FrameX, client.Height + Native.FrameY);
+
+        // where the mini-player goes: about the size and corner it had last (else bottom right, 480 wide), in the
+        // shape the window has now
+        Rectangle MiniTarget(Rectangle from, Size shape, bool restoring)
         {
             var r = st.MiniWindow;
-            if (r.Width >= MiniMinimum.Width && r.Height >= MiniMinimum.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r))) return r;
-            var wa = Screen.FromRectangle(from).WorkingArea;
-            int w = Math.Min(S(480), wa.Width / 2), h = Math.Max(MiniMinimum.Height, w * 9 / 16);
-            return new Rectangle(wa.Right - w - S(12), wa.Bottom - h - S(12), w, h);
+            bool known = r.Width >= MiniMinimum.Width && r.Height >= MiniMinimum.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r));
+            if (known && (restoring || WindowFit.SameAspect(ClientOf(r.Size), shape))) return r;
+            var wa = Screen.FromRectangle(known ? r : from).WorkingArea;
+            int w0 = Math.Min(S(480), wa.Width / 2);
+            var want = known ? ClientOf(r.Size) : new Size(w0, w0 * 9 / 16);
+            var size = WindowOf(WindowFit.Scale(shape, want, ClientOf(MiniMinimum), new Size(wa.Width / 2, wa.Height / 2)));
+            var at = known ? r : new Rectangle(wa.Right - S(12) - 1, wa.Bottom - S(12) - 1, 1, 1);
+            return WindowFit.Anchor(at, size, wa, true);
+        }
+
+        // back to full size: the size from before, in the mini-player's shape now (unchanged when the shape is)
+        Rectangle FullTarget(Rectangle before, Size shape)
+        {
+            if (WindowFit.SameAspect(ClientOf(before.Size), shape)) return before;
+            var wa = Screen.FromRectangle(before).WorkingArea;
+            var size = WindowOf(WindowFit.Scale(shape, ClientOf(before.Size), ClientOf(NormalMinimum), ClientOf(wa.Size)));
+            return WindowFit.Anchor(before, size, wa, false);
         }
 
         // the full-size window is what gets remembered, never fullscreen or the mini-player
@@ -265,11 +286,21 @@ namespace Blend
                 Over = over,
                 Moved = lastMouse.HasValue && mouse != lastMouse.Value,     // the first look is not a movement
                 OnBar = over && (barWin.Wanted && barWin.Bounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)),
-                Dragging = bar.Dragging || (cropOverlay?.Dragging ?? false),
-                Menu = (menu != null && (over || menu.Bounds.Contains(mouse))) || cropMode,
+                Dragging = bar.Dragging,
+                Menu = menu != null && (over || menu.Bounds.Contains(mouse)),
             };
             lastMouse = mouse;
             bool show = autoHide.Visible(now, see) && !modal && WindowState != FormWindowState.Minimized;
+            if (cropMode)
+            {
+                // cropping: the top bar stays away from the frame's top handles; the bottom bar only comes up
+                // when the mouse goes down to it (never while the frame is being dragged)
+                bool near = over && mouse.Y >= barWin.Top - S(28);
+                bool low = !(cropOverlay?.Dragging ?? false) && (near || bar.Dragging || see.Menu);
+                SetBars(false, low && !modal);
+                HideCursor(false);
+                return;
+            }
             SetBars(show, show && !setupShowing);
             // the pointer leaves with the bars, paused or playing (stays visible when cropping)
             HideCursor(!show && over && !setupShowing && !modal && !cropMode && menu == null);

@@ -102,7 +102,7 @@ namespace Blend
         static Button_ Btn(string key, string text, bool primary = false) => new Button_ { Key = key, Text = text, Primary = primary };
         static Group Card(string title, params Row[] rows) => new Group { Title = title, Rows = rows.ToList() };
 
-        static string Seconds(double v) => v.ToString("0.#", CultureInfo.InvariantCulture) + "s";
+        static string Seconds(double v) => v.ToString("0.##", CultureInfo.InvariantCulture) + "s";
 
         string WatchNote()
         {
@@ -171,11 +171,15 @@ namespace Blend
                     break;
 
                 case "shortcuts":
-                    var keys = Card("Shortcuts");
-                    keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen."));
-                    foreach (var a in ShortcutMap.Actions) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = a.Label });
-                    keys.Rows.Add(Buttons(Btn("keysreset", "Reset to defaults")));
+                    var keys = Card("Player");
+                    keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen. The right-click menu shows them too."));
+                    foreach (var a in ShortcutMap.Actions.Where(x => !x.Editor)) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = a.Label });
                     yield return keys;
+                    var edit = Card("Editor");
+                    edit.Rows.Add(Note(() => "These work while the editor is open. Esc closes the crop frame, then the editor, and Backspace deletes a part too."));
+                    foreach (var a in ShortcutMap.Actions.Where(x => x.Editor)) edit.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = a.Label });
+                    edit.Rows.Add(Buttons(Btn("keysreset", "Reset all to defaults")));
+                    yield return edit;
                     break;
 
                 default:

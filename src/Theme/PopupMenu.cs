@@ -19,6 +19,7 @@ namespace Blend
         public string Detail;                 // dim text on the right (codec, current value)
         public bool Selected;
         public bool KeepOpen;                 // picking it leaves the popup up
+        public bool Disabled;                 // shown dim, can't be picked (Undo with nothing to undo)
         public Action Click;
 
         public Func<bool> On;                 // Toggle
@@ -33,7 +34,7 @@ namespace Blend
         public Func<Color> Picked;
         public Action<Color> Pick;
 
-        public bool Focusable => Kind != PopupKind.Header && Kind != PopupKind.Separator && Kind != PopupKind.Note;
+        public bool Focusable => Kind != PopupKind.Header && Kind != PopupKind.Separator && Kind != PopupKind.Note && !Disabled;
 
         public static PopupItem Header(string text) => new PopupItem { Kind = PopupKind.Header, Text = text };
         public static PopupItem Line() => new PopupItem { Kind = PopupKind.Separator };
@@ -576,7 +577,7 @@ namespace Blend
                 TextRenderer.DrawText(g, it.Detail, fSmall, new Rectangle(text.Right - dw, text.Y, dw, text.Height), Theme.Dim, Ux.R);
                 text.Width -= dw + S(8);
             }
-            TextRenderer.DrawText(g, it.Text ?? "", it.Selected ? fSel : fItem, text, it.Selected ? Theme.Accent : Theme.Text, Ux.L);
+            TextRenderer.DrawText(g, it.Text ?? "", it.Selected ? fSel : fItem, text, it.Disabled ? Theme.Dim : it.Selected ? Theme.Accent : Theme.Text, Ux.L);
         }
 
         void StepButton(Graphics g, Rectangle r, string text, bool hot)

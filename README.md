@@ -8,12 +8,14 @@ A fast, minimal video player for Windows 11, built on libmpv and ffmpeg. Open a 
 - Scroll over the video for volume, with a small volume bar of its own
 - Skip intro, with optional auto-skip for intros and outros, chapter marks, frame stepping, quick rotate
 - Hold the mouse on the video, or a side button, for 2x speed
-- Pin as a small always-on-top mini-player
+- Pin as a small always-on-top mini-player that keeps the window's shape
+- Zoom into the picture (Ctrl+= / Ctrl+-, or Ctrl and the wheel), back to 100% with Ctrl+0
+- Right-click the video for Blend's own menu, with every action's key beside it
 - Subtitles: styled .ASS is left as made, plain subtitles can be restyled, sync in 0.1s steps, drag and drop to load
 - Audio sync in 50ms steps, Sub, Dub or Custom track picking by language
 - Anime4K upscaling (Off, Fast, Balanced, HQ) with Hold to compare
 - Removes baked-in black bars with one click
-- Editor button: timeline cut/merge with keyframe snapping, reorderable parts list, interactive frame cropper, permanent crop/rotate export and target-size video shrinker (NVENC / QSV / AMF with x264 two-pass fallback)
+- Editor in the bar: cut, split and merge with keyframe snapping, reorderable parts, a crop frame over the video, undo and redo, then export, crop/rotate or shrink to a target size (NVENC / QSV / AMF with x264 two-pass fallback), with or without the audio
 - Up next queue popup with cached 16:9 thumbnails, episode badges and Auto-play next
 - Copies the current frame (upscaled, with or without subtitles) or exported video file to the clipboard
 - Shows up in Windows' media controls, so keyboard and headphone media keys work
@@ -28,6 +30,9 @@ Blend reads them from chapter names (OP, Opening, Intro, ED, Ending, Outro, Cred
 - Custom: your audio and subtitle languages, when a video has them
 
 A track you pick in the player stays for that video.
+
+## Editor
+The Editor button swaps the bar's buttons for the editor's: Start, End, Split, Keep or cut, Delete, Crop, Snap KF, Parts, Undo, Redo, Export and Done. The seek bar above shows the kept and cut parts, with handles for Start and End. Parts opens a small list to pick, reorder or delete parts. Crop puts a frame over the video with aspect presets (Free, 16:9, 9:16, 4:3, 1:1, Match black bars) and the size in pixels; after Done the video shows cropped, and the export crops the same area. Every edit can be undone. A finished export or Done goes back to the player, and Blend always opens as the player.
 
 ## Settings
 General, Bar and controls (which buttons show, chapter marks, hide delay), Playback, Subtitles and Shortcuts. The Skip intro button on the bar is off until you turn it on. Everything is saved in `%APPDATA%\Blend\settings.ini`.
@@ -47,13 +52,24 @@ They work while Blend is focused. There are no global hotkeys. All of them but E
 | . and , | One frame forward or back |
 | Up, Down | Volume |
 | F or double-click | Fullscreen (Esc leaves) |
-| E | Toggle timeline edit mode (trim handles, split, keep/cut) |
-| [ / ] | Set start or end time of current part |
-| X | Split part at current time |
-| Delete / Backspace | Delete selected split part (while in edit mode) |
-| Ctrl+E | Export cut, crop/rotate or shrink video |
+| Ctrl+= or Num +, Ctrl+- or Num -, Ctrl+0 or Num 0 | Zoom in, out, back to 100% |
+| Q | Up next queue |
+| Ctrl+, | Settings |
 | Ctrl+C | Copy the upscaled frame |
 | Ctrl+O | Open a video |
+
+In the editor:
+
+| Key | Does |
+| --- | --- |
+| E | Open or close the editor (Esc closes it too) |
+| [ / ] | Set start or end of the part |
+| X | Split at the playhead |
+| K | Keep or cut the part |
+| Delete / Backspace | Delete the part |
+| Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z | Undo, redo |
+| C | Crop (Esc closes the frame) |
+| Ctrl+E | Export or shrink |
 
 ## First run
 Blend downloads the player engine (libmpv) and the Anime4K shaders into `%APPDATA%\Blend\tools` the first time it opens. If Pour is installed, Blend uses Pour's ffmpeg instead of downloading its own.

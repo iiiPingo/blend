@@ -20,6 +20,84 @@ namespace Blend
             ("1:1", "1:1"),
         };
 
+        public static readonly RectangleF Full = new RectangleF(0, 0, 1, 1);
+
+        // ---------------------------------------------------------------- normalized crops (0..1 of the picture)
+        // The editor keeps its crop as a fraction of the picture, in the frame as ffmpeg decodes it (container
+        // rotation applied, Blend's own Rotate not). That one value maps to the window (letterboxed, rotated as
+        // shown), to mpv's live video-crop (stored pixels) and to the export (ffmpeg crop=w:h:x:y).
+
+        public static RectangleF Clamp01(RectangleF n)
+        {
+            float l = Math.Max(0, Math.Min(1, n.Left)), t = Math.Max(0, Math.Min(1, n.Top));
+            float r = Math.Max(l, Math.Min(1, n.Right)), b = Math.Max(t, Math.Min(1, n.Bottom));
+            return RectangleF.FromLTRB(l, t, r, b);
+        }
+
+        public static bool IsFull(RectangleF n, float slack = 0.004f) =>
+            n.Left <= slack && n.Top <= slack && n.Right >= 1 - slack && n.Bottom >= 1 - slack;
+
+        // a rectangle on screen to a fraction of the picture shown in videoBox (the letterboxed video area)
+        public static RectangleF Normalize(RectangleF display, RectangleF videoBox)
+        {
+            if (videoBox.Width <= 0 || videoBox.Height <= 0) return Full;
+            return Clamp01(new RectangleF((display.X - videoBox.X) / videoBox.Width, (display.Y - videoBox.Y) / videoBox.Height,
+                display.Width / videoBox.Width, display.Height / videoBox.Height));
+        }
+
+        public static RectangleF Denormalize(RectangleF n, RectangleF videoBox) =>
+            new RectangleF(videoBox.X + n.X * videoBox.Width, videoBox.Y + n.Y * videoBox.Height, n.Width * videoBox.Width, n.Height * videoBox.Height);
+
+        // the same region after the picture turns clockwise by degrees (0, 90, 180, 270)
+        public static RectangleF Rotate(RectangleF n, int degrees)
+        {
+            switch (MediaProbe.NormalizeRotation(degrees))
+            {
+                case 90: return new RectangleF(1 - n.Bottom, n.X, n.Height, n.Width);
+                case 180: return new RectangleF(1 - n.Right, 1 - n.Bottom, n.Width, n.Height);
+                case 270: return new RectangleF(n.Y, 1 - n.Right, n.Height, n.Width);
+                default: return n;
+            }
+        }
+
+        // a fraction of the picture to whole pixels: even width and height, inside the frame
+        public static CropRect ToPixels(RectangleF n, int w, int h)
+        {
+            n = Clamp01(n);
+            int x = (int)Math.Round(n.X * w), y = (int)Math.Round(n.Y * h);
+            int cw = (int)Math.Round(n.Width * w), ch = (int)Math.Round(n.Height * h);
+            return ClampEven(new CropRect((cw + 1) & ~1, (ch + 1) & ~1, x, y), w, h);
+        }
+
+        public static RectangleF FromPixels(CropRect c, int w, int h) =>
+            w <= 0 || h <= 0 ? Full : Clamp01(new RectangleF(c.X / (float)w, c.Y / (float)h, c.W / (float)w, c.H / (float)h));
+
+        // the frame ffmpeg filters see: stored size, turned by the container's rotation (it auto-rotates)
+        public static Size FrameSize(int storedW, int storedH, int containerRotation)
+        {
+            int r = MediaProbe.NormalizeRotation(containerRotation);
+            return r == 90 || r == 270 ? new Size(storedH, storedW) : new Size(storedW, storedH);
+        }
+
+        // the editor crop for the export: pixels in the decoded frame
+        public static CropRect? ForExport(RectangleF? n, int storedW, int storedH, int containerRotation)
+        {
+            if (!n.HasValue || IsFull(n.Value) || storedW < 2 || storedH < 2) return null;
+            var f = FrameSize(storedW, storedH, containerRotation);
+            return ToPixels(n.Value, f.Width, f.Height);
+        }
+
+        // mpv's video-crop works on the stored (unrotated) pixels
+        public static CropRect ForMpv(RectangleF n, int storedW, int storedH, int containerRotation) =>
+            ToPixels(Rotate(n, 360 - MediaProbe.NormalizeRotation(containerRotation)), storedW, storedH);
+
+        // an aspect preset on a fraction of the picture, worked out in real pixels (pixW x pixH is the picture as shown)
+        public static RectangleF ApplyAspect(RectangleF n, string preset, int pixW, int pixH)
+        {
+            if (!AspectRatio(preset).HasValue || pixW < 2 || pixH < 2) return Clamp01(n);
+            return FromPixels(ApplyAspectPreset(ToPixels(n, pixW, pixH), preset, pixW, pixH), pixW, pixH);
+        }
+
         public static double? AspectRatio(string preset)
         {
             switch (preset)

@@ -178,7 +178,7 @@ namespace Blend
             if (!bar.Shows("anime4k")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             if (file)
             {
-                list.Add(new PopupItem { Text = editMode ? "Editor (open)" : "Edit and cut", Detail = st.Shortcuts.Text("edit"), Click = () => BeginInvoke((Action)(() => OpenEditorPopup(bar.Hits.TryGetValue("edit", out var er) ? er : bar.ClientRectangle))) });
+                list.Add(new PopupItem { Text = editMode ? "Close the editor" : "Edit and cut", Detail = st.Shortcuts.Text("edit"), Click = () => BeginInvoke((Action)ToggleEditMode) });
                 list.Add(new PopupItem { Text = "Export or shrink...", Detail = st.Shortcuts.Text("export"), Click = () => BeginInvoke((Action)OpenExport) });
                 list.Add(PopupItem.Line());
                 list.Add(new PopupItem
@@ -194,6 +194,85 @@ namespace Blend
                 list.Add(new PopupItem { Text = "Copy frame", Detail = st.Shortcuts.Text("copy"), Click = () => CopyFrame(false) });
                 list.Add(new PopupItem { Text = "Copy frame with subtitles", Click = () => CopyFrame(true) });
             }
+            return list;
+        }
+
+        // ---------------------------------------------------------------- right-click on the video
+        // Blend's own menu (never the boxy Windows one), every row with its key on the right as bound right now.
+        // In the editor it is the editor's menu.
+        public void ShowContextMenu(Point screen)
+        {
+            if (closing || setupShowing || modal) return;
+            PopupMenu.CloseCurrent();
+            PopupMenu menu = null;
+            PageTurn turn = (items, keep) => menu.SetItems(items, keep);
+            menu = new PopupMenu(s, ContextPage(turn), 18, S(300));
+            menu.OpenAt(this, new Rectangle(PointToClient(screen), new Size(1, 1)), "context");
+        }
+
+        PopupItem Row(string text, string action, Action click, bool enabled = true, bool selected = false) =>
+            new PopupItem { Text = text, Detail = st.Shortcuts.Text(action), Click = click, Disabled = !enabled, Selected = selected };
+
+        public List<PopupItem> ContextPage(PageTurn turn)
+        {
+            Action back = () => turn(ContextPage(turn));
+            bool file = player?.State.HasFile == true;
+            bool paused = player == null || player.State.Paused || player.State.Eof;
+            var list = new List<PopupItem>();
+            if (editMode && file)
+            {
+                var cur = timeline.Current;
+                list.Add(Row(paused ? "Play" : "Pause", "play", TogglePause));
+                list.Add(PopupItem.Line());
+                list.Add(Row("Set start", "markin", MarkIn, timeline.HasContent));
+                list.Add(Row("Set end", "markout", MarkOut, timeline.HasContent));
+                list.Add(Row("Split at the playhead", "split", SplitAtPlayhead, timeline.HasContent));
+                list.Add(Row(cur != null && !cur.Keep ? "Keep this part" : "Cut this part", "keep", ToggleKeepSegment, cur != null));
+                list.Add(Row("Delete this part", "delpart", DeleteSelectedPart, timeline.CanRemove()));
+                list.Add(PopupItem.Line());
+                list.Add(Row(history.UndoName is string u ? "Undo " + u.ToLowerInvariant() : "Undo", "undo", UndoEdit, history.CanUndo));
+                list.Add(Row(history.RedoName is string r ? "Redo " + r.ToLowerInvariant() : "Redo", "redo", RedoEdit, history.CanRedo));
+                list.Add(PopupItem.Line());
+                list.Add(Row(cropMode ? "Close the crop frame" : "Crop", "crop", ToggleCropMode, true, cropMode || history.Crop.HasValue));
+                list.Add(Row("Snap to keyframes", "snapkf", ToggleSnapKeyframes, true, st.SnapKeyframes));
+                list.Add(new PopupItem { Text = "Reset cuts and crop", Click = ResetEdits, Disabled = !timeline.IsTrimmed && !history.Crop.HasValue });
+                list.Add(PopupItem.Line());
+                list.Add(Row("Export or shrink...", "export", () => BeginInvoke((Action)OpenExport), timeline.KeptCount > 0));
+                string exitKeys = st.Shortcuts.Text("exitedit");
+                list.Add(new PopupItem { Text = "Exit the editor", Detail = exitKeys.Length > 0 ? exitKeys : "Esc", Click = () => SetEditMode(false) });
+                return list;
+            }
+            if (!file)
+            {
+                list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));
+                list.Add(Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen));
+                list.Add(Row("Settings", "settings", () => BeginInvoke((Action)ShowSettings)));
+                return list;
+            }
+            list.Add(Row(paused ? "Play" : "Pause", "play", TogglePause));
+            list.Add(Row("Skip intro", "skipintro", SkipIntro));
+            list.Add(Row("Back 5 seconds", "back", () => SeekBy(-5)));
+            list.Add(Row("Forward 5 seconds", "forward", () => SeekBy(5)));
+            list.Add(Row("Back 30 seconds", "back30", () => SeekBy(-30)));
+            list.Add(Row("Forward 30 seconds", "forward30", () => SeekBy(30)));
+            list.Add(PopupItem.Line());
+            list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
+            list.Add(Row("Remove black bars", "blackbars", ToggleBlackBars, true, bars?.On ?? st.BlackBars));
+            list.Add(Row("Copy frame", "copy", () => CopyFrame(false)));
+            list.Add(Row("Copy frame with subtitles", "copysubs", () => CopyFrame(true)));
+            list.Add(PopupItem.Line());
+            list.Add(PopupItem.Link("Audio", null, () => turn(AudioPage(turn, back))));
+            list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
+            list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
+            list.Add(PopupItem.Line());
+            list.Add(Row("Zoom in", "zoomin", () => ZoomBy(1), zoom.Factor < VideoZoom.Max));
+            list.Add(Row("Zoom out", "zoomout", () => ZoomBy(-1), zoom.Factor > VideoZoom.Min));
+            list.Add(Row(zoom.Zoomed ? "Reset zoom (" + zoom.Percent + "%)" : "Reset zoom", "zoomreset", () => ResetZoom(), zoom.Zoomed));
+            list.Add(PopupItem.Line());
+            list.Add(Row("Open the editor", "edit", () => SetEditMode(true)));
+            list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
+            list.Add(Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen));
+            list.Add(Row("Settings", "settings", () => BeginInvoke((Action)ShowSettings)));
             return list;
         }
 

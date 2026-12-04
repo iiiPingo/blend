@@ -281,23 +281,18 @@ namespace Blend
             {
                 var hits = bar.Hits;
                 Eq(bar.Height, (int)Math.Round(BottomBar.BarHeight * 1.25f), "bottom bar stays clean single-row height even in Edit Mode");
-                Ok(hits.ContainsKey("in") && hits.ContainsKey("out") && hits.ContainsKey("edit") && hits.ContainsKey("queue"),
-                    "bottom bar keeps single edit/queue triggers and trim handles on track");
-                Ok(!hits.ContainsKey("setin") && !hits.ContainsKey("split"), "10 editor buttons do not clutter progress bar");
+                Ok(hits.ContainsKey("in") && hits.ContainsKey("out") && hits.ContainsKey("setin") && hits.ContainsKey("split") && hits.ContainsKey("done"),
+                    "the editor's controls live in the bar, with the trim handles on the seek bar");
                 Ok(!hits["in"].IntersectsWith(hits["out"]), "trim handles do not fight or overlap at distinct In/Out");
             }
 
-            // EditorPopup has plain bracket-free Start/End labels, parts reorder/delete, Crop, and zero overlaps
-            using (var ed = new EditorPopup(1.25f, tl, () => 100, () => true, () => false))
+            // the Parts popup: reorder from the list
+            using (var pp = new PartsPopup(1.25f, tl, new EditHistory(tl)))
             {
-                ed.DisableAutoCloseForTest();
-                var eh = ed.Hits;
-                Ok(eh.ContainsKey("setin") && eh.ContainsKey("setout") && eh.ContainsKey("split") && eh.ContainsKey("delpart") &&
-                   eh.ContainsKey("cropedit") && eh.ContainsKey("up:1") && eh.ContainsKey("down:0") && eh.ContainsKey("export"),
-                    "editor popup exposes all trim, split, crop, delete, reorder and export controls");
-                Ok(!Overlaps(eh), "editor popup controls do not overlap");
-                ed.Press("up:1");
-                Eq(50.0, tl.Segments[0].Start, "moving part up in EditorPopup reorders segments");
+                pp.DisableAutoCloseForTest();
+                Ok(!Overlaps(pp.Hits), "parts popup controls do not overlap");
+                pp.Press("up:1");
+                Eq(50.0, tl.Segments[0].Start, "moving part up in the Parts popup reorders segments");
             }
 
             // QueuePopup has Auto-play toggle, play rows, remove buttons, zero overlaps
