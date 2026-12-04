@@ -583,14 +583,15 @@ namespace Blend
                         ? parsed.Title + " Season " + parsed.Season.Value
                         : parsed.Title;
 
-                    bool gotApiResponse = false;
+                    // true only when the last lookup that ran (AniList, or Jikan when the fallback runs) answered
+                    bool lastLookupAnswered = false;
                     // 1. Primary: AniList GraphQL
                     string body = "{\"query\":\"" + JsonEscape(AniListGraphQl) + "\",\"variables\":{\"s\":\"" + JsonEscape(q) + "\"}}";
                     string aniListJson = await Task.Run(() => PostJson(AniListUrl, body, ct), ct).ConfigureAwait(false);
                     if (ct.IsCancellationRequested) return empty;
                     if (!string.IsNullOrEmpty(aniListJson))
                     {
-                        gotApiResponse = true;
+                        lastLookupAnswered = true;
                         var alCands = ParseAniListResults(aniListJson);
                         malId = PickBestMalId(parsed.Title, parsed.Season, alCands);
                     }
@@ -601,16 +602,16 @@ namespace Blend
                         string jikanUrl = "https://api.jikan.moe/v4/anime?q=" + Uri.EscapeDataString(q) + "&limit=5";
                         string jikanJson = await Task.Run(() => Fetch(jikanUrl, ct), ct).ConfigureAwait(false);
                         if (ct.IsCancellationRequested) return empty;
-                        if (!string.IsNullOrEmpty(jikanJson))
+                        lastLookupAnswered = !string.IsNullOrEmpty(jikanJson);
+                        if (lastLookupAnswered)
                         {
-                            gotApiResponse = true;
                             var jCands = ParseJikanResults(jikanJson);
                             malId = PickBestMalId(parsed.Title, parsed.Season, jCands);
                         }
                     }
 
                     if (malId.HasValue) SaveCacheEntry(key, malId.Value);
-                    else if (gotApiResponse) memCache[key] = null; // negative in-memory cache only on real API miss, never on timeout/network failure
+                    else if (lastLookupAnswered) memCache[key] = null; // negative in-memory cache only on a real API miss, never when the final lookup timed out or failed
                 }
 
                 if (!malId.HasValue || ct.IsCancellationRequested) return empty;

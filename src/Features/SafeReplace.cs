@@ -12,13 +12,14 @@ namespace Blend
     {
         public string TempPath;
         public string FinalPath;
+        public string BackupPath;
         public bool ExtensionChanged;
     }
 
     sealed class SafeReplaceResult
     {
         public bool Ok, Canceled, ExtensionChanged, UsedFallback, CopiedToClipboard, UnloadedOriginal;
-        public string FinalPath, Error, CodecUsed;
+        public string FinalPath, Error, CodecUsed, BackupLeft;
         public double NewDuration;
         public long OutputBytes;
     }
@@ -27,7 +28,10 @@ namespace Blend
     // 1) Export to a temp file in the same folder with the target container extension.
     // 2) Verify temp file exists, is non-empty, and ffprobe reports duration within 1s of planned length.
     // 3) Unload the playing video in mpv only after verification passes.
-    // 4) Move original to Windows Recycle Bin (with brief lock retries), then rename temp to final path.
+    // 4) Rename the original to a backup name in the same folder (brief lock retries), move the temp file into
+    //    place, and roll the backup back if that move fails. Only once the new file is in place is the backup
+    //    sent to the Recycle Bin (or deleted if recycling fails). From the backup rename on, Cancel is ignored
+    //    and the temp file is never deleted, so a half-done swap can't lose both copies.
     // 5) Compute the adjusted playback position across any cuts before the current spot.
     static class SafeReplace
     {
@@ -66,10 +70,16 @@ namespace Blend
             for (int i = 2; exists(tempPath); i++)
                 tempPath = Path.Combine(dir, "." + stem + ".blend-save-" + token + "-" + i + targetExt);
 
+            string backupExt = string.IsNullOrEmpty(origExt) ? "" : origExt;
+            string backupPath = Path.Combine(dir, "." + stem + ".blend-orig-" + token + backupExt);
+            for (int i = 2; exists(backupPath); i++)
+                backupPath = Path.Combine(dir, "." + stem + ".blend-orig-" + token + "-" + i + backupExt);
+
             return new SafeReplaceTarget
             {
                 TempPath = tempPath,
                 FinalPath = finalPath,
+                BackupPath = backupPath,
                 ExtensionChanged = extChanged,
             };
         }
@@ -127,7 +137,8 @@ namespace Blend
             Action<string> onStatus,
             CancellationToken ct,
             int maxRetries = 8,
-            int retryDelayMs = 120)
+            int retryDelayMs = 120,
+            Action<string> deleteFile = null)
         {
             if (req == null || string.IsNullOrEmpty(req.SourcePath))
                 return new SafeReplaceResult { Error = "Missing source file." };
@@ -140,7 +151,7 @@ namespace Blend
             req.CopyToClipboard = false;
 
             var res = new SafeReplaceResult { ExtensionChanged = target.ExtensionChanged };
-            bool tempMoved = false;
+            bool keepTemp = false, committed = false;
 
             try
             {
@@ -203,55 +214,53 @@ namespace Blend
                     res.UnloadedOriginal = true;
                 }
 
-                // 4. Send original to Recycle Bin (brief retries if Windows/mpv still holds a handle)
+                // 4. Rename the original to a backup name (brief retries while mpv/Windows releases its handle).
+                //    From here on the cancel token is ignored and the temp file is never deleted in finally.
+                keepTemp = true;
+                var mover = moveFile ?? File.Move;
+                int attempts = Math.Max(1, maxRetries);
+                Exception backupErr = await TryWithRetries(() => mover(req.SourcePath, target.BackupPath), attempts, retryDelayMs);
+                if (backupErr != null)
+                {
+                    // Original never moved: nothing to roll back, the verified temp copy isn't needed
+                    keepTemp = false;
+                    res.Error = "Couldn't replace the original file (" + backupErr.Message + "). It may be open in another app. Original file left untouched.";
+                    return res;
+                }
+
+                // 5. Move the verified temp file into place; on failure put the original back
+                Exception moveErr = await TryWithRetries(() => mover(target.TempPath, target.FinalPath), attempts, retryDelayMs);
+                if (moveErr != null)
+                {
+                    Exception rollbackErr = await TryWithRetries(() => mover(target.BackupPath, req.SourcePath), attempts, retryDelayMs);
+                    if (rollbackErr == null)
+                    {
+                        keepTemp = false;
+                        res.Error = "Couldn't put the new file in place (" + moveErr.Message + "). Original file restored.";
+                    }
+                    else
+                    {
+                        res.Error = "Couldn't put the new file in place (" + moveErr.Message + ") or restore the original (" + rollbackErr.Message +
+                            "). Both copies kept: original at " + Path.GetFileName(target.BackupPath) + ", new video at " + Path.GetFileName(target.TempPath) + ".";
+                    }
+                    return res;
+                }
+                committed = true;
+
+                // 6. New file is safely in place: send the backup to the Recycle Bin, or delete it if that fails
                 var recycle = recycleOriginal ?? Native.SendToRecycleBin;
                 bool recycled = false;
-                int attempts = Math.Max(1, maxRetries);
-                for (int i = 0; i < attempts; i++)
+                for (int i = 0; i < attempts && !recycled; i++)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (recycle(req.SourcePath))
-                    {
-                        recycled = true;
-                        break;
-                    }
-                    if (i + 1 < attempts && retryDelayMs > 0)
-                        await Task.Delay(retryDelayMs, ct);
+                    try { recycled = recycle(target.BackupPath); } catch (Exception ex) { Log.Crash(ex); }
+                    if (!recycled && i + 1 < attempts && retryDelayMs > 0)
+                        await Task.Delay(retryDelayMs);
                 }
-
                 if (!recycled)
                 {
-                    res.Error = "Couldn't move the original file to the Recycle Bin. It may be open in another app.";
-                    return res;
-                }
-
-                // 5. Rename temp file to final name (brief retries for antivirus/handle lag)
-                var mover = moveFile ?? File.Move;
-                Exception moveErr = null;
-                for (int i = 0; i < attempts; i++)
-                {
-                    try
-                    {
-                        mover(target.TempPath, target.FinalPath);
-                        tempMoved = true;
-                        moveErr = null;
-                        break;
-                    }
-                    catch (Exception ex)
-                    {
-                        moveErr = ex;
-                        if (i + 1 < attempts && retryDelayMs > 0)
-                            await Task.Delay(retryDelayMs, ct);
-                    }
-                }
-
-                if (!tempMoved)
-                {
-                    res.Error = "Moved original to Recycle Bin, but couldn't rename the new file (" +
-                        (moveErr?.Message ?? "locked") + "). New file kept at " + Path.GetFileName(target.TempPath) + ".";
-                    // Keep tempPath intact so the user never loses the saved video
-                    tempMoved = true;
-                    return res;
+                    var del = deleteFile ?? File.Delete;
+                    if (await TryWithRetries(() => { if (File.Exists(target.BackupPath)) del(target.BackupPath); }, attempts, retryDelayMs) != null)
+                        res.BackupLeft = target.BackupPath;
                 }
 
                 res.Ok = true;
@@ -259,10 +268,12 @@ namespace Blend
                 res.NewDuration = probed.Duration;
                 res.OutputBytes = bytes;
                 if (copyClip && clipboardFileSink != null)
-                    res.CopiedToClipboard = clipboardFileSink(target.FinalPath);
+                {
+                    try { res.CopiedToClipboard = clipboardFileSink(target.FinalPath); } catch (Exception ex) { Log.Crash(ex); }
+                }
                 return res;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (!keepTemp)
             {
                 res.Canceled = true;
                 return res;
@@ -275,8 +286,25 @@ namespace Blend
             }
             finally
             {
-                if (!tempMoved) TryDelete(target.TempPath);
+                if (!keepTemp && !committed) TryDelete(target.TempPath);
             }
+        }
+
+        // Runs a file operation up to 'attempts' times with a short pause between tries. Deliberately takes no
+        // cancel token: it's only used once the original file has started moving. Returns the last error, or null.
+        static async Task<Exception> TryWithRetries(Action op, int attempts, int delayMs)
+        {
+            Exception last = null;
+            for (int i = 0; i < Math.Max(1, attempts); i++)
+            {
+                try { op(); return null; }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    if (i + 1 < attempts && delayMs > 0) await Task.Delay(delayMs);
+                }
+            }
+            return last;
         }
 
         static string FullOrSame(string path)

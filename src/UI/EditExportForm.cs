@@ -568,6 +568,7 @@ namespace Blend
                     string extra = result.ExtensionChanged ? " as " + Path.GetFileName(result.FinalPath) : "";
                     if (result.CopiedToClipboard) extra += " · Copied to clipboard";
                     if (result.UsedFallback) extra += " (used CPU x264 fallback)";
+                    if (!string.IsNullOrEmpty(result.BackupLeft)) extra += " · old copy kept as " + Path.GetFileName(result.BackupLeft);
                     statusText = "Saved" + extra;
                     progressFrac = 1;
                     btnExtra.Visible = true;

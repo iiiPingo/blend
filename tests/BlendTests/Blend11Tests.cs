@@ -784,6 +784,27 @@ namespace Blend
             Eq(2, rFb.Count, "falls back to Jikan when AniList fails");
             Eq(1, fbJikan, "called Jikan fallback once");
 
+            // AniList answers with no match but the Jikan fallback times out: that miss must NOT be cached
+            string cacheFile4 = Path.Combine(sandbox, "aniskip_jikanfail.ini");
+            bool jikanUp = false;
+            int jfJikanCalls = 0;
+            var svcJf = new AniSkipService(cacheFile4)
+            {
+                PostOverride = (url, body, ct) => "{\"data\":{\"Page\":{\"media\":[]}}}",
+                FetchOverride = (url, ct) =>
+                {
+                    if (url.Contains("jikan.moe")) { jfJikanCalls++; return jikanUp ? jikanJson : null; }
+                    if (url.Contains("aniskip.com")) return aniJson;
+                    return null;
+                },
+            };
+            var jf1 = svcJf.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 01 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(0, jf1.Count, "returns empty when AniList has no match and Jikan fails");
+            jikanUp = true;
+            var jf2 = svcJf.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 01 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(2, jf2.Count, "retry finds skips once Jikan is back (failed fallback was not cached as a miss)");
+            Eq(2, jfJikanCalls, "Jikan fallback was asked again on retry");
+
             // ---- BottomBar shows Skip outro when inside an outro
             using (var bar = new BottomBar(1f) { Width = 1100, HasFile = true, Duration = 1440, ShowSkip = false, ActiveSkip = SkipKind.Outro })
             {
@@ -1597,6 +1618,72 @@ namespace Blend
             Ok(rExt.Ok && rExt.ExtensionChanged, "mkv re-encode flags extension change");
             Eq(Path.Combine(dir, "anime.mp4"), rExt.FinalPath, "mkv re-encode writes anime.mp4");
             Ok(!File.Exists(mkv) && File.Exists(rExt.FinalPath), "old mkv recycled and new mp4 in place");
+
+            // ---- 5b. Cancel pressed during the swap's retries: ignored, new file still lands, nothing lost
+            string vc = Path.Combine(dir, "cancelme.mp4");
+            File.WriteAllText(vc, "OLD_CANCEL");
+            var reqCancel = new ExportRequest
+            {
+                SourcePath = vc,
+                Mode = ExportMode.LosslessCopy,
+                SourceDuration = 60,
+                Segments = new List<EditSegment> { new EditSegment { Start = 10, End = 50, Keep = true } },
+            };
+            int moveCalls = 0, backupTries = 0, placeTries = 0;
+            bool cancelRecycled = false;
+            using (var cancelCts = new CancellationTokenSource())
+            {
+                var rCancel = SafeReplace.ExecuteAsync(
+                    reqCancel,
+                    (r, ct) => { File.WriteAllText(r.OutputPath, "NEW_CANCEL"); return Task.FromResult(new ExportResult { Ok = true, OutputPath = r.OutputPath }); },
+                    (p, ct) => Task.FromResult(new MediaInfo { Duration = 40 }),
+                    () => { },
+                    p => { cancelRecycled = true; File.Delete(p); return true; },
+                    (from, to) =>
+                    {
+                        moveCalls++;
+                        bool isBackup = to.IndexOf(".blend-orig-", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (isBackup && ++backupTries == 1) { cancelCts.Cancel(); throw new IOException("locked by mpv"); }
+                        if (!isBackup && ++placeTries == 1) { cancelCts.Cancel(); throw new IOException("antivirus scan"); }
+                        File.Move(from, to);
+                    },
+                    null, null, cancelCts.Token, maxRetries: 3, retryDelayMs: 0).GetAwaiter().GetResult();
+                Ok(rCancel.Ok && !rCancel.Canceled, "Cancel during backup/rename retries is ignored once the swap starts");
+                Ok(backupTries == 2 && placeTries == 2 && moveCalls == 4, "swap retried both the backup rename and the move into place");
+                Eq("NEW_CANCEL", File.ReadAllText(vc), "new file is in place after a cancel during retries");
+                Ok(cancelRecycled, "backup of the original goes to the Recycle Bin after the new file is in place");
+                Ok(!Directory.GetFiles(dir).Any(f => Path.GetFileName(f).Contains(".blend-")), "no temp or backup file left after a canceled-but-committed swap");
+            }
+
+            // ---- 5c. Move into place keeps failing: backup is renamed back, original restored, never recycled
+            string vr = Path.Combine(dir, "rollback.mp4");
+            File.WriteAllText(vr, "OLD_ROLLBACK");
+            var reqRollback = new ExportRequest
+            {
+                SourcePath = vr,
+                Mode = ExportMode.LosslessCopy,
+                SourceDuration = 60,
+                Segments = new List<EditSegment> { new EditSegment { Start = 10, End = 50, Keep = true } },
+            };
+            bool rollbackRecycled = false;
+            bool rollbackUnloaded = false;
+            var rRollback = SafeReplace.ExecuteAsync(
+                reqRollback,
+                (r, ct) => { File.WriteAllText(r.OutputPath, "NEW_ROLLBACK"); return Task.FromResult(new ExportResult { Ok = true, OutputPath = r.OutputPath }); },
+                (p, ct) => Task.FromResult(new MediaInfo { Duration = 40 }),
+                () => rollbackUnloaded = true,
+                p => { rollbackRecycled = true; return true; },
+                (from, to) =>
+                {
+                    if (from.IndexOf(".blend-save-", StringComparison.OrdinalIgnoreCase) >= 0) throw new IOException("target locked");
+                    File.Move(from, to);
+                },
+                null, null, CancellationToken.None, maxRetries: 2, retryDelayMs: 0).GetAwaiter().GetResult();
+            Ok(!rRollback.Ok && rRollback.UnloadedOriginal && rollbackUnloaded, "failed move into place reports failure after unload");
+            Ok(rRollback.Error != null && rRollback.Error.Contains("restored"), "error says the original was restored");
+            Eq("OLD_ROLLBACK", File.ReadAllText(vr), "original content back at its own name after rollback");
+            Ok(!rollbackRecycled, "original is never recycled when the new file couldn't be placed");
+            Ok(!Directory.GetFiles(dir).Any(f => Path.GetFileName(f).Contains(".blend-")), "no temp or backup file left after rollback");
 
             // ---- 6. Queue ReplacePath and ResumeStore RemoveAllForPath
             var q = new UpNextQueue();
