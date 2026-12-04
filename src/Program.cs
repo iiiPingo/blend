@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Blend
@@ -42,11 +41,7 @@ namespace Blend
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-                Application.ThreadException += (s, e) => Log.Crash(e.Exception);
-                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Crash(e.ExceptionObject as Exception);
-                TaskScheduler.UnobservedTaskException += (s, e) => { Log.Crash(e.Exception); e.SetObserved(); };
+                Startup.PrepareUiThread();
                 try
                 {
                     var st = Settings.Load();

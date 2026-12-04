@@ -52,6 +52,7 @@ namespace Blend
                 Run("FrameCopy", FrameCopy_);
                 Run("MpvOptions", MpvOptions_);
                 Run("KeepAwake", KeepAwake_);
+                Run("Startup", Startup_);
                 Run("BottomBar", BottomBar_);
                 Run("TopBar", TopBar_);
                 Run("Navigation", Navigation_);
@@ -486,6 +487,23 @@ namespace Blend
                 foreach (var k in new[] { "play", "skip", "full", "more", "audio", "subs", "speed" }) b.Press(k);
                 Eq("play,skip,full,more,audio,subs,speed", string.Join(",", fired), "each button raises its own event");
             }
+        }
+
+        // what Program does before the window opens, on a thread of its own as in a real launch
+        static void Startup_()
+        {
+            Exception error = null;
+            System.Threading.SynchronizationContext context = null;
+            var t = new System.Threading.Thread(() =>
+            {
+                try { Startup.PrepareUiThread(); context = System.Threading.SynchronizationContext.Current; }
+                catch (Exception ex) { error = ex; }
+            });
+            t.SetApartmentState(System.Threading.ApartmentState.STA);
+            t.Start();
+            t.Join();
+            Ok(error == null, "startup runs on a fresh UI thread: " + error?.Message);
+            Ok(context is WindowsFormsSynchronizationContext, "and gives it a Windows Forms context");
         }
 
         static void TopBar_()
