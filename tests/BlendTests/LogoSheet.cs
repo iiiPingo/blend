@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.Security;
 using System.Text;
+using System.Windows.Forms;
 
 namespace Blend
 {
@@ -129,6 +130,67 @@ namespace Blend
                     File.WriteAllText(Path.Combine(dir, "options-sheet.svg"),
                         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + W + "\" height=\"" + H + "\" viewBox=\"0 0 " + W + " " + H + "\">\n" + sheet.svg + "</svg>\n");
                     sheet.bmp.Save(Path.Combine(dir, "options-sheet.png"), ImageFormat.Png);
+                }
+            }
+            finally { Theme.SetMode(mode); Theme.SetAccent(accent); }
+        }
+
+        // Renders default, blue, mint, pink and silver at 96, 30 and 16 px on Dark + OLED strips
+        public static void WriteAccentPreview(string outPath)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+            var mode = Theme.Mode;
+            var accent = Theme.Accent;
+            var samples = new (string Name, Color Col)[]
+            {
+                ("Default", Theme.DefaultAccent),
+                ("Blue", Color.FromArgb(76, 168, 255)),
+                ("Mint", Color.FromArgb(61, 219, 176)),
+                ("Pink", Color.FromArgb(255, 92, 158)),
+                ("Silver", Color.FromArgb(200, 200, 200)),
+            };
+            int[] sizes = { 96, 30, 16 };
+            int w = 900, h = 420;
+            try
+            {
+                Theme.SetMode(ThemeMode.Dark);
+                using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    g.Clear(Color.FromArgb(24, 24, 26));
+                    using (var fH = Theme.UiSemi(13f, 1f))
+                    using (var fL = Theme.UiSemi(9.5f, 1f))
+                    using (var fS = Theme.Ui(8.5f, 1f))
+                    {
+                        TextRenderer.DrawText(g, "Blend logo — default & accent previews (96, 30, 16 px)", fH, new Rectangle(24, 16, w - 48, 28), Theme.Text, Ux.L);
+                        int colW = (w - 48) / samples.Length;
+                        for (int i = 0; i < samples.Length; i++)
+                        {
+                            var sp = samples[i];
+                            Theme.SetAccent(sp.Col);
+                            int cx = 24 + i * colW;
+                            var card = new Rectangle(cx + 6, 56, colW - 12, h - 76);
+                            Theme.Fill(g, card, Theme.Card, 10);
+                            TextRenderer.DrawText(g, sp.Name, fL, new Rectangle(card.X, card.Y + 12, card.Width, 22), Theme.Text, Ux.C);
+                            TextRenderer.DrawText(g, Theme.Hex(sp.Col), fS, new Rectangle(card.X, card.Y + 34, card.Width, 18), Theme.Dim, Ux.C);
+                            // Accent swatch pill with contrast ink sample
+                            var pill = new Rectangle(card.X + (card.Width - 68) / 2, card.Y + 58, 68, 22);
+                            Theme.Fill(g, pill, Theme.Accent, 11);
+                            TextRenderer.DrawText(g, "Accent", fS, pill, Theme.Ink, Ux.C);
+
+                            int y = card.Y + 96;
+                            foreach (int sz in sizes)
+                            {
+                                using (var tile = Logo.Render(sz))
+                                    g.DrawImageUnscaled(tile, card.X + (card.Width - sz) / 2, y);
+                                TextRenderer.DrawText(g, sz + " px", fS, new Rectangle(card.X, y + sz + 4, card.Width, 16), Theme.Dim, Ux.C);
+                                y += sz + 28;
+                            }
+                        }
+                    }
+                    bmp.Save(outPath, ImageFormat.Png);
                 }
             }
             finally { Theme.SetMode(mode); Theme.SetAccent(accent); }

@@ -65,7 +65,9 @@ namespace Blend
 
         public static ShortcutAction Action(string id) => Actions.FirstOrDefault(a => a.Id == id);
 
-        public static string LabelFor(string id, int seekShort, int seekLong)
+        public static string LabelFor(string id, int seekShort, int seekLong) => LabelFor(id, seekShort, seekLong, 10);
+
+        public static string LabelFor(string id, int seekShort, int seekLong, int zoomStep)
         {
             switch (id)
             {
@@ -73,6 +75,8 @@ namespace Blend
                 case "forward": return "Forward " + seekShort + (seekShort == 1 ? " second" : " seconds");
                 case "back30": return "Back " + seekLong + (seekLong == 1 ? " second" : " seconds");
                 case "forward30": return "Forward " + seekLong + (seekLong == 1 ? " second" : " seconds");
+                case "zoomin": return "Zoom in (" + zoomStep + "%)";
+                case "zoomout": return "Zoom out (" + zoomStep + "%)";
                 default: return Action(id)?.Label ?? id;
             }
         }

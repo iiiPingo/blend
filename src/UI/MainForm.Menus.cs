@@ -282,8 +282,8 @@ namespace Blend
             list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
             list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
             list.Add(PopupItem.Line());
-            list.Add(Row("Zoom in", "zoomin", () => ZoomBy(1), zoom.Factor < VideoZoom.Max));
-            list.Add(Row("Zoom out", "zoomout", () => ZoomBy(-1), zoom.Factor > VideoZoom.Min));
+            list.Add(Row(ShortcutMap.LabelFor("zoomin", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomin", () => ZoomBy(1), zoom.Factor < VideoZoom.Max));
+            list.Add(Row(ShortcutMap.LabelFor("zoomout", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomout", () => ZoomBy(-1), zoom.Factor > VideoZoom.Min));
             list.Add(Row(zoom.Zoomed ? "Reset zoom (" + zoom.Percent + "%)" : "Reset zoom", "zoomreset", () => ResetZoom(), zoom.Zoomed));
             list.Add(PopupItem.Line());
             list.Add(Row("Open the editor", "edit", () => SetEditMode(true)));

@@ -61,7 +61,7 @@ namespace Blend
             skipToast?.SetScale(s);
             volumeHud?.SetScale(s);
             cropOverlay?.SetScale(s);
-            var icon = Logo.MakeIcon(S(32));
+            var icon = Logo.AppIcon;
             if (icon != null) Icon = icon;
         }
 
@@ -501,9 +501,10 @@ namespace Blend
                 emptyView.Invalidate();
                 topWin.Retheme();
                 barWin.Retheme();
-                var icon = Logo.MakeIcon(S(32));
+                var icon = Logo.AppIcon;
                 if (icon != null) Icon = icon;
             }
+            zoom.StepPercent = st.ZoomStep;
             gestures.HoldEnabled = st.Hold2x;
             ApplyBarSettings();
             if (player == null) return;

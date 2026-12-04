@@ -153,7 +153,8 @@ namespace Blend
                         Toggle_("hold2x", "Hold for 2x speed", "Hold the mouse on the video, or a side button"),
                         Slide("scrollstep", "Volume per scroll notch", () => st.ScrollStep + "%"),
                         Slide("seekshort", "Short seek (Left / Right)", () => st.SeekShort + "s"),
-                        Slide("seeklong", "Long seek (Shift+Left / Right, J / L)", () => st.SeekLong + "s"));
+                        Slide("seeklong", "Long seek (Shift+Left / Right, J / L)", () => st.SeekLong + "s"),
+                        Segments("zoomstep", "Zoom step", 56, () => st.ZoomStep.ToString(CultureInfo.InvariantCulture), Pair("2", "2%"), Pair("5", "5%"), Pair("10", "10%"), Pair("25", "25%")));
                     yield return Card("Intro and outro",
                         Toggle_("autoskipintro", "Auto-skip intro", "Found from chapter names and lengths, with Undo"),
                         Toggle_("autoskipoutro", "Auto-skip outro"),
@@ -189,7 +190,7 @@ namespace Blend
                 case "shortcuts":
                     var keys = Card("Player");
                     keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen. The right-click menu shows them too."));
-                    foreach (var a in ShortcutMap.Actions.Where(x => !x.Editor)) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = ShortcutMap.LabelFor(a.Id, st.SeekShort, st.SeekLong) });
+                    foreach (var a in ShortcutMap.Actions.Where(x => !x.Editor)) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = ShortcutMap.LabelFor(a.Id, st.SeekShort, st.SeekLong, st.ZoomStep) });
                     yield return keys;
                     var edit = Card("Editor");
                     edit.Rows.Add(Note(() => "These work while the editor is open. Esc closes the crop frame, then the editor, and Backspace deletes a part too."));

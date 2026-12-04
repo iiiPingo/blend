@@ -80,7 +80,8 @@ namespace Blend
             KeyPreview = true;
             AllowDrop = true;
             MinimumSize = NormalMinimum;
-            Icon = Logo.MakeIcon(S(32)) ?? Icon;
+            Icon = Logo.AppIcon ?? Icon;
+            zoom.StepPercent = st.ZoomStep;
             history = new EditHistory(timeline);
             resumeStore.Load(Paths.Resume);
             emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true };

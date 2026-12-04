@@ -39,6 +39,7 @@ namespace Blend
                 if (args.Length >= 2 && args[0] == "icon") { Logo.WriteIco(args[1], 16, 20, 24, 32, 40, 48, 64, 128, 256); Say("icon written"); return 0; }
                 if (args.Length >= 2 && args[0] == "render") { Render(args[1]); return 0; }
                 if (args.Length >= 2 && args[0] == "logo") { LogoSheet.Write(args[1]); Say("logo options written"); return 0; }
+                if (args.Length >= 2 && args[0] == "preview") { LogoSheet.WriteAccentPreview(args[1]); Say("logo preview written"); return 0; }
                 Run("Paths", Paths_);
                 Run("Settings", Settings_);
                 Run("Anime4K", Anime4K_);
@@ -95,6 +96,7 @@ namespace Blend
                 Run("ResumeStore", ResumeStore_);
                 Run("PlaybackFx", PlaybackFx_);
                 Run("Stage2Logic", Stage2Logic_);
+                Run("StageB", StageB_);
                 if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); Run("Stage1Window", Stage1Window_); Run("Stage2Window", Stage2Window_); Run("StageAFollowUp", StageAFollowUp_); }
                 else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
                 Say(pass + " checks, " + fail + " failed");

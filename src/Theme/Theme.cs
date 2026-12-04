@@ -29,17 +29,18 @@ namespace Blend
         public static Color MenuHi => P.MenuHi;
         public static Color Video => Color.Black;     // behind the picture, both themes
         public static readonly Color CloseRed = Color.FromArgb(196, 43, 28);   // the close button under the mouse
-        public static readonly Color Ink = Color.FromArgb(22, 22, 22);   // text on an accent fill
+        public static Color Ink { get; private set; } = ContrastInk(DefaultAccent);   // readable text on an accent fill
 
-        // Blend's own accent is the blue from the family presets; the logo follows whatever is picked
-        public static readonly Color DefaultAccent = Color.FromArgb(76, 168, 255);
+        // Blend's default accent is dark grey-blue to match its existing logo; sky blue and the other presets stay available
+        public static readonly Color DefaultAccent = Color.FromArgb(107, 130, 158);   // #6B829E
         public static Color Accent { get; private set; } = DefaultAccent;
         public static Color AccentHover { get; private set; } = Mix(DefaultAccent, Color.White, 0.22f);
         public static Color AccentSoft { get; private set; } = Color.FromArgb(40, DefaultAccent);
 
         public static readonly Color[] Presets =
         {
-            Color.FromArgb(76, 168, 255),       // blue (Blend)
+            DefaultAccent,                      // slate grey-blue (Blend default)
+            Color.FromArgb(76, 168, 255),       // sky blue
             Color.FromArgb(242, 193, 78),       // honey
             Color.FromArgb(217, 154, 98),       // Echoa cocoa
             Color.FromArgb(61, 219, 176),       // mint
@@ -56,12 +57,26 @@ namespace Blend
         public static string ModeName(ThemeMode m) => m == ThemeMode.Oled ? "oled" : "dark";
         public static void SetMode(ThemeMode m) => P = m == ThemeMode.Oled ? Palette.Oled : Palette.Dark;
 
+        // Picks dark or light ink with the highest WCAG contrast ratio on top of bg
+        public static Color ContrastInk(Color bg)
+        {
+            double Lin(int ch)
+            {
+                double v = ch / 255.0;
+                return v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+            }
+            double lum = 0.2126 * Lin(bg.R) + 0.7152 * Lin(bg.G) + 0.0722 * Lin(bg.B);
+            return lum > 0.179 ? Color.FromArgb(22, 22, 22) : Color.FromArgb(245, 245, 245);
+        }
+
         public static void SetAccent(Color c)
         {
             c = Color.FromArgb(255, c.R, c.G, c.B);
             Accent = c;
             AccentHover = Mix(c, Color.White, 0.22f);
             AccentSoft = Color.FromArgb(40, c);
+            Ink = ContrastInk(c);
+            Logo.SetColours(c);
         }
 
         public static Color Mix(Color a, Color b, float t) =>

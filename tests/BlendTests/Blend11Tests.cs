@@ -538,5 +538,70 @@ namespace Blend
             }
             finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
         }
+
+        static void StageB_()
+        {
+            // ---- Zoom step: 2%, 5%, 10% (default), 25%, limits 50%..400%, snap to 100%, shortcut hints
+            var def = new Settings();
+            Eq(10, def.ZoomStep, "default zoom step is 10%");
+            string zf = Path.Combine(sandbox, "zoomstep.ini");
+            def.ZoomStep = 2; def.Save(zf);
+            Eq(2, Settings.Load(zf).ZoomStep, "ZoomStep=2 round-trips");
+            File.WriteAllText(zf, "zoomstep=17\n");
+            Eq(10, Settings.Load(zf).ZoomStep, "invalid zoomstep falls back to 10");
+
+            var z2 = new VideoZoom { StepPercent = 2 };
+            z2.Step(1); Eq(102, z2.Percent, "2% step up -> 102%");
+            z2.Step(-1); Eq(100, z2.Percent, "2% step back -> 100%");
+            z2.Step(-1); Eq(98, z2.Percent, "2% step down -> 98%");
+            z2.Step(2); Eq(100, z2.Percent, "crossing 100% snaps to 100%");
+
+            var z5 = new VideoZoom { StepPercent = 5 };
+            z5.Step(1); Eq(105, z5.Percent, "5% step up -> 105%");
+            z5.Step(-2); Eq(100, z5.Percent, "5% crossing 100% snaps to 100%");
+
+            var z25 = new VideoZoom { StepPercent = 25 };
+            z25.Step(1); Eq(125, z25.Percent, "25% step up -> 125%");
+            for (int i = 0; i < 20; i++) z25.Step(1);
+            Eq(400, z25.Percent, "caps at 400%");
+            for (int i = 0; i < 20; i++) z25.Step(-1);
+            Eq(50, z25.Percent, "floors at 50%");
+
+            Eq("Zoom in (5%)", ShortcutMap.LabelFor("zoomin", 5, 30, 5), "zoom in hint shows step");
+            Eq("Zoom out (25%)", ShortcutMap.LabelFor("zoomout", 5, 30, 25), "zoom out hint shows step");
+
+            // ---- Custom accent colour, HSV/RGB math, dynamic ContrastInk
+            ColorPickerForm.RgbToHsv(Color.FromArgb(255, 80, 180), out double h, out double s, out double v);
+            var back = ColorPickerForm.HsvToRgb(h, s, v);
+            Ok(Math.Abs(back.R - 255) <= 1 && Math.Abs(back.G - 80) <= 1 && Math.Abs(back.B - 180) <= 1, "HSV <-> RGB round-trips cleanly: " + back);
+
+            var lightInk = Theme.ContrastInk(Color.FromArgb(20, 30, 60));
+            var darkInk = Theme.ContrastInk(Color.FromArgb(242, 193, 78));
+            Ok(lightInk.R > 200, "dark custom accent gets light readable text");
+            Ok(darkInk.R < 40, "bright accent gets dark readable text");
+
+            // ---- Default dark grey-blue accent + logo follows accent
+            var prevAccent = Theme.Accent;
+            try
+            {
+                Theme.SetAccent(Theme.DefaultAccent);
+                Ok(Logo.IsDefaultAccent, "default accent flagged as default");
+                Eq(Logo.DefaultTileA, Logo.LogoA, "default accent keeps original LogoA (#284D73)");
+                Eq(Logo.DefaultTileB, Logo.LogoB, "default accent keeps original LogoB (#13202F)");
+
+                using (var bmp = new Bitmap(64, 64))
+                using (var g = Graphics.FromImage(bmp))
+                    Logo.Draw(g, new RectangleF(0, 0, 30, 30));
+                Ok(Logo.CacheCount >= 1, "Logo.Draw caches rendered bitmap per size");
+
+                var pink = Color.FromArgb(255, 92, 158);
+                Theme.SetAccent(pink);
+                Ok(!Logo.IsDefaultAccent, "non-default accent clears default flag");
+                Eq(0, Logo.CacheCount, "accent change clears logo bitmap cache");
+                Eq(Theme.Mix(pink, Color.Black, 0.55f), Logo.LogoA, "non-default LogoA = Mix(accent, Black, 0.55)");
+                Eq(Theme.Mix(pink, Color.White, 0.08f), Logo.LogoB, "non-default LogoB = Mix(accent, White, 0.08)");
+            }
+            finally { Theme.SetAccent(prevAccent); }
+        }
     }
 }

@@ -22,9 +22,49 @@ namespace Blend
 
         public static readonly Color Cream = Color.FromArgb(242, 240, 232);
 
-        public static Color TileA => Theme.Mix(Theme.Accent, Color.FromArgb(18, 22, 30), 0.62f);
-        public static Color TileB => Theme.Mix(Theme.Accent, Color.FromArgb(12, 14, 19), 0.88f);
+        // Original Blend default tile gradient (#284D73 -> #13202F); kept untouched on the default accent
+        public static readonly Color DefaultTileA = Color.FromArgb(40, 77, 115);
+        public static readonly Color DefaultTileB = Color.FromArgb(19, 32, 47);
+
+        public static Color LogoA { get; private set; } = DefaultTileA;
+        public static Color LogoB { get; private set; } = DefaultTileB;
+        public static Color TileA => LogoA;
+        public static Color TileB => LogoB;
         public static Color Tint => Theme.Mix(Theme.Accent, Color.White, 0.18f);
+        public static bool IsDefaultAccent { get; private set; } = true;
+
+        static readonly object cacheGate = new object();
+        static readonly Dictionary<int, Bitmap> sizeCache = new Dictionary<int, Bitmap>();
+        static Icon cachedIcon;
+
+        public static int CacheCount { get { lock (cacheGate) return sizeCache.Count; } }
+
+        public static void SetColours(Color accent)
+        {
+            bool isDef = accent.ToArgb() == Theme.DefaultAccent.ToArgb();
+            IsDefaultAccent = isDef;
+            if (isDef)
+            {
+                LogoA = DefaultTileA;
+                LogoB = DefaultTileB;
+            }
+            else
+            {
+                LogoA = Theme.Mix(accent, Color.Black, 0.55f);
+                LogoB = Theme.Mix(accent, Color.White, 0.08f);
+            }
+            ClearCache();
+        }
+
+        public static void ClearCache()
+        {
+            lock (cacheGate)
+            {
+                foreach (var bmp in sizeCache.Values) { try { bmp.Dispose(); } catch { } }
+                sizeCache.Clear();
+                if (cachedIcon != null) { try { cachedIcon.Dispose(); } catch { } cachedIcon = null; }
+            }
+        }
 
         public sealed class Part
         {
@@ -105,9 +145,24 @@ namespace Blend
         // tiny sizes get a slightly larger glyph so it still reads
         static float Grow(float size) => size <= 20 ? 0.15f : size < 40 ? 0.08f : 0;
 
-        // the full logo: rounded tile in the accent's deep shade, cream glyph
+        // the full logo: drawn at 4x, downscaled, cached per pixel size (cleared on accent change)
         public static void Draw(Graphics g, RectangleF r, LogoStyle style = Current)
         {
+            if (style == Current)
+            {
+                int px = Math.Max(8, (int)Math.Ceiling(Math.Max(r.Width, r.Height)));
+                Bitmap bmp;
+                lock (cacheGate)
+                {
+                    if (!sizeCache.TryGetValue(px, out bmp))
+                        sizeCache[px] = bmp = Render(px, Current);
+                }
+                var oldInterp = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(bmp, r);
+                g.InterpolationMode = oldInterp;
+                return;
+            }
             var old = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var path = Theme.Round(r, r.Width * TileRadius / 100f))
@@ -168,6 +223,30 @@ namespace Blend
         }
 
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+
+        // window icon: built-in .ico on default accent; 64px accent-tinted render otherwise (cached per accent)
+        public static Icon AppIcon
+        {
+            get
+            {
+                lock (cacheGate)
+                {
+                    if (cachedIcon != null) return cachedIcon;
+                    if (IsDefaultAccent)
+                    {
+                        try
+                        {
+                            string exe = System.Windows.Forms.Application.ExecutablePath;
+                            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                                cachedIcon = Icon.ExtractAssociatedIcon(exe);
+                        }
+                        catch { }
+                    }
+                    if (cachedIcon == null) cachedIcon = MakeIcon(64);
+                    return cachedIcon;
+                }
+            }
+        }
 
         // window icon that follows the accent
         public static Icon MakeIcon(int size)

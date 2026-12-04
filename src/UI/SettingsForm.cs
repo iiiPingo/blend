@@ -94,12 +94,30 @@ namespace Blend
                 st.Theme = Theme.ModeName(Theme.Mode);
                 Applied();
             }
+            else if (key == "accent:custom")
+            {
+                using (var dlg = new ColorPickerForm(s, Theme.Accent))
+                {
+                    dlg.TopMost = TopMost;
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        var c = dlg.SelectedColor;
+                        Theme.SetAccent(c);
+                        st.Accent = c.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(c);
+                        Applied();
+                    }
+                }
+            }
             else if (key.StartsWith("accent:"))
             {
                 var c = Theme.Presets[int.Parse(key.Substring(7))];
                 Theme.SetAccent(c);
                 st.Accent = c.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(c);
                 Applied();
+            }
+            else if (key.StartsWith("zoomstep:"))
+            {
+                if (int.TryParse(key.Substring(9), out int zs)) { st.ZoomStep = zs; Applied(); }
             }
             else if (key.StartsWith("anime4k:")) { st.Anime4K = Anime4K.Parse(key.Substring(8)); Applied(); }
             else if (key.StartsWith("watch:")) { st.Watch = TrackPicker.ParseMode(key.Substring(6)); Applied(); }
@@ -283,8 +301,11 @@ namespace Blend
                     case RowKind.Swatches:
                     case RowKind.Accents:
                     {
-                        int n = r.Colors.Length, d = S(26), left = at.X + S(16), span = at.Width - S(32) - d, top = at.Y + (r.Kind == RowKind.Accents ? S(7) : S(26));
-                        for (int i = 0; i < n; i++) hits[r.Key + ":" + i] = new Rectangle(left + span * i / Math.Max(1, n - 1), top, d, d);
+                        bool hasCustom = r.Kind == RowKind.Accents;
+                        int total = r.Colors.Length + (hasCustom ? 1 : 0);
+                        int d = S(hasCustom ? 24 : 26), left = at.X + S(16), span = at.Width - S(32) - d, top = at.Y + (hasCustom ? S(8) : S(26));
+                        for (int i = 0; i < r.Colors.Length; i++) hits[r.Key + ":" + i] = new Rectangle(left + span * i / Math.Max(1, total - 1), top, d, d);
+                        if (hasCustom) hits[r.Key + ":custom"] = new Rectangle(left + span, top, d, d);
                         break;
                     }
                     case RowKind.Buttons:
@@ -410,14 +431,26 @@ namespace Blend
                     case RowKind.Accents:
                     {
                         if (r.Kind == RowKind.Swatches) TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y + S(2), label.Width, S(22)), Theme.Sub, Ux.L);
+                        var picked = r.Picked();
+                        bool isPreset = false;
                         for (int i = 0; i < r.Colors.Length; i++)
                         {
                             string key = r.Key + ":" + i;
                             var box = hits[key];
                             var mid = new PointF(box.X + box.Width / 2f, box.Y + box.Height / 2f);
-                            bool sel = r.Colors[i].ToArgb() == r.Picked().ToArgb();
-                            if (sel) { Theme.Disc(g, mid, box.Width / 2f + S(2), Theme.Text); Theme.Disc(g, mid, box.Width / 2f, Theme.Card); }
+                            bool sel = r.Colors[i].ToArgb() == picked.ToArgb();
+                            if (sel) { isPreset = true; Theme.Disc(g, mid, box.Width / 2f + S(2), Theme.Text); Theme.Disc(g, mid, box.Width / 2f, Theme.Card); }
                             Theme.Disc(g, mid, box.Width / 2f - (sel ? S(2.5f) : hover == key ? S(1) : S(3)), r.Colors[i]);
+                        }
+                        if (r.Kind == RowKind.Accents && hits.TryGetValue(r.Key + ":custom", out var cbox))
+                        {
+                            string ckey = r.Key + ":custom";
+                            var mid = new PointF(cbox.X + cbox.Width / 2f, cbox.Y + cbox.Height / 2f);
+                            bool sel = !isPreset;
+                            if (sel) { Theme.Disc(g, mid, cbox.Width / 2f + S(2), Theme.Text); Theme.Disc(g, mid, cbox.Width / 2f, Theme.Card); }
+                            Color fill = sel ? picked : (hover == ckey ? Theme.CardHover : Theme.CardHi);
+                            Theme.Disc(g, mid, cbox.Width / 2f - (sel ? S(2.5f) : hover == ckey ? S(1) : S(2)), fill);
+                            if (!sel) TextRenderer.DrawText(g, "+", fBold, cbox, hover == ckey ? Theme.Text : Theme.Sub, Ux.C);
                         }
                         break;
                     }
@@ -495,7 +528,7 @@ namespace Blend
                 if (other != null && pending != key)
                 {
                     pending = key;
-                    warning = ShortcutMap.Show(key) + " is already used by " + ShortcutMap.LabelFor(other, f.st.SeekShort, f.st.SeekLong) + ". Press it again to move it here, or Esc to cancel.";
+                    warning = ShortcutMap.Show(key) + " is already used by " + ShortcutMap.LabelFor(other, f.st.SeekShort, f.st.SeekLong, f.st.ZoomStep) + ". Press it again to move it here, or Esc to cancel.";
                     Invalidate();
                     return;
                 }

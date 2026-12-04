@@ -41,6 +41,7 @@ namespace Blend
         public int ScrollStep = 5;                       // scrollstep: volume per wheel notch over the video
         public int SeekShort = 5;                        // seekshort: Left / Right seek step in seconds
         public int SeekLong = 30;                        // seeklong: Shift+Left / Right, J and L seek step in seconds
+        public int ZoomStep = 10;                        // zoomstep: 2 | 5 | 10 | 25 percent per zoom step
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
         public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
@@ -62,6 +63,7 @@ namespace Blend
             ScrollStep = Math.Max(MinScrollStep, Math.Min(MaxScrollStep, ScrollStep));
             SeekShort = Math.Max(MinSeekShort, Math.Min(MaxSeekShort, SeekShort));
             SeekLong = Math.Max(MinSeekLong, Math.Min(MaxSeekLong, SeekLong));
+            if (ZoomStep != 2 && ZoomStep != 5 && ZoomStep != 10 && ZoomStep != 25) ZoomStep = 10;
             SkipSeconds = Math.Max(MinSkipSeconds, Math.Min(MaxSkipSeconds, SkipSeconds));
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
@@ -121,6 +123,7 @@ namespace Blend
                         case "scrollstep": if (int.TryParse(v, out int step)) s.ScrollStep = step; break;
                         case "seekshort": if (int.TryParse(v, out int sh)) s.SeekShort = sh; break;
                         case "seeklong": if (int.TryParse(v, out int lg)) s.SeekLong = lg; break;
+                        case "zoomstep": if (int.TryParse(v, out int zs)) s.ZoomStep = zs; break;
                         case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
@@ -200,6 +203,7 @@ namespace Blend
                 ["scrollstep"] = ScrollStep.ToString(CultureInfo.InvariantCulture),
                 ["seekshort"] = SeekShort.ToString(CultureInfo.InvariantCulture),
                 ["seeklong"] = SeekLong.ToString(CultureInfo.InvariantCulture),
+                ["zoomstep"] = ZoomStep.ToString(CultureInfo.InvariantCulture),
                 ["autoskipintro"] = Flag(AutoSkipIntro),
                 ["autoskipoutro"] = Flag(AutoSkipOutro),
                 ["autosyncsubs"] = Flag(AutoSyncSubs),
@@ -239,7 +243,7 @@ namespace Blend
             "theme", "accent", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
-            "scrollstep", "seekshort", "seeklong", "autoskipintro", "autoskipoutro", "autosyncsubs", "resume",
+            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "introskip", "autoplaynext", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",

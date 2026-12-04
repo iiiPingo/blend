@@ -309,7 +309,7 @@ namespace Blend
             {
                 Eq("general", f.Page, "opens on General");
                 var h = f.Hits;
-                Ok(h.ContainsKey("theme:dark") && h.ContainsKey("theme:oled") && h.Keys.Count(k => k.StartsWith("accent:")) == Theme.Presets.Length, "theme and the 11 family accents");
+                Ok(h.ContainsKey("theme:dark") && h.ContainsKey("theme:oled") && h.ContainsKey("accent:custom") && h.Keys.Count(k => k.StartsWith("accent:")) == Theme.Presets.Length + 1, "theme, presets and custom accent");
                 var wanted = new Dictionary<string, string[]>
                 {
                     { "general", new[] { "theme:dark", "register" } },
