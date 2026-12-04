@@ -46,6 +46,7 @@ namespace Blend
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public bool AniSkip;                             // aniskip=1: look up intro/outro online when file has no chapters (off by default)
         public bool DiscordRpc;                          // discordrpc=1: show what's playing on local Discord app (off by default)
+        public string DiscordClientId = "";              // discordclientid: optional Discord Application ID
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
         public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
         public bool SmoothMotion;                        // smoothmotion=1: mpv display-resample interpolation
@@ -135,6 +136,7 @@ namespace Blend
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "aniskip": s.AniSkip = v == "1"; break;
                         case "discordrpc": s.DiscordRpc = v == "1"; break;
+                        case "discordclientid": s.DiscordClientId = v; break;
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
                         case "resume": s.ResumePlayback = v != "0"; break;
                         case "smoothmotion": s.SmoothMotion = v == "1"; break;
@@ -251,6 +253,7 @@ namespace Blend
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
             if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) m["barhide"] = HideDelay.ToString("0.###", CultureInfo.InvariantCulture);
             if (!string.IsNullOrWhiteSpace(ExportFolder)) m["exportfolder"] = ExportFolder;
+            if (!string.IsNullOrWhiteSpace(DiscordClientId)) m["discordclientid"] = DiscordClientId.Trim();
             foreach (var a in ShortcutMap.Actions)
                 if (!Shortcuts.IsDefault(a.Id)) m["key." + a.Id] = Shortcuts.Stored(a.Id);
             return m;
@@ -261,7 +264,7 @@ namespace Blend
             "theme", "accent", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
-            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "discordrpc", "autosyncsubs", "resume",
+            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "discordrpc", "discordclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",

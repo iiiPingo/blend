@@ -1819,5 +1819,115 @@ namespace Blend
                 }
             }
         }
+
+        static void BugFixesAndUx11_()
+        {
+            // 1. BUG-10: ChapterSkip cold-open guard
+            var elaina = ChapterSkip.Detect(new double[] { 0, 101, 571, 1348 }, new[] { "Intro", "Part A", "Part B", "ED" }, 1442);
+            Eq(1, elaina.Count, "t=0 Intro cold open is not auto-skipped when no real OP exists");
+            Eq(SkipKind.Outro, elaina[0].Kind, "ED chapter still detected as Outro");
+
+            var longCold = ChapterSkip.Detect(new double[] { 0, 240, 1348 }, new[] { "Intro", "Part A", "ED" }, 1442);
+            Eq(1, longCold.Count, "long 240s Intro cold open is not skipped");
+
+            var midLong = ChapterSkip.Detect(new double[] { 0, 30, 230 }, new[] { "Chapter 1", "Intro", "Part A" }, 1440);
+            Eq(0, midLong.Count, "200s Intro > MaxOpening is not skipped");
+
+            var realMid = ChapterSkip.Detect(new double[] { 0, 30, 100 }, new[] { "Chapter 1", "Intro", "Chapter 3" }, 1440);
+            Eq(1, realMid.Count, "opening-sized Intro after cold open still detected");
+            Eq(SkipKind.Intro, realMid[0].Kind, "mid-start Intro classified as Intro");
+
+            // 2. BUG-08: BlackBars cancellation on file switch and dispose
+            var fp = new FakePlayer();
+            fp.State.Path = @"C:\v\movie1.mkv"; fp.State.Idle = false; fp.State.Duration = 7200; fp.State.VideoW = 1920; fp.State.VideoH = 1080;
+            bool tokenCancelled = false;
+            var started = new ManualResetEventSlim(false);
+            using (var bb = new BlackBars(fp, () => Task.FromResult<string>(null)))
+            {
+                bb.SampleOverrideCancellable = async (f, d, ct) =>
+                {
+                    started.Set();
+                    try { await Task.Delay(5000, ct); }
+                    catch (OperationCanceledException) { tokenCancelled = true; throw; }
+                    return new List<CropRect> { new CropRect(1920, 800, 0, 140) };
+                };
+                var task = bb.SetAsync(true, 1920, 1080);
+                Ok(started.Wait(1000), "BlackBars sample started");
+                bb.ResetForFile();
+                string msg = task.GetAwaiter().GetResult();
+                Ok(tokenCancelled && msg == null && !bb.Busy, "ResetForFile cancels in-flight BlackBars sample cleanly");
+            }
+
+            // 3. BUG-07: DoVi Profile 5 libplacebo args & EnsureFfmpegAsync fallback
+            string dvArgs = SeekThumbCache.FrameFfmpegArgs(@"C:\v\dv5.mkv", 15, VideoColorKind.DolbyVisionProfile5);
+            Ok(dvArgs.Contains("-init_hw_device vulkan") && dvArgs.Contains("color_trc=bt709") && !dvArgs.Contains("color_transfer="), "DoVi Profile 5 uses vulkan init + color_trc=bt709");
+
+            int ensureCalls = 0;
+            string dummyVid = Path.Combine(sandbox, "ensure-thumb.mkv");
+            File.WriteAllText(dummyVid, "video");
+            using (var stc = new SeekThumbCache(() => null, ct => { ensureCalls++; return Task.FromResult<string>(null); }))
+            {
+                stc.PrepareAsync(dummyVid, 120, CancellationToken.None).GetAwaiter().GetResult();
+                Eq(1, ensureCalls, "SeekThumbCache calls ensureFfmpeg when ffmpeg is missing");
+            }
+
+            // 4. UX-01: DiscordClientId persistence & effective ID
+            Ok(DiscordRpc.IsConfiguredWith("123456789012345678"), "custom DiscordClientId marks RPC configured");
+            Eq("999888777", DiscordRpc.EffectiveClientId(" 999888777 "), "EffectiveClientId trims custom ID");
+            string dIni = Path.Combine(sandbox, "discord-id.ini");
+            var ds = new Settings { DiscordClientId = "1234567890", DiscordRpc = true };
+            ds.Save(dIni);
+            var ds2 = Settings.Load(dIni);
+            Eq("1234567890", ds2.DiscordClientId, "discordclientid round-trips in settings.ini");
+            Ok(ds2.DiscordRpc, "discordrpc round-trips with custom client ID");
+
+            // 5. UX-02: closevideo default shortcut Ctrl+W
+            var sm = new ShortcutMap();
+            Eq("closevideo", sm.Find(Keys.Control | Keys.W), "Ctrl+W maps to closevideo by default");
+        }
+
+        static void CloseVideoAndSkipLabelWindow_()
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            KeepAwake.SetOverride = flags => 0;
+            var fake = new FakePlayer();
+            var st = new Settings { Window = new Rectangle(120, 90, 1100, 680), ShowSkip = false };
+            var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) };
+            try
+            {
+                f.Show(); Pump(150);
+                fake.State.Duration = 1440;
+                fake.State.Chapters.AddRange(new double[] { 0, 60, 150, 1300, 1390 });
+                fake.State.ChapterTitles.AddRange(new[] { "Cold Open", "OP", "Episode", "ED", "Preview" });
+                fake.State.Position = 80;
+                f.Open(@"C:\v\ep1.mkv"); fake.Raise(); Pump(60);
+
+                // BUG-11: dynamic Skip intro / Skip outro in ContextPage and MorePage (narrow bar overflows skip into More)
+                f.BarWindowForTest.Width = 220;
+                var ctxIntro = f.ContextPage((rows, keep) => { });
+                var moreIntro = f.MorePage((rows, keep) => { });
+                Ok(ctxIntro.Any(i => i.Text == "Skip intro"), "ContextPage shows Skip intro inside OP");
+                Ok(moreIntro.Any(i => i.Text == "Skip intro"), "MorePage shows Skip intro inside OP");
+                Ok(ctxIntro.Any(i => i.Text == "Open a video...") && ctxIntro.Any(i => i.Text == "Close video"), "ContextPage has Open a video and Close video");
+                Ok(moreIntro.Any(i => i.Text == "Open a video...") && moreIntro.Any(i => i.Text == "Close video"), "MorePage has Open a video and Close video");
+
+                fake.State.Position = 1320;
+                fake.Raise(); Pump(40);
+                f.BarWindowForTest.Width = 220;
+                var ctxOutro = f.ContextPage((rows, keep) => { });
+                var moreOutro = f.MorePage((rows, keep) => { });
+                Ok(ctxOutro.Any(i => i.Text == "Skip outro") && !ctxOutro.Any(i => i.Text == "Skip intro"), "ContextPage switches to Skip outro inside ED");
+                Ok(moreOutro.Any(i => i.Text == "Skip outro") && !moreOutro.Any(i => i.Text == "Skip intro"), "MorePage switches to Skip outro inside ED");
+
+                // UX-02: Esc stays non-destructive, Ctrl+W closes video back to No media screen
+                Ok(!f.HandleKey(Keys.Escape) && fake.State.HasFile, "Esc does not close video in normal mode");
+                fake.Log.Clear();
+                Ok(f.HandleKey(Keys.Control | Keys.W), "Ctrl+W handled when video is open");
+                Pump(40);
+                Ok(fake.Log.Contains("stop"), "CloseVideo sends mpv stop");
+                Ok(!fake.State.HasFile && f.EmptyForTest.Visible && f.Text == "Blend", "CloseVideo returns cleanly to centered No media screen");
+            }
+            finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
+        }
     }
 }

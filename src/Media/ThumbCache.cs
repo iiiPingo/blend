@@ -16,20 +16,22 @@ namespace Blend
     enum VideoColorKind { Sdr, Hdr, DolbyVisionProfile5 }
 
     // Extracts 16:9 thumbnails via ffmpeg asynchronously and caches them under %TEMP%\Blend\thumbs.
-    sealed class ThumbCache
+    sealed class ThumbCache : IDisposable
     {
         public static string CacheDir => Path.Combine(Path.GetTempPath(), "Blend", "thumbs");
 
         readonly Func<string> findFfmpeg;
+        readonly Func<CancellationToken, Task<string>> ensureFfmpeg;
         readonly MediaProber prober;
         readonly ConcurrentDictionary<string, Image> mem = new ConcurrentDictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
         readonly ConcurrentDictionary<string, byte> inflight = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
         readonly SemaphoreSlim gate = new SemaphoreSlim(2);
 
-        public ThumbCache(Func<string> findFfmpeg, MediaProber prober)
+        public ThumbCache(Func<string> findFfmpeg, MediaProber prober, Func<CancellationToken, Task<string>> ensureFfmpeg = null)
         {
             this.findFfmpeg = findFfmpeg;
             this.prober = prober;
+            this.ensureFfmpeg = ensureFfmpeg;
         }
 
         public static string KeyFor(string path, long sizeBytes, long writeTicks)
@@ -107,6 +109,8 @@ namespace Blend
                     if (!File.Exists(png))
                     {
                         string ffmpeg = findFfmpeg?.Invoke();
+                        if ((string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) && ensureFfmpeg != null)
+                            try { ffmpeg = await ensureFfmpeg(ct).ConfigureAwait(false); } catch { ffmpeg = null; }
                         if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return (null, dur);
                         Directory.CreateDirectory(CacheDir);
                         double seek = dur > 4 ? Math.Min(30, dur * 0.15) : Math.Max(0, dur * 0.25);
@@ -148,6 +152,13 @@ namespace Blend
             }
             catch { return null; }
         }
+
+        public void Dispose()
+        {
+            foreach (var img in mem.Values) { try { img.Dispose(); } catch { } }
+            mem.Clear();
+            gate.Dispose();
+        }
     }
 
     // Generates a capped, low-priority background strip of 16:9 PNG seekbar preview frames (160x90)
@@ -162,6 +173,7 @@ namespace Blend
         static readonly byte[] PngSig = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
         readonly Func<string> findFfmpeg;
+        readonly Func<CancellationToken, Task<string>> ensureFfmpeg;
         readonly object gate = new object();
         string readyPath;
         double readyInterval = BaseIntervalSec;
@@ -169,9 +181,10 @@ namespace Blend
         readonly Dictionary<int, string> readyPaths = new Dictionary<int, string>();
         readonly Dictionary<int, Image> loaded = new Dictionary<int, Image>();
 
-        public SeekThumbCache(Func<string> findFfmpeg)
+        public SeekThumbCache(Func<string> findFfmpeg, Func<CancellationToken, Task<string>> ensureFfmpeg = null)
         {
             this.findFfmpeg = findFfmpeg;
+            this.ensureFfmpeg = ensureFfmpeg;
         }
 
         public static string StripDirFor(string videoPath)
@@ -224,7 +237,7 @@ namespace Blend
                            "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," +
                            "pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24";
                 case VideoColorKind.DolbyVisionProfile5:
-                    return "libplacebo=w=160:h=90:force_original_aspect_ratio=decrease:tonemapping=hable:colorspace=bt709:color_primaries=bt709:color_transfer=bt709:apply_dolbyvision=true," +
+                    return "libplacebo=w=160:h=90:force_original_aspect_ratio=decrease:tonemapping=hable:colorspace=bt709:color_primaries=bt709:color_trc=bt709:apply_dolbyvision=true," +
                            "pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24";
                 default:
                     return "scale=160:90:force_original_aspect_ratio=decrease:flags=bilinear," +
@@ -233,7 +246,9 @@ namespace Blend
         }
 
         public static string FrameFfmpegArgs(string videoPath, double seconds, VideoColorKind color) =>
-            "-nostdin -hide_banner -loglevel error -hwaccel none -threads 1 -err_detect +explode " +
+            "-nostdin -hide_banner -loglevel error " +
+            (color == VideoColorKind.DolbyVisionProfile5 ? "-init_hw_device vulkan " : "-hwaccel none ") +
+            "-threads 1 -err_detect +explode " +
             "-ss " + Math.Max(0, seconds).ToString("0.##", CultureInfo.InvariantCulture) + " -noaccurate_seek " +
             "-i \"" + videoPath + "\" -an -sn -dn -frames:v 1 -vf \"" + FilterFor(color) + "\" -c:v png -f image2pipe pipe:1";
 
@@ -385,6 +400,8 @@ namespace Blend
             }
 
             string ffmpeg = findFfmpeg?.Invoke();
+            if ((string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) && ensureFfmpeg != null)
+                try { ffmpeg = await ensureFfmpeg(ct).ConfigureAwait(false); } catch { ffmpeg = null; }
             if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return false;
 
             double interval = IntervalFor(duration);

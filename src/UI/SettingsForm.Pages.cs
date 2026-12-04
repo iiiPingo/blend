@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Windows.Forms;
 
 namespace Blend
 {
@@ -73,7 +75,7 @@ namespace Blend
                     { "autoskipintro", On(() => st.AutoSkipIntro, v => st.AutoSkipIntro = v) },
                     { "autoskipoutro", On(() => st.AutoSkipOutro, v => st.AutoSkipOutro = v) },
                     { "aniskip", On(() => st.AniSkip, v => st.AniSkip = v) },
-                    { "discordrpc", On(() => DiscordRpc.IsConfigured && st.DiscordRpc, v => { if (DiscordRpc.IsConfigured) st.DiscordRpc = v; }) },
+                    { "discordrpc", On(() => DiscordConfigured && st.DiscordRpc, v => { if (DiscordConfigured) st.DiscordRpc = v; }) },
                     { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
                     { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
@@ -113,6 +115,92 @@ namespace Blend
         static Group Card(string title, params Row[] rows) => new Group { Title = title, Rows = rows.ToList() };
 
         static string Seconds(double v) => v.ToString("0.##", CultureInfo.InvariantCulture) + "s";
+
+        bool DiscordConfigured => DiscordRpc.IsConfiguredWith(st.DiscordClientId);
+
+        void PromptDiscordClientId()
+        {
+            const string DevUrl = "https://discord.com/developers/applications";
+            using (var dlg = new Form
+            {
+                Text = "Discord setup",
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false,
+                ShowIcon = false,
+                StartPosition = FormStartPosition.CenterParent,
+                AutoScaleMode = AutoScaleMode.None,
+                BackColor = Theme.Bg,
+                ForeColor = Theme.Text,
+                ClientSize = new Size(S(420), S(186)),
+                TopMost = TopMost,
+            })
+            using (var fBody = Theme.Ui(9.5f, s))
+            using (var fSmall = Theme.Ui(8.75f, s))
+            using (var fBtn = Theme.UiSemi(9.25f, s))
+            {
+                dlg.HandleCreated += (o, e) => Theme.ApplyTitleBar(dlg.Handle);
+
+                var lbl = new Label
+                {
+                    Text = "Paste your Discord Application ID below. You can create one at:",
+                    Font = fBody, ForeColor = Theme.Text, BackColor = Theme.Bg,
+                    Location = new Point(S(18), S(16)), Size = new Size(S(384), S(24)),
+                };
+                var link = new LinkLabel
+                {
+                    Text = DevUrl,
+                    Font = fSmall, BackColor = Theme.Bg,
+                    LinkColor = Theme.Accent, ActiveLinkColor = Theme.AccentHover, VisitedLinkColor = Theme.Accent,
+                    LinkBehavior = LinkBehavior.HoverUnderline,
+                    Location = new Point(S(18), S(42)), Size = new Size(S(384), S(22)),
+                };
+                link.LinkClicked += (o, e) => Log.Safe(() => Process.Start(new ProcessStartInfo(DevUrl) { UseShellExecute = true }));
+
+                var box = new TextBox
+                {
+                    Text = st.DiscordClientId ?? "",
+                    Font = fBody, BackColor = Theme.Card, ForeColor = Theme.Text,
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Location = new Point(S(18), S(78)), Width = S(384),
+                };
+
+                var btnCancel = new Button
+                {
+                    Text = "Cancel", DialogResult = DialogResult.Cancel,
+                    Font = fBtn, FlatStyle = FlatStyle.Flat, BackColor = Theme.CardHi, ForeColor = Theme.Text,
+                    Location = new Point(S(230), S(132)), Size = new Size(S(82), S(32)), Cursor = Cursors.Hand,
+                };
+                btnCancel.FlatAppearance.BorderColor = Theme.Hairline;
+                btnCancel.FlatAppearance.MouseOverBackColor = Theme.CardHover;
+
+                var btnSave = new Button
+                {
+                    Text = "Save", DialogResult = DialogResult.OK,
+                    Font = fBtn, FlatStyle = FlatStyle.Flat, BackColor = Theme.Accent, ForeColor = Theme.Ink,
+                    Location = new Point(S(320), S(132)), Size = new Size(S(82), S(32)), Cursor = Cursors.Hand,
+                };
+                btnSave.FlatAppearance.BorderSize = 0;
+                btnSave.FlatAppearance.MouseOverBackColor = Theme.AccentHover;
+
+                dlg.Controls.AddRange(new Control[] { lbl, link, box, btnCancel, btnSave });
+                dlg.AcceptButton = btnSave;
+                dlg.CancelButton = btnCancel;
+                dlg.Shown += (o, e) => { box.Focus(); box.SelectAll(); };
+
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    string id = (box.Text ?? "").Trim();
+                    if (!string.IsNullOrEmpty(id))
+                    {
+                        st.DiscordClientId = id;
+                        st.DiscordRpc = true;
+                        Applied();
+                    }
+                }
+            }
+        }
 
         string WatchNote()
         {
@@ -213,7 +301,7 @@ namespace Blend
                         Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"));
                     yield return Card("Discord",
                         Toggle_("discordrpc", "Show what I'm watching on Discord",
-                            DiscordRpc.IsConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"));
+                            DiscordConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"));
                     bool on = isRegistered();
                     var player = Card("Video player",
                         Note(() => note ?? "Blend lists itself in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and Unregister undoes it.", "playernote"),

@@ -98,8 +98,8 @@ namespace Blend
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
-            thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober);
-            seekThumbs = new SeekThumbCache(() => tools.FindFfmpeg());
+            thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober, ct => tools.EnsureFfmpegAsync(p => { }, ct));
+            seekThumbs = new SeekThumbCache(() => tools.FindFfmpeg(), ct => tools.EnsureFfmpegAsync(p => { }, ct));
             bar.SeekThumbProvider = sec => player?.State.Path is string p ? seekThumbs.GetFrame(p, sec) : null;
             barWin = new OverlayWindow(bar, true, 0.96);
             topWin = new OverlayWindow(top, false, 0.94);
@@ -137,7 +137,7 @@ namespace Blend
                 if (PlayerFactory == null && !tools.PlayerReady)
                 {
                     ShowSetup(true); setupAnim.Start();
-                    setupCts?.Cancel();
+                    CancelAndDispose(ref setupCts);
                     setupCts = new CancellationTokenSource();
                     var ui = SynchronizationContext.Current;
                     await tools.EnsurePlayerAsync(p => ui.Post(_ => { if (!closing) setup.Show(p); }, null), setupCts.Token);
@@ -225,6 +225,7 @@ namespace Blend
             {
                 smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
                 discordRpc = new DiscordRpc();
+                discordRpc.SetClientId(st.DiscordClientId);
                 discordRpc.SetEnabled(st.DiscordRpc);
             }
             if (pendingFile != null) { var f = pendingFile; pendingFile = null; Open(f); }
@@ -685,6 +686,61 @@ namespace Blend
             ResetZoom(false);                // every video starts unzoomed
             player.Load(path);
             player.Set("pause", "no");
+        }
+
+        public void CloseVideo()
+        {
+            if (player == null || !player.State.HasFile) return;
+            SaveResumeProgress();
+            SetEditMode(false);
+            CloseCropMode();
+            StopShapeAnim();
+            scrubber.Cancel(player);
+            CancelSeekThumbs();
+            CancelAniSkip();
+            CancelSubSync();
+            CancelAndDispose(ref probeCts);
+            CancelAndDispose(ref thumbCts);
+            pendingResumePath = null;
+            pendingSaveReopenPath = null;
+            fileLoadedForCurrent = false;
+            playbackRestartedForCurrent = false;
+            stoppedAfterPath = null;
+            if (stopAfterCurrent) DisarmStopAfter(false);
+            bars?.ResetForFile();
+            EndBoost();
+            pendingSpeed = null;
+            autoSkip.Disarm();
+            skipToast.Dismiss();
+            ResetZoom(false);
+            lastLockedVideoShape = Size.Empty;
+            shownPath = null;
+            loadingPath = null;
+            queue.Clear();
+            player.Command("stop");
+            var ps = player.State;
+            lock (ps)
+            {
+                ps.Idle = true;
+                ps.Path = null;
+                ps.Title = null;
+                ps.Position = 0;
+                ps.Duration = 0;
+                ps.Paused = false;
+                ps.Eof = false;
+                ps.Chapters.Clear();
+                ps.ChapterTitles.Clear();
+                ps.Tracks.Clear();
+            }
+            discordRpc?.Clear();
+            OnState();
+        }
+
+        static void CancelAndDispose(ref CancellationTokenSource cts)
+        {
+            var c = cts;
+            cts = null;
+            if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
         }
 
         // a drop or a pick of several files: the video first, its subtitles once it has loaded
@@ -1759,6 +1815,7 @@ namespace Blend
                 case "copy": CopyFrame(false); break;
                 case "copysubs": CopyFrame(true); break;
                 case "open": OpenPicker(); break;
+                case "closevideo": CloseVideo(); break;
             }
         }
 
@@ -1799,11 +1856,12 @@ namespace Blend
             CancelSubSync();
             closing = true;
             ticker.Stop();
-            setupCts?.Cancel();
-            probeCts?.Cancel();
-            thumbCts?.Cancel();
+            CancelAndDispose(ref setupCts);
+            CancelAndDispose(ref probeCts);
+            CancelAndDispose(ref thumbCts);
             CancelSeekThumbs();
             CancelAniSkip();
+            bars?.Dispose();
             SetEditMode(false);      // never saved: Blend always opens as the player
             CloseCropMode();
             PopupMenu.CloseCurrent();
@@ -1829,7 +1887,18 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose(); }
+            if (disposing)
+            {
+                CancelAndDispose(ref setupCts);
+                CancelAndDispose(ref probeCts);
+                CancelAndDispose(ref thumbCts);
+                CancelAndDispose(ref seekThumbCts);
+                CancelAndDispose(ref aniSkipCts);
+                DisposeBlankCursor();
+                bars?.Dispose();
+                thumbCache?.Dispose();
+                setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();
+            }
             base.Dispose(disposing);
             if (disposing && ownedIcon != null) { try { ownedIcon.Dispose(); } catch { } ownedIcon = null; }
         }

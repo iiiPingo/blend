@@ -40,6 +40,7 @@ namespace Blend
             new ShortcutAction("copy", "Copy frame", Keys.Control | Keys.C),
             new ShortcutAction("copysubs", "Copy frame with subtitles"),
             new ShortcutAction("open", "Open a video", Keys.Control | Keys.O),
+            new ShortcutAction("closevideo", "Close video", Keys.Control | Keys.W),
             new ShortcutAction("queue", "Up next queue", Keys.Q),
             new ShortcutAction("shuffle", "Shuffle queue", Keys.Shift | Keys.S),
             new ShortcutAction("repeat", "Repeat mode", Keys.R),

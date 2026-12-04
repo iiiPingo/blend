@@ -13,9 +13,11 @@ namespace Blend
     // every 30s if Discord isn't running, never sends the file path, and never blocks or crashes the UI.
     sealed class DiscordRpc : IDisposable
     {
-        // TODO: Create a Discord application at https://discord.com/developers/applications and paste its Application ID here.
+        // Optional built-in Application ID; users can also set discordclientid= in settings.ini.
         public const string ClientId = "";
 
+        public static string EffectiveClientId(string customId) => !string.IsNullOrWhiteSpace(customId) ? customId.Trim() : ClientId;
+        public static bool IsConfiguredWith(string customId) => !string.IsNullOrWhiteSpace(EffectiveClientId(customId));
         public static bool IsConfigured => !string.IsNullOrWhiteSpace(ClientId);
 
         public const int OpHandshake = 0, OpFrame = 1, OpClose = 2, OpPing = 3, OpPong = 4;
@@ -38,6 +40,7 @@ namespace Blend
         readonly Thread worker;
         volatile bool disposed;
         volatile bool enabled;
+        volatile string clientId = ClientId;
         WantState desired = new WantState();
 
         // Last sent state for change & rate-limit tracking
@@ -51,9 +54,18 @@ namespace Blend
             worker.Start();
         }
 
+        public void SetClientId(string customId)
+        {
+            string next = EffectiveClientId(customId);
+            if (string.Equals(clientId, next, StringComparison.Ordinal)) return;
+            clientId = next;
+            if (string.IsNullOrWhiteSpace(next)) enabled = false;
+            wake.Set();
+        }
+
         public void SetEnabled(bool on)
         {
-            bool effective = on && IsConfigured;
+            bool effective = on && !string.IsNullOrWhiteSpace(clientId);
             if (enabled == effective) return;
             enabled = effective;
             if (!effective) Clear();
@@ -62,7 +74,7 @@ namespace Blend
 
         public void Update(string filePath, string mediaTitle, bool hasFile, bool paused, double positionSec)
         {
-            if (disposed || !enabled || !IsConfigured) return;
+            if (disposed || !enabled || string.IsNullOrWhiteSpace(clientId)) return;
             if (!hasFile || string.IsNullOrEmpty(filePath)) { Clear(); return; }
 
             var parsed = AniSkipService.ParseFileName(filePath);
@@ -190,6 +202,7 @@ namespace Blend
         void Loop()
         {
             NamedPipeClientStream pipe = null;
+            string connectedClientId = null;
             var sw = Stopwatch.StartNew();
             int pid = Process.GetCurrentProcess().Id;
             long nextConnectTryMs = 0;
@@ -200,8 +213,9 @@ namespace Blend
                 {
                     WantState want;
                     lock (gate) want = desired;
+                    string curId = clientId;
 
-                    if (!enabled || !IsConfigured)
+                    if (!enabled || string.IsNullOrWhiteSpace(curId))
                     {
                         if (pipe != null && pipe.IsConnected && lastSentActive)
                         {
@@ -210,13 +224,22 @@ namespace Blend
                             lastSentSig = "OFF";
                         }
                         ClosePipe(ref pipe);
+                        connectedClientId = null;
                         wake.WaitOne(1000);
                         continue;
+                    }
+
+                    if (pipe != null && !string.Equals(connectedClientId, curId, StringComparison.Ordinal))
+                    {
+                        ClosePipe(ref pipe);
+                        connectedClientId = null;
+                        nextConnectTryMs = 0;
                     }
 
                     if (pipe == null || !pipe.IsConnected)
                     {
                         ClosePipe(ref pipe);
+                        connectedClientId = null;
                         if (!want.Active) { wake.WaitOne(1000); continue; }
                         long now = sw.ElapsedMilliseconds;
                         if (now < nextConnectTryMs)
@@ -224,13 +247,14 @@ namespace Blend
                             wake.WaitOne((int)Math.Min(1000, nextConnectTryMs - now));
                             continue;
                         }
-                        pipe = TryConnect();
+                        pipe = TryConnect(curId);
                         if (pipe == null)
                         {
                             nextConnectTryMs = sw.ElapsedMilliseconds + ReconnectDelayMs;
                             wake.WaitOne(1000);
                             continue;
                         }
+                        connectedClientId = curId;
                         lastSentSig = null;
                         lastSentActive = false;
                     }
@@ -267,7 +291,7 @@ namespace Blend
             finally { ClosePipe(ref pipe); }
         }
 
-        static NamedPipeClientStream TryConnect()
+        static NamedPipeClientStream TryConnect(string appId)
         {
             for (int i = 0; i < 10; i++)
             {
@@ -276,7 +300,7 @@ namespace Blend
                 {
                     p = new NamedPipeClientStream(".", "discord-ipc-" + i, PipeDirection.InOut);
                     p.Connect(300);
-                    if (!TrySendFrame(p, OpHandshake, BuildHandshakeJson(ClientId))) { p.Dispose(); continue; }
+                    if (!TrySendFrame(p, OpHandshake, BuildHandshakeJson(appId))) { p.Dispose(); continue; }
                     if (!TryReadFrame(p, out int op, out _) || op == OpClose) { p.Dispose(); continue; }
                     return p;
                 }

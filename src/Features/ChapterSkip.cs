@@ -59,11 +59,13 @@ namespace Blend
             bool IntroFits(Part p) => p.Length <= LongestIntro && p.Start < duration * 0.6;
             bool OutroFits(Part p) => p.Length <= LongestOutro && p.Start >= duration * 0.5;
 
-            // an "Intro" next to a real "OP" is the cold open, which is story: leave it alone
+            // an "Intro" next to a real "OP" is the cold open, which is story: leave it alone.
+            // A generic "Intro" at t=0 or longer than MaxOpening (105s) without an explicit OP is also likely a cold open.
             bool hasOpening = parts.Any(p => p.Said == Said.Intro && IntroFits(p));
             foreach (var p in parts)
             {
-                if ((p.Said == Said.Intro || (p.Said == Said.MaybeIntro && !hasOpening)) && IntroFits(p)) found.Add(new SkipSegment(SkipKind.Intro, p.Start, p.End));
+                if (p.Said == Said.Intro && IntroFits(p)) found.Add(new SkipSegment(SkipKind.Intro, p.Start, p.End));
+                else if (p.Said == Said.MaybeIntro && !hasOpening && p.Start >= 5 && p.Length <= MaxOpening && IntroFits(p)) found.Add(new SkipSegment(SkipKind.Intro, p.Start, p.End));
                 else if ((p.Said == Said.Outro || p.Said == Said.Preview) && OutroFits(p)) found.Add(new SkipSegment(SkipKind.Outro, p.Start, p.End));
             }
 

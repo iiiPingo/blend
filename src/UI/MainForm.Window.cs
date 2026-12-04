@@ -22,7 +22,11 @@ namespace Blend
         string lastScreenDevice;
         Point? lastMouse;
         bool cursorHidden;
-        static Cursor blank;
+        Cursor blank;
+        IntPtr blankHicon;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool DestroyIcon(IntPtr hIcon);
 
         Size NormalMinimum => new Size(S(560), S(360));
         Size MiniMinimum => new Size(S(340), S(200));
@@ -605,8 +609,22 @@ namespace Blend
             if (hide == cursorHidden) return;
             cursorHidden = hide;
             if (hide && blank == null)
-                using (var bmp = new Bitmap(32, 32)) blank = new Cursor(bmp.GetHicon());
+            {
+                using (var bmp = new Bitmap(32, 32))
+                {
+                    blankHicon = bmp.GetHicon();
+                    blank = new Cursor(blankHicon);
+                }
+            }
             video.Cursor = hide ? blank : Cursors.Default;
+        }
+
+        void DisposeBlankCursor()
+        {
+            if (video != null && !video.IsDisposed) video.Cursor = Cursors.Default;
+            blank?.Dispose();
+            blank = null;
+            if (blankHicon != IntPtr.Zero) { DestroyIcon(blankHicon); blankHicon = IntPtr.Zero; }
         }
 
         // run a dialog with the bars out of its way
@@ -700,6 +718,7 @@ namespace Blend
             else if (player.State.HasFile && !seekThumbs.IsReadyFor(player.State.Path)) StartSeekThumbs(player.State.Path, player.State.Duration);
             if (!st.AniSkip) CancelAniSkip();
             else if (player.State.HasFile && onlineSkipsPath != player.State.Path) StartAniSkipLookup(player.State.Path, player.State.Duration);
+            discordRpc?.SetClientId(st.DiscordClientId);
             discordRpc?.SetEnabled(st.DiscordRpc);
         }
     }

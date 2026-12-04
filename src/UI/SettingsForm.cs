@@ -155,6 +155,7 @@ namespace Blend
             else if (key.StartsWith("watch:")) { st.Watch = TrackPicker.ParseMode(key.Substring(6)); Applied(); }
             else if (key.StartsWith("subcolor:")) { st.Subs.Color = Theme.Hex(Subtitles.TextColors[int.Parse(key.Substring(9))]); Applied(); }
             else if (key.StartsWith("key:")) view.Listen(key.Substring(4));
+            else if (key == "discordrpc" && !DiscordConfigured) PromptDiscordClientId();
             else if (Switches.TryGetValue(key, out var sw)) { sw.Set(!sw.Get()); Applied(); }
             else if (key == "audiolang" || key == "sublang") OpenPicker(key, LanguagePage(key));
             else if (key == "subfont") OpenPicker(key, FontPage());
@@ -428,7 +429,7 @@ namespace Blend
                     if (sel) Theme.Fill(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), Theme.Accent, S(1.5f));
                     TextRenderer.DrawText(g, page.Value, fNav, new Rectangle(r.X + S(14), r.Y, r.Width - S(18), r.Height), sel ? Theme.Text : Theme.Sub, Ux.L);
                 }
-                TextRenderer.DrawText(g, "Blend " + Version + " beta", fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
+                TextRenderer.DrawText(g, "Blend " + Version, fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
             }
 
             void DrawRow(Graphics g, Row r, Rectangle at)
@@ -438,8 +439,8 @@ namespace Blend
                 {
                     case RowKind.Switch:
                     {
-                        bool needsSetup = r.Key == "discordrpc" && !DiscordRpc.IsConfigured;
-                        if (hover == r.Key && !needsSetup) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
+                        bool needsSetup = r.Key == "discordrpc" && !f.DiscordConfigured;
+                        if (hover == r.Key) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
                         int rightW = needsSetup ? S(110) : S(60);
                         var text = new Rectangle(label.X, at.Y + (r.Hint != null ? S(6) : 0), label.Width - rightW, r.Hint != null ? S(22) : at.Height);
                         TextRenderer.DrawText(g, r.Label, fBody, text, needsSetup ? Theme.Sub : Theme.Text, Ux.L);
@@ -447,8 +448,8 @@ namespace Blend
                         if (needsSetup)
                         {
                             var badge = new Rectangle(at.Right - S(16) - S(88), at.Y + (at.Height - S(22)) / 2, S(88), S(22));
-                            Theme.Fill(g, badge, Theme.CardSoft, badge.Height / 2f);
-                            TextRenderer.DrawText(g, "Needs setup", fSmall, badge, Theme.Dim, Ux.C);
+                            Theme.Fill(g, badge, hover == r.Key ? Theme.AccentSoft : Theme.CardSoft, badge.Height / 2f);
+                            TextRenderer.DrawText(g, "Needs setup", fSmall, badge, hover == r.Key ? Theme.Accent : Theme.Dim, Ux.C);
                         }
                         else
                         {

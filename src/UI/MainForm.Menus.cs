@@ -172,6 +172,7 @@ namespace Blend
 
         // ---------------------------------------------------------------- more
         int Rotation => player != null && int.TryParse(player.Get("video-rotate"), out int r) ? ((r % 360) + 360) % 360 : 0;
+        string SkipLabel => bar.ActiveSkip == SkipKind.Outro ? "Skip outro" : "Skip intro";
 
         public List<PopupItem> MorePage(PageTurn turn)
         {
@@ -180,12 +181,13 @@ namespace Blend
             var list = new List<PopupItem> { new PopupItem { Text = "Open a video...", Detail = st.Shortcuts.Text("open"), Click = () => BeginInvoke((Action)OpenPicker) } };
             if (file)
             {
+                list.Add(new PopupItem { Text = "Close video", Detail = st.Shortcuts.Text("closevideo"), Click = CloseVideo });
                 list.Add(new PopupItem { Text = "Previous video", Click = () => Step(-1) });
                 list.Add(new PopupItem { Text = "Next video", Click = () => Step(+1) });
                 list.Add(PopupItem.Line());
             }
             // whatever didn't fit on a narrow bar is offered here
-            if (file && !bar.Shows("skip")) list.Add(new PopupItem { Text = "Skip intro", Detail = st.Shortcuts.Text("skipintro"), Click = SkipIntro });
+            if (file && !bar.Shows("skip")) list.Add(new PopupItem { Text = SkipLabel, Detail = st.Shortcuts.Text("skipintro"), Click = SkipIntro });
             if (file && !bar.Shows("audio")) list.Add(PopupItem.Link("Audio", null, () => turn(AudioPage(turn, back))));
             if (file && !bar.Shows("subs")) list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
             if (file && !bar.Shows("queue")) list.Add(new PopupItem { Text = "Up next queue", Click = () => BeginInvoke((Action)(() => OpenQueuePopup(bar.Bounds))) });
@@ -265,7 +267,7 @@ namespace Blend
                 return list;
             }
             list.Add(Row(paused ? "Play" : "Pause", "play", TogglePause));
-            list.Add(Row("Skip intro", "skipintro", SkipIntro));
+            list.Add(Row(SkipLabel, "skipintro", SkipIntro));
             list.Add(new PopupItem { Text = "Auto-skip intro", Selected = st.AutoSkipIntro, KeepOpen = true, Click = () => { st.AutoSkipIntro = !st.AutoSkipIntro; st.Save(); turn(ContextPage(turn), true); } });
             list.Add(new PopupItem { Text = "Auto-skip outro", Selected = st.AutoSkipOutro, KeepOpen = true, Click = () => { st.AutoSkipOutro = !st.AutoSkipOutro; st.Save(); turn(ContextPage(turn), true); } });
             list.Add(Row(ShortcutMap.LabelFor("back", st.SeekShort, st.SeekLong), "back", () => SeekBy(-st.SeekShort)));
@@ -291,6 +293,9 @@ namespace Blend
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
             list.Add(new PopupItem { Text = "Stop after this episode", Selected = stopAfterCurrent, Click = ToggleStopAfterCurrent });
             list.Add(new PopupItem { Text = "Lock window to video shape", Selected = st.LockVideoShape, KeepOpen = true, Click = () => { ToggleLockVideoShape(); turn(ContextPage(turn), true); } });
+            list.Add(PopupItem.Line());
+            list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));
+            list.Add(Row("Close video", "closevideo", CloseVideo));
             list.Add(Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen));
             list.Add(Row("Settings", "settings", () => BeginInvoke((Action)ShowSettings)));
             return list;
