@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="96" alt="Blend logo"></p>
 <h1 align="center">Blend</h1>
-<p align="center">A fast, minimal video player for Windows 11 with a built-in editor. Beta.</p>
+<p align="center">A fast, minimal video player for Windows 11 with a built-in editor.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
 ## Features
