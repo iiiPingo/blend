@@ -38,6 +38,9 @@ namespace Blend
         public int ScrollStep = 5;                       // scrollstep: volume per wheel notch over the video
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
+        public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
+        public bool SmoothMotion;                        // smoothmotion=1: mpv display-resample interpolation
+        public bool DialogueBoost;                       // dialogueboost=1: dynaudnorm audio filter
         public int SkipSeconds = 85;                     // introskip: how far to jump in a video without chapters
         public bool AutoPlayNext = true;                 // autoplaynext=0: stop after a video ends instead of advancing Up Next
         public bool SnapKeyframes = true;                // snapkeyframes=0: free trim without snapping to keyframes
@@ -109,6 +112,9 @@ namespace Blend
                         case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
+                        case "resume": s.ResumePlayback = v != "0"; break;
+                        case "smoothmotion": s.SmoothMotion = v == "1"; break;
+                        case "dialogueboost": s.DialogueBoost = v == "1"; break;
                         case "introskip": if (int.TryParse(v, out int secs)) s.SkipSeconds = secs; break;
                         case "autoplaynext": s.AutoPlayNext = v != "0"; break;
                         case "snapkeyframes": s.SnapKeyframes = v != "0"; break;
@@ -189,6 +195,9 @@ namespace Blend
                     sb.AppendLine("autoskipintro=" + Flag(AutoSkipIntro));
                     sb.AppendLine("autoskipoutro=" + Flag(AutoSkipOutro));
                     sb.AppendLine("autosyncsubs=" + Flag(AutoSyncSubs));
+                    sb.AppendLine("resume=" + Flag(ResumePlayback));
+                    sb.AppendLine("smoothmotion=" + Flag(SmoothMotion));
+                    sb.AppendLine("dialogueboost=" + Flag(DialogueBoost));
                     sb.AppendLine("introskip=" + SkipSeconds);
                     sb.AppendLine("autoplaynext=" + Flag(AutoPlayNext));
                     sb.AppendLine("snapkeyframes=" + Flag(SnapKeyframes));

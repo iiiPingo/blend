@@ -15,6 +15,7 @@ namespace Blend
         public double Duration;
         public Image Thumbnail;
         public bool IsCurrent;
+        public bool Watched;
     }
 
     // Parses series episode badges (S01E02, 1x02, Ep 2, - 02, [02]) and builds a clean short display title.

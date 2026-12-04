@@ -26,17 +26,19 @@ namespace Blend
             public override string ToString() => Start.ToString("0.00", CultureInfo.InvariantCulture) + "-" + End.ToString("0.00", CultureInfo.InvariantCulture);
         }
 
-        public enum Outcome { Synced, InSync, NoMatch }
+        public enum Outcome { Synced, InSync, LooksInSync, NoMatch }
 
         public sealed class Result
         {
             public double Offset;          // seconds to delay the subtitles by (+ later, - earlier)
             public double Peak;            // correlation at the best shift
             public double Z;               // how far the best shift stands above all the others
-            public double Lead;            // best minus the best shift at least a second away
+            public double Lead;            // best minus the best shift at least 2.5s away
+            public string Reason;          // plain reason when detection couldn't run or had no signal
             public bool Confident => Peak >= MinPeak && Z >= MinZ && Lead >= MinLead;
-            public Outcome Outcome => !Confident ? Outcome.NoMatch : Math.Abs(Offset) < MinOffset ? Outcome.InSync : Outcome.Synced;
-            public override string ToString() => string.Format(CultureInfo.InvariantCulture, "offset {0:0.00}s peak {1:0.000} z {2:0.0} lead {3:0.000}", Offset, Peak, Z, Lead);
+            public bool LooksInSync => !Confident && Math.Abs(Offset) < 0.5 && Peak >= 0.06 && Z >= 3.0 && Lead >= 0.015;
+            public Outcome Outcome => Confident ? (Math.Abs(Offset) < MinOffset ? Outcome.InSync : Outcome.Synced) : (LooksInSync ? Outcome.LooksInSync : Outcome.NoMatch);
+            public override string ToString() => string.Format(CultureInfo.InvariantCulture, "offset {0:0.00}s peak {1:0.000} z {2:0.0} lead {3:0.000}{4}", Offset, Peak, Z, Lead, string.IsNullOrEmpty(Reason) ? "" : " (" + Reason + ")");
         }
 
         public static string OffsetText(double sec) => (sec >= 0 ? "+" : "-") + Math.Abs(sec).ToString("0.0", CultureInfo.InvariantCulture) + "s";
@@ -48,7 +50,8 @@ namespace Blend
             {
                 case Outcome.Synced: return "Synced subtitles (" + OffsetText(r.Offset) + ")";
                 case Outcome.InSync: return "Subtitles already in sync";
-                default: return "Could not detect subtitle offset";
+                case Outcome.LooksInSync: return "Subtitles already look in sync";
+                default: return !string.IsNullOrEmpty(r.Reason) ? r.Reason : "Could not detect subtitle offset";
             }
         }
 
@@ -56,7 +59,17 @@ namespace Blend
         // The offset is measured against the file's own times, so it replaces the delay rather than adding to it.
         public static double? Decide(Result r, double current, out string message)
         {
-            if (r == null || !r.Confident) { message = "Could not detect subtitle offset"; return null; }
+            if (r == null) { message = "Could not detect subtitle offset"; return null; }
+            if (!r.Confident)
+            {
+                if (Math.Abs(r.Offset - current) < 0.5 && r.Peak >= 0.06 && r.Z >= 3.0 && r.Lead >= 0.015)
+                {
+                    message = "Subtitles already look in sync";
+                    return null;
+                }
+                message = !string.IsNullOrEmpty(r.Reason) ? r.Reason : "Could not detect subtitle offset";
+                return null;
+            }
             if (Math.Abs(r.Offset - current) < MinOffset) { message = "Subtitles already in sync"; return null; }
             double target = Math.Abs(r.Offset) < MinOffset ? 0 : r.Offset;
             message = Math.Abs(target) < 0.0005 ? "Synced subtitles (back to 0.0s)" : "Synced subtitles (" + OffsetText(target) + ")";
@@ -66,7 +79,7 @@ namespace Blend
         // ------------------------------------------------------------ subtitles: when someone is talking
         static readonly Regex Cue = new Regex(@"^\s*((?:\d+:)?\d{1,2}:\d{1,2}[,.]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{1,2}[,.]\d{1,3})", RegexOptions.Compiled);
         static readonly Regex Tags = new Regex(@"<[^>]*>|\{[^}]*\}", RegexOptions.Compiled);
-        static readonly Regex SignStyle = new Regex(@"sign|song|lyric|karaoke|kfx|\bop\b|\bed\b|opening|ending|title|note|insert|logo|eyecatch|screen|caption", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        static readonly Regex SignStyle = new Regex(@"\bsigns?\b|\bsongs?\b|lyric|karaoke|kfx|\bop\b|\bed\b|opening|ending|\btitle\b|\bnote\b|insert|\blogo\b|eyecatch|\bscreen\b|\bcaption\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly Regex Drawing = new Regex(@"\\p[1-9]|\\pos\(|\\move\(|\\org\(|\\k[fo]?\d", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // .ass / .ssa, or .srt / .vtt (told apart by what is inside, not by the name)
@@ -239,9 +252,9 @@ namespace Blend
             }
             int best = 0;
             for (int i = 1; i < r.Length; i++) if (r[i] > r[best]) best = i;
-            // the spread of every shift at least a second from the best (its own slope would hide a clean peak),
-            // and the best of those: two near-equal peaks mean it cannot tell
-            int away = (int)Math.Round(1 / Frame);
+            // the spread of every shift at least 2.5 seconds from the best (typical 2-4s dialogue lines make the peak
+            // shoulder wider than 1s, which would otherwise crush Lead and Z on anime with background music)
+            int away = (int)Math.Round(2.5 / Frame);
             var rest = r.Where((x, i) => Math.Abs(i - best) >= away).ToArray();
             double mean = rest.Length > 0 ? rest.Average() : 0;
             double sd = rest.Length > 1 ? Math.Sqrt(rest.Select(x => (x - mean) * (x - mean)).Average()) : 0;
@@ -269,6 +282,16 @@ namespace Blend
             var voice = Voice(Envelope(pcm, count));
             var cues = Intervals(subtitleText);
             if (voice.Length == 0 || cues.Count < 5) return null;
+            return Correlate(voice, Mask(cues, voice.Length));
+        }
+
+        // same as Detect, but returns a plain reason when the track has too little dialogue or speech
+        public static Result DetectDetailed(byte[] pcm, int count, string subtitleText)
+        {
+            var cues = Intervals(subtitleText);
+            if (cues.Count < 5) return new Result { Reason = "Not enough dialogue lines in this subtitle track" };
+            var voice = Voice(Envelope(pcm, count));
+            if (voice.Length == 0 || !voice.Any(v => v > 0)) return new Result { Reason = "No speech found in this audio track" };
             return Correlate(voice, Mask(cues, voice.Length));
         }
     }

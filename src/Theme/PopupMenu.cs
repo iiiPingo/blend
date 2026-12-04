@@ -85,6 +85,8 @@ namespace Blend
 
         /// <summary>Open upward whenever there is room, as the player's bottom bar needs.</summary>
         public bool PreferAbove;
+        /// <summary>When true, opens as a child context menu without closing the parent popup.</summary>
+        public bool SubPopup;
         int hover = -1, keyIdx = -1, dragRow = -1;
         string hotPart;                        // "minus" / "plus" / "reset" / "c3" inside the hovered row
         bool closing, allowDeactivateClose = true;
@@ -290,13 +292,16 @@ namespace Blend
 
         public void OpenAt(Control owner, Rectangle anchorClient, string trigger = null)
         {
-            CloseCurrent();
-            current = this;
-            currentAny = this;
+            if (!SubPopup)
+            {
+                CloseCurrent();
+                current = this;
+                currentAny = this;
+                lastClosedOwner = null;
+                lastClosedTrigger = null;
+            }
             ownerCtrl = owner;
             triggerId = trigger;
-            lastClosedOwner = null;
-            lastClosedTrigger = null;
             anchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
             var wa = Screen.FromRectangle(anchor).WorkingArea;
             int gap = S(5);
@@ -337,8 +342,11 @@ namespace Blend
         {
             if (closing || IsDisposed) return;
             closing = true;
-            if (current == this) current = null;
-            NotifyClosed(this, ownerCtrl, triggerId);
+            if (!SubPopup)
+            {
+                if (current == this) current = null;
+                NotifyClosed(this, ownerCtrl, triggerId);
+            }
             fade.Stop();
             Close();
         }

@@ -17,7 +17,7 @@ namespace Blend
 
         public static string AudioArgs(string file, int ffIndex) =>
             "-nostdin -v error -i " + Q(file) + " -map " + (ffIndex >= 0 ? "0:" + ffIndex : "0:a:0") + " -vn -sn -dn -t " + Secs +
-            " -ac 1 -ar " + SubSync.SampleRate + " -f s16le -";
+            " -af highpass=f=300,lowpass=f=3400 -ac 1 -ar " + SubSync.SampleRate + " -f s16le -";
 
         public static string SubArgs(string file, int ffIndex, string codec, string outFile) =>
             "-nostdin -v error -y -i " + Q(file) + " -map 0:" + ffIndex + " -t " + Secs + " -c:s " + (IsAss(codec) ? "copy" : "srt") + " " + Q(outFile);
@@ -66,7 +66,7 @@ namespace Blend
             ct.ThrowIfCancellationRequested();
             byte[] data = pcm.GetBuffer();
             int len = (int)pcm.Length;
-            return await Task.Run(() => SubSync.Detect(data, len, subtitleText), ct).ConfigureAwait(false);
+            return await Task.Run(() => SubSync.DetectDetailed(data, len, subtitleText), ct).ConfigureAwait(false);
         }
 
         // ffmpeg with stdout copied into 'into' (or thrown away); killed on cancel or after two minutes

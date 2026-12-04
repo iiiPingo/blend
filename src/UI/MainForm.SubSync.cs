@@ -71,7 +71,11 @@ namespace Blend
                     else
                     {
                         string text = await SubSyncRun.SubtitleTextAsync(ffmpeg, path, sub, cts.Token);
-                        r = await SubSyncRun.DetectAsync(ffmpeg, path, audio != null && !audio.External ? audio.FfIndex : -1, text, cts.Token);
+                        string audioFile = audio != null && audio.External && System.IO.File.Exists(audio.ExternalFile) ? audio.ExternalFile : path;
+                        int audioFf = audio != null && !audio.External ? audio.FfIndex : -1;
+                        r = await SubSyncRun.DetectAsync(ffmpeg, audioFile, audioFf, text, cts.Token);
+                        if (r != null && !string.IsNullOrEmpty(r.Reason) && TrackPicker.IsSignsOnly(sub))
+                            r.Reason = "This subtitle track looks like signs and songs only";
                     }
                 }
             }

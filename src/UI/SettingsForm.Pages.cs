@@ -64,6 +64,8 @@ namespace Blend
                     { "showspeed", On(() => st.ShowSpeed, v => st.ShowSpeed = v) },
                     { "chapterticks", On(() => st.ChapterTicks, v => st.ChapterTicks = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
+                    { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
+                    { "resume", On(() => st.ResumePlayback, v => st.ResumePlayback = v) },
                     { "hold2x", On(() => st.Hold2x, v => st.Hold2x = v) },
                     { "autoskipintro", On(() => st.AutoSkipIntro, v => st.AutoSkipIntro = v) },
                     { "autoskipoutro", On(() => st.AutoSkipOutro, v => st.AutoSkipOutro = v) },
@@ -138,8 +140,10 @@ namespace Blend
                 case "playback":
                     yield return Card("Picture",
                         Segments("anime4k", "Anime4K preset", 84, () => Anime4K.Name(st.Anime4K), Anime4K.All.Select(m => Pair(Anime4K.Name(m), Anime4K.Label(m))).ToArray()),
-                        Toggle_("blackbars", "Remove black bars", "Applies to every video"));
+                        Toggle_("blackbars", "Remove black bars", "Applies to every video"),
+                        Toggle_("smoothmotion", "Smooth motion", "Blends frames to match your screen"));
                     yield return Card("Controls",
+                        Toggle_("resume", "Resume where you left off", "Remembers your spot in each video"),
                         Toggle_("hold2x", "Hold for 2x speed", "Hold the mouse on the video, or a side button"),
                         Slide("scrollstep", "Volume per scroll notch", () => st.ScrollStep + "%"));
                     yield return Card("Intro and outro",

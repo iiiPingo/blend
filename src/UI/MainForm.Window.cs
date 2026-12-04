@@ -168,6 +168,11 @@ namespace Blend
             bar.Fullscreen = top.Fullscreen = fullscreen;
             bar.Calm(); top.Calm();
             LayoutOverlays();
+            if (!liveCrop && bars != null && bars.On)
+            {
+                if (bars.Current.HasValue) bars.Refit(video.Width, video.Height);
+                else _ = bars.ApplyForCurrentAsync(video.Width, video.Height);
+            }
         }
 
         void ToggleMaximize()
@@ -410,6 +415,7 @@ namespace Blend
             }
             if (anime != null && anime.Mode != st.Anime4K) SetAnime4K(st.Anime4K);
             if (bars != null && bars.On != st.BlackBars) SetBlackBars(st.BlackBars);
+            if (st.SmoothMotion != appliedSmoothMotion) { appliedSmoothMotion = st.SmoothMotion; SmoothMotion.Apply(player, st.SmoothMotion); }
         }
     }
 }

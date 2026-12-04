@@ -39,11 +39,13 @@ namespace Blend
             return r0;
         }
 
-        // after cropping, fill the window when the shapes nearly match (cuts at most a sliver), else leave it
+        // after cropping, fill the window when the shapes nearly match (cuts at most a sliver), else leave it.
+        // 4:3 / narrower-than-1.5 content never zooms to fill, so subtitles at the bottom are never cut off.
         public static double Panscan(int cropW, int cropH, int winW, int winH)
         {
             if (cropW <= 0 || cropH <= 0 || winW <= 0 || winH <= 0) return 0;
             double a = cropW / (double)cropH, w = winW / (double)winH;
+            if (a <= 1.5) return 0;
             return Math.Abs(a / w - 1) <= 0.15 ? 1 : 0;
         }
 
@@ -94,11 +96,14 @@ namespace Blend
             if (!On || string.IsNullOrEmpty(file)) return null;
             if (!cache.TryGetValue(file, out CropRect? rect))
             {
+                int vw = int.TryParse(player.Get("video-params/w"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int pw) && pw > 0 ? pw : st.VideoW;
+                int vh = int.TryParse(player.Get("video-params/h"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ph) && ph > 0 ? ph : st.VideoH;
+                if (vw <= 0 || vh <= 0) return null;   // video dimensions not ready yet: don't cache null
                 Busy = true; Changed?.Invoke();
                 try
                 {
                     var samples = await Sample(file, st.Duration);
-                    rect = CropDetect.Pick(samples, st.VideoW, st.VideoH);
+                    rect = CropDetect.Pick(samples, vw, vh);
                     cache[file] = rect;
                 }
                 catch (Exception ex) { Log.Crash(ex); Busy = false; Changed?.Invoke(); return "Couldn't check for black bars"; }
@@ -116,12 +121,15 @@ namespace Blend
             return rect.HasValue ? null : "No black bars in this video";
         }
 
-        // window resized: refit the fill
+        // window resized or fullscreen toggled: re-apply both crop and panscan
         public void Refit(int winW, int winH)
         {
-            if (On && Current.HasValue)
-                player.Set("panscan", CropDetect.Panscan(Current.Value.W, Current.Value.H, winW, winH).ToString(CultureInfo.InvariantCulture));
+            if (!On || !Current.HasValue) return;
+            player.Set("video-crop", Current.Value.ToMpv());
+            player.Set("panscan", CropDetect.Panscan(Current.Value.W, Current.Value.H, winW, winH).ToString(CultureInfo.InvariantCulture));
         }
+
+        public void ResetForFile() => Clear();
 
         public async Task<CropRect?> DetectForFileAsync(string file, double duration, int videoW, int videoH)
         {

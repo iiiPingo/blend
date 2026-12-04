@@ -15,6 +15,7 @@ namespace Blend
         readonly Timer timer = new Timer { Interval = 15 };
         string text = "", actionText;
         Action action;
+        int actionW;
         bool hot;
         DateTime shownAt;
         const double HoldMs = 900, ActionHoldMs = 5000, FadeMs = 350;
@@ -54,7 +55,7 @@ namespace Blend
 
         public string Message => text;
         public string ActionText => actionText;
-        public Rectangle ActionRect => action == null ? Rectangle.Empty : new Rectangle(Width - S(66), S(6), S(58), Height - S(12));
+        public Rectangle ActionRect => action == null ? Rectangle.Empty : new Rectangle(Width - actionW - S(8), S(6), actionW, Height - S(12));
 
         // text and size (tests render it without showing it)
         public void Prepare(string message, string actionLabel = null, Action run = null)
@@ -66,7 +67,13 @@ namespace Blend
             int w;
             using (var f = Theme.UiSemi(10f))
                 w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(52);
-            Size = new Size(w + (run != null ? S(70) : 0), S(38));
+            if (run != null)
+            {
+                using (var f = Theme.UiSemi(9f))
+                    actionW = Math.Max(S(58), TextRenderer.MeasureText(actionText ?? "", f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20));
+            }
+            else actionW = 0;
+            Size = new Size(w + (run != null ? actionW + S(12) : 0), S(38));
         }
 
         // show near the bottom centre of the video area (screen rect)
@@ -152,7 +159,7 @@ namespace Blend
             g.Clear(Theme.Card);
             var dot = new PointF(S(20), Height / 2f);
             Theme.Disc(g, dot, S(4), Theme.Accent);
-            int right = action != null ? S(70) : 0;
+            int right = action != null ? actionW + S(12) : 0;
             using (var f = Theme.UiSemi(10f))
                 TextRenderer.DrawText(g, text, f, new Rectangle(S(32), 0, Width - S(40) - right, Height), Theme.Text, Ux.L);
             if (action == null) return;

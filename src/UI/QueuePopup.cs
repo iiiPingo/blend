@@ -24,9 +24,9 @@ namespace Blend
         Control ownerCtrl;
         string triggerId, hover;
         Rectangle anchor;
-        bool closing, allowDeactivateClose = true;
+        bool closing, allowDeactivateClose = true, subMenuOpen;
 
-        public event Action<string> PlayVideo, RemoveVideo;
+        public event Action<string> PlayVideo, RemoveVideo, MarkUnwatched;
 
         public QueuePopup(float scale, UpNextQueue queue, Func<bool> getAutoPlay, Action toggleAutoPlay)
         {
@@ -149,7 +149,7 @@ namespace Blend
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (allowDeactivateClose && !closing && IsHandleCreated) BeginInvoke((Action)ClosePopup);
+            if (allowDeactivateClose && !subMenuOpen && !closing && IsHandleCreated) BeginInvoke((Action)ClosePopup);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -189,6 +189,45 @@ namespace Blend
             foreach (var kv in hits)
                 if (kv.Key.StartsWith("play:") && kv.Value.Contains(p)) return kv.Key;
             return null;
+        }
+
+        public void MarkUnwatchedForTest(int index)
+        {
+            if (index < 0 || index >= queue.Items.Count) return;
+            var it = queue.Items[index];
+            if (!it.Watched) return;
+            it.Watched = false;
+            MarkUnwatched?.Invoke(it.Path);
+            Invalidate();
+        }
+
+        void ShowWatchedMenu(int index, Point clientLoc)
+        {
+            if (index < 0 || index >= queue.Items.Count) return;
+            var it = queue.Items[index];
+            if (!it.Watched) return;
+            string path = it.Path;
+            var items = new List<PopupItem>
+            {
+                new PopupItem
+                {
+                    Text = "Mark as unwatched",
+                    Click = () =>
+                    {
+                        it.Watched = false;
+                        MarkUnwatched?.Invoke(path);
+                        Invalidate();
+                    },
+                },
+            };
+            subMenuOpen = true;
+            var menu = new PopupMenu(s, items, 4, S(180)) { SubPopup = true };
+            menu.FormClosed += (o, e) =>
+            {
+                subMenuOpen = false;
+                if (!closing && !IsDisposed) { Activate(); Focus(); Invalidate(); }
+            };
+            menu.OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "queue-ctx");
         }
 
         public void Press(string key)
@@ -277,6 +316,8 @@ namespace Blend
                             var prevInterp = g.InterpolationMode;
                             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             g.DrawImage(it.Thumbnail, thumbR);
+                            if (it.Watched && !it.IsCurrent)
+                                using (var dim = new SolidBrush(Color.FromArgb(80, 0, 0, 0))) g.FillRectangle(dim, thumbR);
                             g.InterpolationMode = prevInterp;
                             g.Clip = prevClip;
                         }
@@ -289,17 +330,24 @@ namespace Blend
                     Theme.Stroke(g, thumbR, Theme.Border, S(5), Math.Max(1, s));
 
                     int tx = thumbR.Right + S(10), rightLimit = hits["del:" + i].Left - S(4);
+                    if (it.Watched)
+                    {
+                        float cx = rightLimit - S(10), cy = row.Y + row.Height / 2f;
+                        using (var pen = new Pen(Theme.Accent, Math.Max(1.6f, s * 1.6f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                            g.DrawLines(pen, new[] { new PointF(cx - S(4.0f), cy + S(0.4f)), new PointF(cx - S(1.1f), cy + S(3.2f)), new PointF(cx + S(4.2f), cy - S(2.8f)) });
+                        rightLimit -= S(22);
+                    }
                     int badgeW = 0;
                     if (!string.IsNullOrEmpty(it.Badge))
                     {
                         badgeW = TextRenderer.MeasureText(it.Badge, fBadge, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width + S(12);
                         var br = new Rectangle(tx, row.Y + S(10), badgeW, S(18));
                         Theme.Fill(g, br, Theme.AccentSoft, S(4));
-                        TextRenderer.DrawText(g, it.Badge, fBadge, br, Theme.Accent, Ux.C);
+                        TextRenderer.DrawText(g, it.Badge, fBadge, br, it.Watched && !it.IsCurrent ? Theme.Sub : Theme.Accent, Ux.C);
                         tx += badgeW + S(6);
                     }
                     TextRenderer.DrawText(g, it.Title, fBody, new Rectangle(tx, row.Y + S(8), Math.Max(S(40), rightLimit - tx), S(22)),
-                        it.IsCurrent ? Theme.Accent : Theme.Text, Ux.L);
+                        it.IsCurrent ? Theme.Accent : it.Watched ? Theme.Sub : Theme.Text, Ux.L);
 
                     string sub = it.IsCurrent ? "Playing now" : "";
                     if (it.Duration > 0) sub = sub.Length > 0 ? sub + " · " + BottomBar.Time(it.Duration) : BottomBar.Time(it.Duration);
@@ -332,7 +380,13 @@ namespace Blend
         {
             base.OnMouseUp(e);
             if (sc.MouseUp(e)) return;
-            if (e.Button == MouseButtons.Left && HitAt(e.Location) is string h) Press(h);
+            string h = HitAt(e.Location);
+            if (e.Button == MouseButtons.Right && h != null && (h.StartsWith("play:") || h.StartsWith("del:")))
+            {
+                if (int.TryParse(h.Substring(h.IndexOf(':') + 1), out int ri)) ShowWatchedMenu(ri, e.Location);
+                return;
+            }
+            if (e.Button == MouseButtons.Left && h != null) Press(h);
         }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != null) { hover = null; Invalidate(); } }
 

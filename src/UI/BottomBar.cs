@@ -22,6 +22,7 @@ namespace Blend
         readonly HintWindow hint;
         string hover, pressed;
         int hoverX = -1;
+        double seekFrac;
 
         // what the bar shows (set by the window, then Invalidate)
         public double Position, Duration, Volume = 100, Speed = 1;
@@ -38,7 +39,7 @@ namespace Blend
         public ShortcutMap Shortcuts = new ShortcutMap();      // for the keys in the hover hints
 
         public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
-        public event Action<double> Seek, TrimIn, TrimOut;     // Seek: 0..1, TrimIn/Out: seconds
+        public event Action<double> Seek, SeekStart, SeekMove, SeekEnd, TrimIn, TrimOut;     // Seek*: 0..1, TrimIn/Out: seconds
         public event Action<int> VolumeChange;                 // 0..150
         public event Action<Rectangle> Anime4KMenu, CopyMenu, AudioMenu, SubsMenu, SpeedMenu, MoreMenu, EditorMenu, QueueMenu;   // anchor in client coords
         public event Action<string> Pressed;                   // any press (closes an open popup)
@@ -92,6 +93,7 @@ namespace Blend
 
         int S(float v) => (int)Math.Round(v * s);
 
+        public bool Seeking => pressed == "seek";
         public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare" || pressed == "in" || pressed == "out";
 
         // ---------------------------------------------------------------- layout (also used by the tests)
@@ -299,7 +301,7 @@ namespace Blend
         {
             // seek bar: thin track, accent fill, chapter/edit marks, knob on hover / drag
             var sr = SeekRect;
-            float frac = Duration > 0 ? (float)Math.Max(0, Math.Min(1, Position / Duration)) : 0;
+            float frac = Seeking ? (float)seekFrac : (Duration > 0 ? (float)Math.Max(0, Math.Min(1, Position / Duration)) : 0);
             bool seekHot = HasFile && (hover == "seek" || pressed == "seek");
             float th = EditMode ? S(8) : (seekHot ? S(6) : S(4));
             var track = new RectangleF(sr.X, sr.Y + (sr.Height - th) / 2f, sr.Width, th);
@@ -410,7 +412,8 @@ namespace Blend
             {
                 string clock = shortTime ? Time(Position) : Time(Position) + " / " + Time(Duration);
                 Color cc = Theme.Text;
-                if ((hover == "seek" || pressed == "seek") && Duration > 0 && hoverX >= 0) { clock = Time(Duration * Fraction(hoverX)); cc = Theme.Accent; }
+                if (Seeking && Duration > 0) { clock = Time(Duration * seekFrac); cc = Theme.Accent; }
+                else if (hover == "seek" && Duration > 0 && hoverX >= 0) { clock = Time(Duration * Fraction(hoverX)); cc = Theme.Accent; }
                 else if ((hover == "in" || pressed == "in") && Timeline?.Current != null) { clock = "Start " + Time(Timeline.Current.Start); cc = Theme.Accent; }
                 else if ((hover == "out" || pressed == "out") && Timeline?.Current != null) { clock = "End " + Time(Timeline.Current.End); cc = Theme.Accent; }
                 else if (hover == "volume" || pressed == "volume" || hover == "mute") { clock = "Volume " + (int)Math.Round(Volume) + "%"; cc = Theme.Sub; }
@@ -625,7 +628,7 @@ namespace Blend
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (pressed == "seek") { hoverX = e.X; SeekAt(e.X); return; }
+            if (pressed == "seek") { hoverX = e.X; SeekAt(e.X, false); return; }
             if (pressed == "in" || pressed == "out") { hoverX = e.X; TrimAt(pressed == "in", e.X); return; }
             if (pressed == "volume") { VolumeAt(e.X); return; }
             string h = HitAt(e.Location);
@@ -665,7 +668,7 @@ namespace Blend
                 hoverX = e.X;
                 if (Editing && Duration > 0 && Timeline != null && Timeline.Segments.Count > 1)
                     Timeline.SelectAt(Fraction(e.X) * Duration);
-                SeekAt(e.X);
+                SeekAt(e.X, true);
             }
             else if (h == "in" || h == "out") { hoverX = e.X; TrimAt(h == "in", e.X); }
             else if (h == "volume") VolumeAt(e.X);
@@ -679,9 +682,10 @@ namespace Blend
             string was = pressed;
             pressed = null;
             Capture = false;
+            if (was == "seek") { FinishSeek(); }
             if (was == "compare") CompareUp?.Invoke();
             if (was == "in" || was == "out") TrimDone?.Invoke();
-            if (e.Button == MouseButtons.Left && was != null && was != "in" && was != "out" && was == HitAt(e.Location)) Press(was);
+            if (e.Button == MouseButtons.Left && was != null && was != "seek" && was != "in" && was != "out" && was == HitAt(e.Location)) Press(was);
             Invalidate();
         }
 
@@ -729,9 +733,11 @@ namespace Blend
             base.OnMouseCaptureChanged(e);
             if (!Capture && pressed != null)
             {
-                if (pressed == "compare") CompareUp?.Invoke();   // never stay stuck on the original
-                if (pressed == "in" || pressed == "out") TrimDone?.Invoke();
+                string was = pressed;
                 pressed = null;
+                if (was == "seek") FinishSeek();
+                if (was == "compare") CompareUp?.Invoke();   // never stay stuck on the original
+                if (was == "in" || was == "out") TrimDone?.Invoke();
                 Invalidate();
             }
         }
@@ -755,12 +761,22 @@ namespace Blend
             return Math.Max(0, Math.Min(1, (x - r.X) / (double)Math.Max(1, r.Width)));
         }
 
-        void SeekAt(int x)
+        void SeekAt(int x, bool start)
         {
             if (!HasFile || Duration <= 0) return;
-            double f = Fraction(x);
-            Position = f * Duration;
-            Seek?.Invoke(f);
+            seekFrac = Fraction(x);
+            Position = seekFrac * Duration;
+            if (start) SeekStart?.Invoke(seekFrac);
+            else SeekMove?.Invoke(seekFrac);
+            Seek?.Invoke(seekFrac);
+            Invalidate();
+        }
+
+        void FinishSeek()
+        {
+            if (!HasFile || Duration <= 0) return;
+            Position = seekFrac * Duration;
+            SeekEnd?.Invoke(seekFrac);
             Invalidate();
         }
 

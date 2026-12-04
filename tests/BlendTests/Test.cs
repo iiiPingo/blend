@@ -88,7 +88,13 @@ namespace Blend
                 Run("SubSync", SubSync_);
                 Run("EditorPlayhead", EditorPlayhead_);
                 Run("Logo", Logo_);
-                if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); }
+                Run("SeekScrubber", SeekScrubber_);
+                Run("BlackBars11", BlackBars11_);
+                Run("SubSync11", SubSync11_);
+                Run("SubtitleMatcher", SubtitleMatcher_);
+                Run("ResumeStore", ResumeStore_);
+                Run("PlaybackFx", PlaybackFx_);
+                if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); Run("Stage1Window", Stage1Window_); }
                 else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
                 Say(pass + " checks, " + fail + " failed");
                 return fail == 0 ? 0 : 1;

@@ -47,6 +47,7 @@ namespace Blend
             { "target-colorspace-hint", "yes" },
             { "screenshot-format", "png" },
             { "sub-auto", "fuzzy" },
+            { "sub-file-paths", "Subs;subs;Subtitles;subtitles;Sub;sub" },
             { "sub-ass-override", "no" },        // styled .ASS typesetting stays as written (Force style on .ASS changes this)
             { "sub-use-margins", "yes" },        // plain subtitles can sit in the black bars
             { "ytdl", "no" },

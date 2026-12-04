@@ -50,8 +50,18 @@ namespace Blend
             if (tracks.Count == 0) list.Add(PopupItem.Note("This video has no audio track."));
             else list.Add(new PopupItem { Text = "No audio", Selected = !tracks.Any(t => t.Selected), Click = () => player?.Set("aid", "no") });
             list.Add(PopupItem.Line());
+            list.Add(PopupItem.Switch("Dialogue boost", () => st.DialogueBoost, ToggleDialogueBoost));
+            list.Add(PopupItem.Note("Evens out loud and quiet parts."));
+            list.Add(PopupItem.Line());
             list.Add(AudioSync());
             return list;
+        }
+
+        void ToggleDialogueBoost()
+        {
+            st.DialogueBoost = !st.DialogueBoost;
+            if (player != null) DialogueBoost.Apply(player, st.DialogueBoost);
+            st.Save();
         }
 
         PopupItem AudioSync() => PopupItem.Stepper("Audio sync", () => Subtitles.AudioDelayText(Delay("audio-delay")), "-50ms", "+50ms",
@@ -211,7 +221,7 @@ namespace Blend
             PopupMenu.CloseCurrent();
             PopupMenu menu = null;
             PageTurn turn = (items, keep) => menu.SetItems(items, keep);
-            menu = new PopupMenu(s, ContextPage(turn), 18, S(300));
+            menu = new PopupMenu(s, ContextPage(turn), 21, S(300));
             menu.OpenAt(this, new Rectangle(PointToClient(screen), new Size(1, 1)), "context");
         }
 
@@ -256,6 +266,8 @@ namespace Blend
             }
             list.Add(Row(paused ? "Play" : "Pause", "play", TogglePause));
             list.Add(Row("Skip intro", "skipintro", SkipIntro));
+            list.Add(new PopupItem { Text = "Auto-skip intro", Selected = st.AutoSkipIntro, KeepOpen = true, Click = () => { st.AutoSkipIntro = !st.AutoSkipIntro; st.Save(); turn(ContextPage(turn), true); } });
+            list.Add(new PopupItem { Text = "Auto-skip outro", Selected = st.AutoSkipOutro, KeepOpen = true, Click = () => { st.AutoSkipOutro = !st.AutoSkipOutro; st.Save(); turn(ContextPage(turn), true); } });
             list.Add(Row("Back 5 seconds", "back", () => SeekBy(-5)));
             list.Add(Row("Forward 5 seconds", "forward", () => SeekBy(5)));
             list.Add(Row("Back 30 seconds", "back30", () => SeekBy(-30)));
