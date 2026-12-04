@@ -17,6 +17,8 @@ NEW IN 1.1.1:
 - Moved the editor button from the bottom bar to an Edit video button beside Settings in the top bar. It opens the export window; E still opens the editor.
 - The Up next popup now stays open while you use it, and closes with a click outside, Esc, or its button.
 - Redrew the Shuffle and Repeat icons.
+- Fixed Save in the editor refusing a good lossless cut: such a cut starts on the keyframe just before your start point, so it runs a few seconds longer.
+- Discord status now works without setting up your own Application ID, and shows Blend's logo.
 
 NEW IN 1.1.0:
 - Fixed seekbar scrubbing and hover thumbnails on heavy 4K HEVC HDR and Dolby Vision files: smooth mouse tracking with single-in-flight keyframe seeks, exact seek on release, silent audio while dragging, HDR tone-mapped PNG thumbnails (fixed Dolby Vision Profile 5 Vulkan/libplacebo args with safe fallback), automatic ffmpeg download when needed for thumbnails, and non-blocking async player commands.
