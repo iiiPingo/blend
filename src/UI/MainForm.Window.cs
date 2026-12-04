@@ -379,6 +379,7 @@ namespace Blend
             bar.ShowCopy = st.ShowCopy;
             bar.ShowSpeed = st.ShowSpeed;
             bar.ChapterTicks = st.ChapterTicks;
+            bar.ShowSeekPreview = st.SeekPreview;
             bar.SnapKeyframes = st.SnapKeyframes;
             bar.WheelStep = st.ScrollStep;
             bar.Shortcuts = st.Shortcuts;
@@ -416,6 +417,8 @@ namespace Blend
             if (anime != null && anime.Mode != st.Anime4K) SetAnime4K(st.Anime4K);
             if (bars != null && bars.On != st.BlackBars) SetBlackBars(st.BlackBars);
             if (st.SmoothMotion != appliedSmoothMotion) { appliedSmoothMotion = st.SmoothMotion; SmoothMotion.Apply(player, st.SmoothMotion); }
+            if (!st.SeekPreview) CancelSeekThumbs();
+            else if (player.State.HasFile && !seekThumbs.IsReadyFor(player.State.Path)) StartSeekThumbs(player.State.Path, player.State.Duration);
         }
     }
 }

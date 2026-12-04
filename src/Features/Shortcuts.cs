@@ -65,6 +65,18 @@ namespace Blend
 
         public static ShortcutAction Action(string id) => Actions.FirstOrDefault(a => a.Id == id);
 
+        public static string LabelFor(string id, int seekShort, int seekLong)
+        {
+            switch (id)
+            {
+                case "back": return "Back " + seekShort + (seekShort == 1 ? " second" : " seconds");
+                case "forward": return "Forward " + seekShort + (seekShort == 1 ? " second" : " seconds");
+                case "back30": return "Back " + seekLong + (seekLong == 1 ? " second" : " seconds");
+                case "forward30": return "Forward " + seekLong + (seekLong == 1 ? " second" : " seconds");
+                default: return Action(id)?.Label ?? id;
+            }
+        }
+
         public IReadOnlyList<Keys> Get(string id) => map.TryGetValue(id, out var l) ? (IReadOnlyList<Keys>)l : new Keys[0];
 
         // the action a key press runs, or null (the first in the list wins if a hand-edited file repeats a key)

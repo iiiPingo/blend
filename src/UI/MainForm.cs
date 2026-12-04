@@ -40,19 +40,20 @@ namespace Blend
         readonly SpeedBoost boost = new SpeedBoost();
         readonly SeekScrubber scrubber = new SeekScrubber();
         readonly ResumeStore resumeStore = new ResumeStore();
-        CancellationTokenSource setupCts, probeCts, thumbCts;
+        CancellationTokenSource setupCts, probeCts, thumbCts, seekThumbCts;
         IPlayer player;
         Anime4KController anime;
         BlackBars bars;
         MediaProber prober;
         ThumbCache thumbCache;
+        SeekThumbCache seekThumbs;
         CropOverlay cropOverlay;
         Smtc smtc;
-        string pendingFile, shownPath;
+        string pendingFile, shownPath, stoppedAfterPath;
         List<string> pendingSubs = new List<string>();
         PartsPopup partsPop;
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
-        bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent;
+        bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
         double prevEditPos;
         long saveDue = -1, lastResumeSaveMs;
 
@@ -83,6 +84,8 @@ namespace Blend
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
             thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober);
+            seekThumbs = new SeekThumbCache(() => tools.FindFfmpeg());
+            bar.SeekThumbProvider = sec => player?.State.Path is string p ? seekThumbs.GetFrame(p, sec) : null;
             barWin = new OverlayWindow(bar, true, 0.96);
             topWin = new OverlayWindow(top, false, 0.94);
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };
@@ -230,6 +233,13 @@ namespace Blend
                 markedFinishedForCurrent = true;
                 SaveResumeProgress();
             }
+            if (!wasEof && ps.Eof && ps.HasFile)
+            {
+                wasEof = true;
+                SaveResumeProgress(true);
+                if (stopAfterCurrent) DisarmStopAfter(true);
+            }
+            else if (!ps.Eof) wasEof = false;
             CheckAutoSkip();
         }
 
@@ -259,7 +269,9 @@ namespace Blend
             player.Refresh();
             string loadedPath = player.State.Path;
             markedFinishedForCurrent = false;
+            wasEof = false;
             lastResumeSaveMs = Now;
+            StartSeekThumbs(loadedPath, player.State.Duration);
             ResetTimelineForPath(player.State.Duration);
             queue.SetCurrent(loadedPath, player.State.Duration);
             if (editMode) _ = LoadKeyframesAsync(loadedPath);
@@ -326,12 +338,59 @@ namespace Blend
             }
         }
 
+        void ToggleStopAfterCurrent()
+        {
+            stopAfterCurrent = !stopAfterCurrent;
+            bar.StopAfterCurrent = top.StopAfterCurrent = stopAfterCurrent;
+            bar.Invalidate(); top.Invalidate();
+            ShowToast(stopAfterCurrent ? "Will stop after this episode" : "Stop after this episode off");
+        }
+
+        void DisarmStopAfter(bool pauseAndNotify)
+        {
+            stopAfterCurrent = false;
+            bar.StopAfterCurrent = top.StopAfterCurrent = false;
+            bar.Invalidate(); top.Invalidate();
+            if (pauseAndNotify)
+            {
+                stoppedAfterPath = player?.State.Path;
+                player?.Set("pause", "yes");
+                ShowToast("Stopped after this episode");
+            }
+        }
+
+        void CancelSeekThumbs()
+        {
+            var c = seekThumbCts;
+            seekThumbCts = null;
+            if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
+            seekThumbs?.Reset();
+        }
+
+        async void StartSeekThumbs(string path, double duration)
+        {
+            CancelSeekThumbs();
+            if (closing || PlayerFactory != null || !st.SeekPreview || string.IsNullOrEmpty(path) || duration < SeekThumbCache.MinDuration) return;
+            var cts = new CancellationTokenSource();
+            seekThumbCts = cts;
+            try
+            {
+                await Task.Delay(1500, cts.Token);
+                if (closing || cts.IsCancellationRequested || player?.State.Path != path) return;
+                await seekThumbs.PrepareAsync(path, duration, cts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }
+
         void OnEndOfFile()
         {
             if (closing || player == null) return;
             string cur = player.State.Path;
             if (!string.IsNullOrEmpty(cur) && (player.State.Eof || player.State.Duration > 0 && player.State.Position >= player.State.Duration * ResumeStore.FinishedFraction))
                 SaveResumeProgress(true);
+            if (stopAfterCurrent) { DisarmStopAfter(true); return; }
+            if (!string.IsNullOrEmpty(cur) && string.Equals(stoppedAfterPath, cur, StringComparison.OrdinalIgnoreCase)) return;
             if (!st.AutoPlayNext) return;
             if (string.IsNullOrEmpty(cur)) return;
             queue.SetCurrent(cur, player.State.Duration);
@@ -359,6 +418,9 @@ namespace Blend
             if (FolderList.IsSubtitle(path)) { AddSubtitles(new[] { path }); return; }
             SaveResumeProgress();
             scrubber.Cancel(player);
+            CancelSeekThumbs();
+            stoppedAfterPath = null;
+            if (stopAfterCurrent) DisarmStopAfter(false);
             bars?.ResetForFile();
             EndBoost();
             autoSkip.Disarm();
@@ -1277,10 +1339,10 @@ namespace Blend
                 case "fullscreen": ToggleFullscreen(); break;
                 case "play": TogglePause(); break;
                 case "skipintro": SkipIntro(); break;
-                case "back": SeekBy(-5); break;
-                case "forward": SeekBy(5); break;
-                case "back30": SeekBy(-30); break;
-                case "forward30": SeekBy(30); break;
+                case "back": SeekBy(-st.SeekShort); break;
+                case "forward": SeekBy(st.SeekShort); break;
+                case "back30": SeekBy(-st.SeekLong); break;
+                case "forward30": SeekBy(st.SeekLong); break;
                 case "nextchapter": Jump(+1); break;
                 case "prevchapter": Jump(-1); break;
                 case "framenext": FrameStep(+1); break;
@@ -1339,6 +1401,7 @@ namespace Blend
             setupCts?.Cancel();
             probeCts?.Cancel();
             thumbCts?.Cancel();
+            CancelSeekThumbs();
             SetEditMode(false);      // never saved: Blend always opens as the player
             CloseCropMode();
             PopupMenu.CloseCurrent();
@@ -1362,7 +1425,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); }
+            if (disposing) { setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -1395,5 +1458,6 @@ namespace Blend
         public void EditorKeyForTest(string key) => EditorKey(key, bar.Hits.TryGetValue(key, out var r) ? r : bar.ClientRectangle);
         public CropRect? ExportCropForTest(int w, int h, int rotation) => EditCrop.ForExport(history.Crop, w, h, rotation);
         public ResumeStore ResumeForTest => resumeStore;
+        public bool StopAfterCurrentForTest => stopAfterCurrent;
     }
 }

@@ -268,10 +268,10 @@ namespace Blend
             list.Add(Row("Skip intro", "skipintro", SkipIntro));
             list.Add(new PopupItem { Text = "Auto-skip intro", Selected = st.AutoSkipIntro, KeepOpen = true, Click = () => { st.AutoSkipIntro = !st.AutoSkipIntro; st.Save(); turn(ContextPage(turn), true); } });
             list.Add(new PopupItem { Text = "Auto-skip outro", Selected = st.AutoSkipOutro, KeepOpen = true, Click = () => { st.AutoSkipOutro = !st.AutoSkipOutro; st.Save(); turn(ContextPage(turn), true); } });
-            list.Add(Row("Back 5 seconds", "back", () => SeekBy(-5)));
-            list.Add(Row("Forward 5 seconds", "forward", () => SeekBy(5)));
-            list.Add(Row("Back 30 seconds", "back30", () => SeekBy(-30)));
-            list.Add(Row("Forward 30 seconds", "forward30", () => SeekBy(30)));
+            list.Add(Row(ShortcutMap.LabelFor("back", st.SeekShort, st.SeekLong), "back", () => SeekBy(-st.SeekShort)));
+            list.Add(Row(ShortcutMap.LabelFor("forward", st.SeekShort, st.SeekLong), "forward", () => SeekBy(st.SeekShort)));
+            list.Add(Row(ShortcutMap.LabelFor("back30", st.SeekShort, st.SeekLong), "back30", () => SeekBy(-st.SeekLong)));
+            list.Add(Row(ShortcutMap.LabelFor("forward30", st.SeekShort, st.SeekLong), "forward30", () => SeekBy(st.SeekLong)));
             list.Add(PopupItem.Line());
             list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             list.Add(Row("Remove black bars", "blackbars", ToggleBlackBars, true, bars?.On ?? st.BlackBars));
@@ -288,6 +288,7 @@ namespace Blend
             list.Add(PopupItem.Line());
             list.Add(Row("Open the editor", "edit", () => SetEditMode(true)));
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
+            list.Add(new PopupItem { Text = "Stop after this episode", Selected = stopAfterCurrent, Click = ToggleStopAfterCurrent });
             list.Add(Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen));
             list.Add(Row("Settings", "settings", () => BeginInvoke((Action)ShowSettings)));
             return list;

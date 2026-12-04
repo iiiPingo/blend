@@ -17,7 +17,7 @@ namespace Blend
         string hover, pressed;
 
         public string Title;                        // null = no video
-        public bool Pinned, Mini, Maximized, Fullscreen;
+        public bool Pinned, Mini, Maximized, Fullscreen, StopAfterCurrent;
 
         public event Action PinToggle, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
         public event Action<Rectangle> PinMenu;
@@ -68,7 +68,20 @@ namespace Blend
             }
             int logo = S(22);
             Logo.Draw(g, new RectangleF(S(12), (Height - logo) / 2f, logo, logo));
-            TextRenderer.DrawText(g, Title ?? "Blend", fTitle, TitleRect, Title == null ? Theme.Sub : Theme.Text, Ux.L);
+            var tr = TitleRect;
+            if (StopAfterCurrent && tr.Width > S(110))
+            {
+                using (var fPill = Theme.UiSemi(8f))
+                {
+                    string pillText = "Stop after";
+                    int pw = TextRenderer.MeasureText(pillText, fPill, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(16);
+                    var pill = new Rectangle(tr.Right - pw, (Height - S(22)) / 2, pw, S(22));
+                    Theme.Fill(g, pill, Theme.AccentSoft, pill.Height / 2f);
+                    TextRenderer.DrawText(g, pillText, fPill, pill, Theme.Accent, Ux.C);
+                    tr = new Rectangle(tr.X, tr.Y, Math.Max(0, tr.Width - pw - S(8)), tr.Height);
+                }
+            }
+            TextRenderer.DrawText(g, Title ?? "Blend", fTitle, tr, Title == null ? Theme.Sub : Theme.Text, Ux.L);
 
             // Pin: Pour / Pulp's button. Off = dim icon, on = accent fill with a dark icon
             var pr = hits["pin"];

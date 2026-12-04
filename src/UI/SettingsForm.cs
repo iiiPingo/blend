@@ -495,7 +495,7 @@ namespace Blend
                 if (other != null && pending != key)
                 {
                     pending = key;
-                    warning = ShortcutMap.Show(key) + " is already used by " + ShortcutMap.Action(other).Label + ". Press it again to move it here, or Esc to cancel.";
+                    warning = ShortcutMap.Show(key) + " is already used by " + ShortcutMap.LabelFor(other, f.st.SeekShort, f.st.SeekLong) + ". Press it again to move it here, or Esc to cancel.";
                     Invalidate();
                     return;
                 }

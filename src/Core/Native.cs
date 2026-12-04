@@ -78,6 +78,18 @@ namespace Blend
             return found;
         }
 
+        // every running Blend main window (for --exit when multiple windows are open)
+        public static System.Collections.Generic.List<IntPtr> FindAllMain()
+        {
+            var list = new System.Collections.Generic.List<IntPtr>();
+            EnumWindows((h, l) =>
+            {
+                if (GetProp(h, MainProp) != IntPtr.Zero) list.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
         // hand a file to the running window; true when it took it
         public static bool SendOpen(IntPtr hwnd, string path)
         {

@@ -31,11 +31,16 @@ namespace Blend
         public const double MinHideDelay = 0.5, MaxHideDelay = 10, OldHideDelay = 1;
         public static readonly double DefaultHideDelay = Math.Round(OldHideDelay / 1.38, 3);   // 0.725s: the bars leave 1.38x sooner
         public const int MinScrollStep = 1, MaxScrollStep = 25, MinSkipSeconds = 10, MaxSkipSeconds = 240;
+        public const int MinSeekShort = 1, MaxSeekShort = 60, MinSeekLong = 5, MaxSeekLong = 300;
         public double HideDelay = DefaultHideDelay;      // barhide: seconds the bars stay after the mouse rests (only written when picked)
         public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
         public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true;
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
+        public bool SeekPreview = true;                  // seekpreview=0: hide seekbar thumbnail preview
+        public bool NewWindow;                           // newwindow=1: open each video in its own Blend window
         public int ScrollStep = 5;                       // scrollstep: volume per wheel notch over the video
+        public int SeekShort = 5;                        // seekshort: Left / Right seek step in seconds
+        public int SeekLong = 30;                        // seeklong: Shift+Left / Right, J and L seek step in seconds
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
         public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
@@ -55,6 +60,8 @@ namespace Blend
         {
             HideDelay = double.IsNaN(HideDelay) ? DefaultHideDelay : Math.Max(MinHideDelay, Math.Min(MaxHideDelay, HideDelay));
             ScrollStep = Math.Max(MinScrollStep, Math.Min(MaxScrollStep, ScrollStep));
+            SeekShort = Math.Max(MinSeekShort, Math.Min(MaxSeekShort, SeekShort));
+            SeekLong = Math.Max(MinSeekLong, Math.Min(MaxSeekLong, SeekLong));
             SkipSeconds = Math.Max(MinSkipSeconds, Math.Min(MaxSkipSeconds, SkipSeconds));
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
@@ -63,6 +70,7 @@ namespace Blend
 
         // a file we couldn't read stays untouched: never overwrite his settings with defaults
         public bool SaveBlocked { get; private set; }
+        Dictionary<string, string> baseline;
 
         public static Settings Load() => Load(Paths.Settings);
 
@@ -108,7 +116,11 @@ namespace Blend
                         case "showcopy": s.ShowCopy = v != "0"; break;
                         case "showspeed": s.ShowSpeed = v != "0"; break;
                         case "chapterticks": s.ChapterTicks = v != "0"; break;
+                        case "seekpreview": s.SeekPreview = v != "0"; break;
+                        case "newwindow": s.NewWindow = v == "1"; break;
                         case "scrollstep": if (int.TryParse(v, out int step)) s.ScrollStep = step; break;
+                        case "seekshort": if (int.TryParse(v, out int sh)) s.SeekShort = sh; break;
+                        case "seeklong": if (int.TryParse(v, out int lg)) s.SeekLong = lg; break;
                         case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
@@ -141,6 +153,7 @@ namespace Blend
             }
             catch (Exception ex) { s.SaveBlocked = true; Log.Crash(ex); }
             s.Clamp();
+            s.baseline = s.ToMap();
             return s;
         }
 
@@ -157,74 +170,146 @@ namespace Blend
 
         static readonly object saveGate = new object();
 
+        Dictionary<string, string> ToMap()
+        {
+            Clamp();
+            var m = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["theme"] = Theme,
+                ["accent"] = Accent,
+                ["volume"] = Math.Max(0, Math.Min(150, Volume)).ToString(CultureInfo.InvariantCulture),
+                ["muted"] = Flag(Muted),
+                ["anime4k"] = Blend.Anime4K.Name(Anime4K),
+                ["blackbars"] = Flag(BlackBars),
+                ["registered"] = Flag(RegisteredPlayer),
+                ["autoregister"] = Flag(AutoRegister),
+                ["keepontop"] = Flag(KeepOnTop),
+                ["mini"] = Flag(Mini),
+                ["hold2x"] = Flag(Hold2x),
+                ["showskip"] = Flag(ShowSkip),
+                ["showanime4k"] = Flag(ShowAnime4K),
+                ["showcompare"] = Flag(ShowCompare),
+                ["showbars"] = Flag(ShowBarsButton),
+                ["showedit"] = Flag(ShowEdit),
+                ["showqueue"] = Flag(ShowQueue),
+                ["showcopy"] = Flag(ShowCopy),
+                ["showspeed"] = Flag(ShowSpeed),
+                ["chapterticks"] = Flag(ChapterTicks),
+                ["seekpreview"] = Flag(SeekPreview),
+                ["newwindow"] = Flag(NewWindow),
+                ["scrollstep"] = ScrollStep.ToString(CultureInfo.InvariantCulture),
+                ["seekshort"] = SeekShort.ToString(CultureInfo.InvariantCulture),
+                ["seeklong"] = SeekLong.ToString(CultureInfo.InvariantCulture),
+                ["autoskipintro"] = Flag(AutoSkipIntro),
+                ["autoskipoutro"] = Flag(AutoSkipOutro),
+                ["autosyncsubs"] = Flag(AutoSyncSubs),
+                ["resume"] = Flag(ResumePlayback),
+                ["smoothmotion"] = Flag(SmoothMotion),
+                ["dialogueboost"] = Flag(DialogueBoost),
+                ["introskip"] = SkipSeconds.ToString(CultureInfo.InvariantCulture),
+                ["autoplaynext"] = Flag(AutoPlayNext),
+                ["snapkeyframes"] = Flag(SnapKeyframes),
+                ["exportcopy"] = Flag(ExportCopyFile),
+                ["exportmb"] = ExportTargetMb.ToString(CultureInfo.InvariantCulture),
+                ["exportcap"] = ExportResCap.ToString(CultureInfo.InvariantCulture),
+                ["exportenc"] = ExportEncoder,
+                ["watch"] = TrackPicker.ModeName(Watch),
+                ["audiolang"] = AudioLang,
+                ["sublang"] = SubLang,
+                ["subfont"] = Subs.Font,
+                ["subsize"] = Subs.Size.ToString(CultureInfo.InvariantCulture),
+                ["subpos"] = Subs.Position.ToString(CultureInfo.InvariantCulture),
+                ["subcolor"] = Subs.Color,
+                ["suboutline"] = Number(Subs.Outline),
+                ["subshadow"] = Number(Subs.Shadow),
+                ["subbox"] = Flag(Subs.Box),
+                ["forceass"] = Flag(Subs.ForceAss),
+            };
+            if (!Window.IsEmpty) m["window"] = Rect(Window);
+            if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
+            if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) m["barhide"] = HideDelay.ToString("0.###", CultureInfo.InvariantCulture);
+            if (!string.IsNullOrWhiteSpace(ExportFolder)) m["exportfolder"] = ExportFolder;
+            foreach (var a in ShortcutMap.Actions)
+                if (!Shortcuts.IsDefault(a.Id)) m["key." + a.Id] = Shortcuts.Stored(a.Id);
+            return m;
+        }
+
+        static readonly string[] KeyOrder =
+        {
+            "theme", "accent", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
+            "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
+            "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
+            "scrollstep", "seekshort", "seeklong", "autoskipintro", "autoskipoutro", "autosyncsubs", "resume",
+            "smoothmotion", "dialogueboost", "introskip", "autoplaynext", "snapkeyframes", "exportcopy",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "watch", "audiolang", "sublang", "subfont",
+            "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
+        };
+
         public void Save() => Save(Paths.Settings);
 
         public void Save(string path)
         {
             if (SaveBlocked) return;
             lock (saveGate)
+            {
+                System.Threading.Mutex mtx = null;
+                bool held = false;
                 try
                 {
+                    mtx = new System.Threading.Mutex(false, "Blend.SettingsSave.v1");
+                    try { held = mtx.WaitOne(2000); }
+                    catch (System.Threading.AbandonedMutexException) { held = true; }
+
+                    var current = ToMap();
+                    Dictionary<string, string> toWrite;
+                    if (baseline != null && File.Exists(path))
+                    {
+                        var disk = Load(path);
+                        if (disk.SaveBlocked) return;
+                        toWrite = disk.ToMap();
+                        var allKeys = new HashSet<string>(baseline.Keys, StringComparer.OrdinalIgnoreCase);
+                        foreach (var k in current.Keys) allKeys.Add(k);
+                        foreach (var k in allKeys)
+                        {
+                            bool had = baseline.TryGetValue(k, out string oldVal);
+                            bool has = current.TryGetValue(k, out string newVal);
+                            if (had == has && string.Equals(oldVal, newVal, StringComparison.Ordinal)) continue;
+                            if (has) { toWrite[k] = newVal; baseline[k] = newVal; }
+                            else { toWrite.Remove(k); baseline.Remove(k); }
+                        }
+                    }
+                    else
+                    {
+                        toWrite = current;
+                        baseline = new Dictionary<string, string>(current, StringComparer.OrdinalIgnoreCase);
+                    }
+
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     var sb = new StringBuilder();
                     sb.AppendLine("# Blend settings (safe to edit while Blend is closed)");
-                    sb.AppendLine("theme=" + Theme);
-                    sb.AppendLine("accent=" + Accent);
-                    if (!Window.IsEmpty) sb.AppendLine("window=" + Rect(Window));
-                    sb.AppendLine("volume=" + Math.Max(0, Math.Min(150, Volume)));
-                    sb.AppendLine("muted=" + (Muted ? "1" : "0"));
-                    sb.AppendLine("anime4k=" + Blend.Anime4K.Name(Anime4K));
-                    sb.AppendLine("blackbars=" + (BlackBars ? "1" : "0"));
-                    sb.AppendLine("registered=" + (RegisteredPlayer ? "1" : "0"));
-                    sb.AppendLine("autoregister=" + Flag(AutoRegister));
-                    sb.AppendLine("keepontop=" + (KeepOnTop ? "1" : "0"));
-                    sb.AppendLine("mini=" + (Mini ? "1" : "0"));
-                    if (!MiniWindow.IsEmpty) sb.AppendLine("miniwindow=" + Rect(MiniWindow));
-                    sb.AppendLine("hold2x=" + (Hold2x ? "1" : "0"));
-                    if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) sb.AppendLine("barhide=" + HideDelay.ToString("0.###", CultureInfo.InvariantCulture));
-                    sb.AppendLine("showskip=" + Flag(ShowSkip));
-                    sb.AppendLine("showanime4k=" + Flag(ShowAnime4K));
-                    sb.AppendLine("showcompare=" + Flag(ShowCompare));
-                    sb.AppendLine("showbars=" + Flag(ShowBarsButton));
-                    sb.AppendLine("showedit=" + Flag(ShowEdit));
-                    sb.AppendLine("showqueue=" + Flag(ShowQueue));
-                    sb.AppendLine("showcopy=" + Flag(ShowCopy));
-                    sb.AppendLine("showspeed=" + Flag(ShowSpeed));
-                    sb.AppendLine("chapterticks=" + Flag(ChapterTicks));
-                    sb.AppendLine("scrollstep=" + ScrollStep);
-                    sb.AppendLine("autoskipintro=" + Flag(AutoSkipIntro));
-                    sb.AppendLine("autoskipoutro=" + Flag(AutoSkipOutro));
-                    sb.AppendLine("autosyncsubs=" + Flag(AutoSyncSubs));
-                    sb.AppendLine("resume=" + Flag(ResumePlayback));
-                    sb.AppendLine("smoothmotion=" + Flag(SmoothMotion));
-                    sb.AppendLine("dialogueboost=" + Flag(DialogueBoost));
-                    sb.AppendLine("introskip=" + SkipSeconds);
-                    sb.AppendLine("autoplaynext=" + Flag(AutoPlayNext));
-                    sb.AppendLine("snapkeyframes=" + Flag(SnapKeyframes));
-                    sb.AppendLine("exportcopy=" + Flag(ExportCopyFile));
-                    if (!string.IsNullOrWhiteSpace(ExportFolder)) sb.AppendLine("exportfolder=" + ExportFolder);
-                    sb.AppendLine("exportmb=" + ExportTargetMb);
-                    sb.AppendLine("exportcap=" + ExportResCap);
-                    sb.AppendLine("exportenc=" + ExportEncoder);
-                    sb.AppendLine("watch=" + TrackPicker.ModeName(Watch));
-                    sb.AppendLine("audiolang=" + AudioLang);
-                    sb.AppendLine("sublang=" + SubLang);
-                    sb.AppendLine("subfont=" + Subs.Font);
-                    sb.AppendLine("subsize=" + Subs.Size);
-                    sb.AppendLine("subpos=" + Subs.Position);
-                    sb.AppendLine("subcolor=" + Subs.Color);
-                    sb.AppendLine("suboutline=" + Number(Subs.Outline));
-                    sb.AppendLine("subshadow=" + Number(Subs.Shadow));
-                    sb.AppendLine("subbox=" + (Subs.Box ? "1" : "0"));
-                    sb.AppendLine("forceass=" + (Subs.ForceAss ? "1" : "0"));
+                    var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var k in KeyOrder)
+                        if (toWrite.TryGetValue(k, out string val)) { sb.AppendLine(k + "=" + val); emitted.Add(k); }
                     foreach (var a in ShortcutMap.Actions)
-                        if (!Shortcuts.IsDefault(a.Id)) sb.AppendLine("key." + a.Id + "=" + Shortcuts.Stored(a.Id));
-                    string tmp = path + ".tmp";
+                    {
+                        string k = "key." + a.Id;
+                        if (toWrite.TryGetValue(k, out string val)) { sb.AppendLine(k + "=" + val); emitted.Add(k); }
+                    }
+                    foreach (var kv in toWrite)
+                        if (!emitted.Contains(kv.Key)) sb.AppendLine(kv.Key + "=" + kv.Value);
+
+                    string tmp = path + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
                     File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
                     if (File.Exists(path)) File.Replace(tmp, path, null);
                     else File.Move(tmp, path);
                 }
                 catch (Exception ex) { Log.Crash(ex); }
+                finally
+                {
+                    if (held) { try { mtx.ReleaseMutex(); } catch { } }
+                    mtx?.Dispose();
+                }
+            }
         }
     }
 }

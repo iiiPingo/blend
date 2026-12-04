@@ -20,13 +20,14 @@ namespace Blend
         readonly Font fText, fSmall, fIcon, fIconBig, fIconSmall;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
         readonly HintWindow hint;
+        readonly SeekPreviewWindow preview;
         string hover, pressed;
         int hoverX = -1;
         double seekFrac;
 
         // what the bar shows (set by the window, then Invalidate)
         public double Position, Duration, Volume = 100, Speed = 1;
-        public bool Paused = true, Muted, HasFile, Fullscreen;
+        public bool Paused = true, Muted, HasFile, Fullscreen, StopAfterCurrent;
         public Anime4KMode Anime4K;
         public bool Comparing, BlackBars, BlackBarsBusy, CropMode, HasEditCrop, SnapKeyframes = true;
         public EditHistory History;                            // Undo and Redo show whether there is a step to take
@@ -34,9 +35,10 @@ namespace Blend
         public double[] Keyframes = new double[0];
         public EditTimeline Timeline = new EditTimeline();
         // what Settings turns on and off
-        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true;
+        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true, ShowSeekPreview = true;
         public int WheelStep = 5;
         public ShortcutMap Shortcuts = new ShortcutMap();      // for the keys in the hover hints
+        public Func<double, Image> SeekThumbProvider;
 
         public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
         public event Action<double> Seek, SeekStart, SeekMove, SeekEnd, TrimIn, TrimOut;     // Seek*: 0..1, TrimIn/Out: seconds
@@ -84,6 +86,7 @@ namespace Blend
             fIconBig = Theme.Icons(14f);
             fIconSmall = Theme.Icons(8f);
             hint = new HintWindow(scale);
+            preview = new SeekPreviewWindow(scale);
             swapTimer.Tick += (o, e) =>
             {
                 if (swapClock.Elapsed.TotalMilliseconds >= SwapMs) { swapTimer.Stop(); swapFrom?.Dispose(); swapFrom = null; }
@@ -453,7 +456,11 @@ namespace Blend
             if (hits.ContainsKey("copy")) Button(g, "copy", Theme.GCamera, fIcon, false);
             if (hits.ContainsKey("audio")) Button(g, "audio", Theme.GAudio, fIcon, false, HasFile);
             if (hits.ContainsKey("subs")) Button(g, "subs", Theme.GSubs, fIcon, false, HasFile);
-            if (hits.ContainsKey("queue")) Button(g, "queue", Theme.GQueue, fIcon, false, HasFile);
+            if (hits.ContainsKey("queue"))
+            {
+                Button(g, "queue", Theme.GQueue, fIcon, false, HasFile);
+                if (StopAfterCurrent) Theme.Disc(g, new PointF(hits["queue"].Right - S(8), hits["queue"].Y + S(8)), S(3), Theme.Accent);
+            }
             if (hits.TryGetValue("speed", out var spd))
             {
                 bool changed = Math.Abs(Speed - 1) > 0.001;
@@ -615,7 +622,7 @@ namespace Blend
                 case "copy": return "Copy frame (right-click for more)";
                 case "audio": return "Audio";
                 case "subs": return "Subtitles";
-                case "queue": return "Up next queue";
+                case "queue": return StopAfterCurrent ? "Up next queue (stopping after this episode)" : "Up next queue";
                 case "speed": return "Speed";
                 case "more": return "More";
                 case "full": return With(Fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen");
@@ -628,11 +635,12 @@ namespace Blend
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (pressed == "seek") { hoverX = e.X; SeekAt(e.X, false); return; }
+            if (pressed == "seek") { hoverX = e.X; SeekAt(e.X, false); UpdateSeekPreview(e.X); return; }
             if (pressed == "in" || pressed == "out") { hoverX = e.X; TrimAt(pressed == "in", e.X); return; }
             if (pressed == "volume") { VolumeAt(e.X); return; }
             string h = HitAt(e.Location);
-            if (h == "seek") { hoverX = e.X; Invalidate(); }
+            if (h == "seek") { hoverX = e.X; UpdateSeekPreview(e.X); Invalidate(); }
+            else preview.HidePreview();
             if (h != hover)
             {
                 hover = h;
@@ -646,6 +654,7 @@ namespace Blend
         {
             base.OnMouseLeave(e);
             hint.Cancel();
+            preview.HidePreview();
             if (pressed == null && hover != null) { hover = null; hoverX = -1; Invalidate(); }
         }
 
@@ -792,14 +801,22 @@ namespace Blend
             Invalidate();
         }
 
-        public void Calm() { hint.Cancel(); if (pressed == null) { hover = null; hoverX = -1; } Invalidate(); }
+        void UpdateSeekPreview(int mouseX)
+        {
+            if (!HasFile || Duration <= 0 || !Visible) { preview.HidePreview(); return; }
+            double sec = Fraction(mouseX) * Duration;
+            Image thumb = ShowSeekPreview ? SeekThumbProvider?.Invoke(sec) : null;
+            preview.ShowAt(this, SeekRect, mouseX, sec, thumb);
+        }
+
+        public void Calm() { hint.Cancel(); preview.HidePreview(); if (pressed == null) { hover = null; hoverX = -1; } Invalidate(); }
 
         // offscreen pictures: draw as if the mouse were on a button (x for the seek bar)
         public void HoverForTest(string key, int x = -1) { hover = key; hoverX = x; Invalidate(); }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { swapTimer.Dispose(); swapFrom?.Dispose(); hint.Dispose(); fText.Dispose(); fSmall.Dispose(); fIcon.Dispose(); fIconBig.Dispose(); fIconSmall.Dispose(); }
+            if (disposing) { swapTimer.Dispose(); swapFrom?.Dispose(); hint.Dispose(); preview.Dispose(); fText.Dispose(); fSmall.Dispose(); fIcon.Dispose(); fIconBig.Dispose(); fIconSmall.Dispose(); }
             base.Dispose(disposing);
         }
     }

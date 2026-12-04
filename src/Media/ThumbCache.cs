@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -152,5 +153,186 @@ namespace Blend
                 if (!p.WaitForExit(10000)) { try { p.Kill(); } catch { } }
             }
         }
+    }
+
+    // Generates a low-priority background strip of 16:9 seekbar preview frames (1 frame every 10s, 160x90)
+    // cached under %TEMP%\Blend\thumbs\seek-<hash>. Keyed by path, file size, and modified time.
+    sealed class SeekThumbCache : IDisposable
+    {
+        public const double MinDuration = 60.0;
+        public const double IntervalSec = 10.0;
+        public const int ThumbW = 160, ThumbH = 90;
+
+        readonly Func<string> findFfmpeg;
+        readonly object gate = new object();
+        string readyPath;
+        string[] readyFiles = new string[0];
+        readonly Dictionary<int, Image> loaded = new Dictionary<int, Image>();
+
+        public SeekThumbCache(Func<string> findFfmpeg)
+        {
+            this.findFfmpeg = findFfmpeg;
+        }
+
+        public static string StripDirFor(string videoPath)
+        {
+            long sz = 0, ticks = 0;
+            try
+            {
+                var fi = new FileInfo(videoPath);
+                if (fi.Exists) { sz = fi.Length; ticks = fi.LastWriteTimeUtc.Ticks; }
+            }
+            catch { }
+            return Path.Combine(ThumbCache.CacheDir, "seek-" + ThumbCache.KeyFor(videoPath, sz, ticks));
+        }
+
+        public static int NearestIndex(double seconds, int count, double interval = IntervalSec)
+        {
+            if (count <= 0) return -1;
+            if (double.IsNaN(seconds) || seconds <= 0) return 0;
+            int idx = (int)Math.Round(seconds / interval);
+            return Math.Max(0, Math.Min(count - 1, idx));
+        }
+
+        public static string FfmpegArgs(string videoPath, string outPattern) =>
+            "-nostdin -hide_banner -loglevel error -threads 1 -skip_frame nokey -i \"" + videoPath +
+            "\" -vf \"fps=1/10:round=near:start_time=0,scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2\" -q:v 6 -f image2 \"" + outPattern + "\"";
+
+        public void Reset()
+        {
+            lock (gate)
+            {
+                readyPath = null;
+                readyFiles = new string[0];
+                foreach (var img in loaded.Values) { try { img.Dispose(); } catch { } }
+                loaded.Clear();
+            }
+        }
+
+        public bool IsReadyFor(string videoPath)
+        {
+            lock (gate)
+                return !string.IsNullOrEmpty(videoPath) && string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase) && readyFiles.Length > 0;
+        }
+
+        public Image GetFrame(string videoPath, double seconds)
+        {
+            if (string.IsNullOrEmpty(videoPath)) return null;
+            lock (gate)
+            {
+                if (!string.Equals(readyPath, videoPath, StringComparison.OrdinalIgnoreCase) || readyFiles.Length == 0)
+                    return null;
+                int idx = NearestIndex(seconds, readyFiles.Length);
+                if (idx < 0 || idx >= readyFiles.Length) return null;
+                if (loaded.TryGetValue(idx, out var cached)) return cached;
+                var bmp = LoadSafeImg(readyFiles[idx]);
+                if (bmp != null)
+                {
+                    if (loaded.Count > 64)
+                    {
+                        foreach (var old in loaded.Values) { try { old.Dispose(); } catch { } }
+                        loaded.Clear();
+                    }
+                    loaded[idx] = bmp;
+                }
+                return bmp;
+            }
+        }
+
+        public async Task<bool> PrepareAsync(string videoPath, double duration, CancellationToken ct)
+        {
+            if (string.IsNullOrEmpty(videoPath) || duration < MinDuration || !File.Exists(videoPath)) return false;
+            string dir = StripDirFor(videoPath);
+            string done = Path.Combine(dir, "done.txt");
+            if (File.Exists(done))
+            {
+                var existing = ListFrames(dir);
+                if (existing.Length > 0) { SetReady(videoPath, existing); return true; }
+            }
+
+            string ffmpeg = findFfmpeg?.Invoke();
+            if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return false;
+
+            string tmpDir = dir + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(tmpDir);
+                string pattern = Path.Combine(tmpDir, "f%04d.jpg");
+                await Task.Run(() => RunLowPriority(ffmpeg, FfmpegArgs(videoPath, pattern), ct), ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return false;
+
+                var generated = ListFrames(tmpDir);
+                if (generated.Length == 0) return false;
+
+                Directory.CreateDirectory(dir);
+                foreach (var src in generated)
+                {
+                    string dst = Path.Combine(dir, Path.GetFileName(src));
+                    try { if (File.Exists(dst)) File.Delete(dst); File.Move(src, dst); } catch { }
+                }
+                File.WriteAllText(done, IntervalSec.ToString(CultureInfo.InvariantCulture));
+                var finalFiles = ListFrames(dir);
+                if (finalFiles.Length > 0) { SetReady(videoPath, finalFiles); return true; }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+            finally
+            {
+                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+            }
+            return false;
+        }
+
+        void SetReady(string path, string[] files)
+        {
+            lock (gate)
+            {
+                foreach (var img in loaded.Values) { try { img.Dispose(); } catch { } }
+                loaded.Clear();
+                readyPath = path;
+                readyFiles = files;
+            }
+        }
+
+        static string[] ListFrames(string dir)
+        {
+            try
+            {
+                var files = Directory.GetFiles(dir, "f*.jpg");
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                return files;
+            }
+            catch { return new string[0]; }
+        }
+
+        static Image LoadSafeImg(string jpg)
+        {
+            try
+            {
+                using (var fs = new FileStream(jpg, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var raw = Image.FromStream(fs))
+                    return new Bitmap(raw);
+            }
+            catch { return null; }
+        }
+
+        static void RunLowPriority(string exe, string args, CancellationToken ct)
+        {
+            var psi = new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
+            };
+            using (var p = Process.Start(psi))
+            using (ct.Register(() => { try { if (!p.HasExited) p.Kill(); } catch { } }))
+            {
+                try { p.PriorityClass = ProcessPriorityClass.Idle; }
+                catch { try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { } }
+                p.StandardError.ReadToEndAsync();
+                p.StandardOutput.ReadToEnd();
+                if (!p.WaitForExit(120000)) { try { p.Kill(); } catch { } }
+            }
+        }
+
+        public void Dispose() => Reset();
     }
 }

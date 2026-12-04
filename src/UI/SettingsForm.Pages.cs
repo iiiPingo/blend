@@ -63,6 +63,8 @@ namespace Blend
                     { "showcopy", On(() => st.ShowCopy, v => st.ShowCopy = v) },
                     { "showspeed", On(() => st.ShowSpeed, v => st.ShowSpeed = v) },
                     { "chapterticks", On(() => st.ChapterTicks, v => st.ChapterTicks = v) },
+                    { "seekpreview", On(() => st.SeekPreview, v => st.SeekPreview = v) },
+                    { "newwindow", On(() => st.NewWindow, v => st.NewWindow = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
                     { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
                     { "resume", On(() => st.ResumePlayback, v => st.ResumePlayback = v) },
@@ -86,6 +88,8 @@ namespace Blend
                 {
                     { "hidedelay", Of(Settings.MinHideDelay, Settings.MaxHideDelay, 0.5, () => st.HideDelay, v => st.HideDelay = v) },
                     { "scrollstep", Of(Settings.MinScrollStep, Settings.MaxScrollStep, 1, () => st.ScrollStep, v => st.ScrollStep = (int)v) },
+                    { "seekshort", Of(Settings.MinSeekShort, Settings.MaxSeekShort, 1, () => st.SeekShort, v => st.SeekShort = (int)v) },
+                    { "seeklong", Of(Settings.MinSeekLong, Settings.MaxSeekLong, 5, () => st.SeekLong, v => st.SeekLong = (int)v) },
                     { "introskip", Of(Settings.MinSkipSeconds, Settings.MaxSkipSeconds, 5, () => st.SkipSeconds, v => st.SkipSeconds = (int)v) },
                     { "subsize", Of(SubtitleStyle.MinSize, SubtitleStyle.MaxSize, 2, () => st.Subs.Size, v => st.Subs.Size = (int)v) },
                     { "subpos", Of(SubtitleStyle.MinPosition, SubtitleStyle.MaxPosition, 1, () => st.Subs.Position, v => st.Subs.Position = (int)v) },
@@ -131,7 +135,9 @@ namespace Blend
                         Toggle_("showqueue", "Up next queue"),
                         Toggle_("showcopy", "Copy frame"),
                         Toggle_("showspeed", "Speed"));
-                    yield return Card("Seek bar", Toggle_("chapterticks", "Chapter marks"));
+                    yield return Card("Seek bar",
+                        Toggle_("chapterticks", "Chapter marks"),
+                        Toggle_("seekpreview", "Seek bar preview", "Shows a thumbnail while hovering the seek bar"));
                     yield return Card("Hiding",
                         Slide("hidedelay", "Hide the bars after the mouse rests", () => Seconds(st.HideDelay)),
                         Note(() => "They show while the mouse moves over the video, and leave at once when it leaves Blend."));
@@ -145,7 +151,9 @@ namespace Blend
                     yield return Card("Controls",
                         Toggle_("resume", "Resume where you left off", "Remembers your spot in each video"),
                         Toggle_("hold2x", "Hold for 2x speed", "Hold the mouse on the video, or a side button"),
-                        Slide("scrollstep", "Volume per scroll notch", () => st.ScrollStep + "%"));
+                        Slide("scrollstep", "Volume per scroll notch", () => st.ScrollStep + "%"),
+                        Slide("seekshort", "Short seek (Left / Right)", () => st.SeekShort + "s"),
+                        Slide("seeklong", "Long seek (Shift+Left / Right, J / L)", () => st.SeekLong + "s"));
                     yield return Card("Intro and outro",
                         Toggle_("autoskipintro", "Auto-skip intro", "Found from chapter names and lengths, with Undo"),
                         Toggle_("autoskipoutro", "Auto-skip outro"),
@@ -181,7 +189,7 @@ namespace Blend
                 case "shortcuts":
                     var keys = Card("Player");
                     keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen. The right-click menu shows them too."));
-                    foreach (var a in ShortcutMap.Actions.Where(x => !x.Editor)) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = a.Label });
+                    foreach (var a in ShortcutMap.Actions.Where(x => !x.Editor)) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = ShortcutMap.LabelFor(a.Id, st.SeekShort, st.SeekLong) });
                     yield return keys;
                     var edit = Card("Editor");
                     edit.Rows.Add(Note(() => "These work while the editor is open. Esc closes the crop frame, then the editor, and Backspace deletes a part too."));
@@ -194,6 +202,8 @@ namespace Blend
                     yield return Card("Look",
                         Segments("theme", "Theme", 78, () => Theme.ModeName(Theme.Mode), Pair("dark", "Dark"), Pair("oled", "OLED")),
                         new Row { Kind = RowKind.Accents, Key = "accent", Colors = Theme.Presets, Picked = () => Theme.Accent });
+                    yield return Card("Windows",
+                        Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"));
                     bool on = isRegistered();
                     var player = Card("Video player",
                         Note(() => note ?? "Blend lists itself in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and Unregister undoes it.", "playernote"),

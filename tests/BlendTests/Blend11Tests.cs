@@ -333,5 +333,141 @@ namespace Blend
             }
             finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
         }
+
+        static void Stage2Logic_()
+        {
+            // ---- Custom seek step: defaults, clamp, round-trip, ShortcutMap.LabelFor
+            var def = new Settings();
+            Eq(5, def.SeekShort, "default short seek 5s");
+            Eq(30, def.SeekLong, "default long seek 30s");
+            Ok(!def.NewWindow && def.SeekPreview, "Stage 2 defaults: NewWindow off, SeekPreview on");
+
+            string sf = Path.Combine(sandbox, "s11-stage2.ini");
+            def.SeekShort = 12; def.SeekLong = 90; def.NewWindow = true; def.SeekPreview = false;
+            def.Save(sf);
+            var back = Settings.Load(sf);
+            Eq(12, back.SeekShort, "SeekShort round-trip");
+            Eq(90, back.SeekLong, "SeekLong round-trip");
+            Ok(back.NewWindow && !back.SeekPreview, "NewWindow & SeekPreview round-trip");
+
+            File.WriteAllText(sf, "seekshort=0\nseeklong=999\n");
+            var clamped = Settings.Load(sf);
+            Eq(Settings.MinSeekShort, clamped.SeekShort, "SeekShort clamps to 1");
+            Eq(Settings.MaxSeekLong, clamped.SeekLong, "SeekLong clamps to 300");
+
+            Eq("Back 1 second", ShortcutMap.LabelFor("back", 1, 30), "singular 1 second");
+            Eq("Forward 12 seconds", ShortcutMap.LabelFor("forward", 12, 30), "custom short seek label");
+            Eq("Back 90 seconds", ShortcutMap.LabelFor("back30", 5, 90), "custom long seek label");
+            Eq("Forward 90 seconds", ShortcutMap.LabelFor("forward30", 5, 90), "custom forward long seek label");
+
+            // ---- Multi-window Settings diff-based merge-save
+            string mf = Path.Combine(sandbox, "multi-settings.ini");
+            var seed = new Settings { Volume = 100, Theme = "dark", Anime4K = Anime4KMode.Off };
+            seed.Save(mf);
+
+            var win1 = Settings.Load(mf);
+            var win2 = Settings.Load(mf);
+
+            win1.Volume = 72;
+            win1.Save(mf);
+
+            win2.Theme = "oled";
+            win2.Save(mf);
+
+            win1.Anime4K = Anime4KMode.HQ;
+            win1.Save(mf);
+
+            var final = Settings.Load(mf);
+            Eq(72, final.Volume, "multi-window merge keeps win1 volume");
+            Eq("oled", final.Theme, "multi-window merge keeps win2 theme");
+            Eq(Anime4KMode.HQ, final.Anime4K, "multi-window merge keeps win1 anime4k");
+
+            // ---- SeekThumbCache: NearestIndex, FfmpegArgs, <60s skip, cached strip load
+            Eq(0, SeekThumbCache.NearestIndex(0, 10), "0s -> frame 0");
+            Eq(0, SeekThumbCache.NearestIndex(4.9, 10), "4.9s -> frame 0");
+            Eq(1, SeekThumbCache.NearestIndex(5.1, 10), "5.1s -> frame 1");
+            Eq(9, SeekThumbCache.NearestIndex(500, 10), "clamps to last frame");
+            Eq(-1, SeekThumbCache.NearestIndex(10, 0), "empty strip -> -1");
+
+            string ffa = SeekThumbCache.FfmpegArgs(@"C:\v\ep1.mkv", @"C:\t\f%04d.jpg");
+            Ok(ffa.Contains("-threads 1") && ffa.Contains("-skip_frame nokey") && ffa.Contains("fps=1/10") && ffa.Contains("160:90"), "seek preview ffmpeg args: " + ffa);
+
+            string shortVid = Path.Combine(sandbox, "short.mp4");
+            File.WriteAllText(shortVid, "short video bytes");
+            using (var stc = new SeekThumbCache(() => null))
+            {
+                bool okShort = stc.PrepareAsync(shortVid, 45, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(!okShort && stc.GetFrame(shortVid, 10) == null, "files under 1 minute are skipped");
+
+                // Pre-populated cached strip loads immediately without ffmpeg
+                string longVid = Path.Combine(sandbox, "long.mp4");
+                File.WriteAllText(longVid, "long video bytes");
+                string stripDir = SeekThumbCache.StripDirFor(longVid);
+                Directory.CreateDirectory(stripDir);
+                using (var bmp = new Bitmap(160, 90))
+                {
+                    bmp.Save(Path.Combine(stripDir, "f0001.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg);
+                    bmp.Save(Path.Combine(stripDir, "f0002.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg);
+                }
+                File.WriteAllText(Path.Combine(stripDir, "done.txt"), "10");
+
+                bool okCached = stc.PrepareAsync(longVid, 120, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(okCached && stc.IsReadyFor(longVid), "loads existing cached strip");
+                var frame = stc.GetFrame(longVid, 11);
+                Ok(frame != null && frame.Width == 160 && frame.Height == 90, "returns nearest 160x90 cached frame");
+                try { Directory.Delete(stripDir, true); } catch { }
+            }
+        }
+
+        static void Stage2Window_()
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            KeepAwake.SetOverride = flags => 0;
+            var fake = new FakePlayer();
+            var st = new Settings { Window = new Rectangle(120, 90, 1100, 680), SeekShort = 10, SeekLong = 60 };
+            var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) };
+            try
+            {
+                f.Show(); Pump(150);
+                string dir = Path.Combine(sandbox, "stopafter");
+                Directory.CreateDirectory(dir);
+                string ep1 = Path.Combine(dir, "Show - 01.mkv");
+                string ep2 = Path.Combine(dir, "Show - 02.mkv");
+                File.WriteAllText(ep1, "v1");
+                File.WriteAllText(ep2, "v2");
+
+                fake.State.Duration = 1440; fake.State.Position = 100; fake.State.Paused = false;
+                f.Open(ep1); Pump(50);
+
+                // Custom seek step used by keys and context menu
+                fake.Log.Clear();
+                f.HandleKey(Keys.Right);
+                Eq("seek 10 relative+exact", fake.Log.Last(), "Right uses custom SeekShort=10");
+                f.HandleKey(Keys.Left);
+                Eq("seek -10 relative+exact", fake.Log.Last(), "Left uses custom SeekShort=-10");
+                f.HandleKey(Keys.L);
+                Eq("seek 60 relative+exact", fake.Log.Last(), "L uses custom SeekLong=60");
+                f.HandleKey(Keys.J);
+                Eq("seek -60 relative+exact", fake.Log.Last(), "J uses custom SeekLong=-60");
+
+                var ctx = f.ContextPage((rows, keep) => { });
+                Ok(ctx.Any(i => i.Text == "Forward 10 seconds") && ctx.Any(i => i.Text == "Back 60 seconds"), "Context menu reflects custom seek steps");
+
+                // Stop after this episode: arms indicator, prevents advancing Up next on EOF, pauses, disarms itself
+                var stopItem = ctx.FirstOrDefault(i => i.Text == "Stop after this episode");
+                Ok(stopItem != null && !stopItem.Selected, "Context menu has Stop after this episode");
+                stopItem.Click();
+                Ok(f.StopAfterCurrentForTest && f.TopForTest.StopAfterCurrent && f.BarForTest.StopAfterCurrent, "arming sets indicator on TopBar and BottomBar");
+                Ok(f.BarForTest.Tip("queue").Contains("stopping after this episode"), "queue tooltip reflects armed state");
+
+                fake.Log.Clear();
+                fake.State.Position = 1440; fake.State.Eof = true;
+                fake.Raise(); Pump(80);
+                Ok(!f.StopAfterCurrentForTest && !f.TopForTest.StopAfterCurrent && !f.BarForTest.StopAfterCurrent, "disarms itself after episode ends");
+                Ok(!fake.Log.Any(l => l.StartsWith("load ")), "does not advance to ep2 when Stop after was armed");
+                Eq("yes", fake.Get("pause"), "stays paused at the end");
+            }
+            finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
+        }
     }
 }
