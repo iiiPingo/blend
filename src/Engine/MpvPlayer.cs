@@ -100,7 +100,8 @@ namespace Blend
             LibMpv.Observe(ctx, (ulong)Prop.Idle, "idle-active", LibMpv.FmtFlag);
             LibMpv.Observe(ctx, (ulong)Prop.DW, "dwidth", LibMpv.FmtInt64);
             LibMpv.Observe(ctx, (ulong)Prop.DH, "dheight", LibMpv.FmtInt64);
-            LibMpv.Observe(ctx, (ulong)Prop.Chapters, "chapter-list/count", LibMpv.FmtInt64);
+            // like the track list: only the nudge, so two episodes with the same number of chapters still update
+            LibMpv.Observe(ctx, (ulong)Prop.Chapters, "chapter-list", LibMpv.FmtNone);
             LibMpv.Observe(ctx, (ulong)Prop.Speed, "speed", LibMpv.FmtDouble);
             // no value wanted, just the nudge: the list is read again when tracks appear or the picked one changes
             LibMpv.Observe(ctx, (ulong)Prop.Tracks, "track-list", LibMpv.FmtNone);
@@ -141,8 +142,9 @@ namespace Blend
             var s = State;
             // lists are read before taking the lock: asking mpv while holding it could stall the window thread
             List<double> chapters = null;
+            List<string> titles = null;
             List<MediaTrack> tracks = null;
-            if (id == Prop.Chapters) chapters = ReadChapters(has ? Marshal.ReadInt64(v) : 0);
+            if (id == Prop.Chapters) chapters = ReadChapters(n => LibMpv.GetProperty(ctx, n), out titles);
             else if (id == Prop.Tracks) tracks = ReadTracks(n => LibMpv.GetProperty(ctx, n));
             lock (s)
                 switch (id)
@@ -158,7 +160,7 @@ namespace Blend
                     case Prop.Idle: s.Idle = has && Marshal.ReadInt32(v) != 0; break;
                     case Prop.DW: s.VideoW = has ? (int)Marshal.ReadInt64(v) : 0; break;
                     case Prop.DH: s.VideoH = has ? (int)Marshal.ReadInt64(v) : 0; break;
-                    case Prop.Chapters: s.Chapters.Clear(); s.Chapters.AddRange(chapters); break;
+                    case Prop.Chapters: SetChapters(chapters, titles); break;
                     case Prop.Speed: if (has) s.Speed = Dbl(v); break;
                     case Prop.Tracks: s.Tracks.Clear(); s.Tracks.AddRange(tracks); break;
                 }
@@ -167,12 +169,44 @@ namespace Blend
                 Post(() => { Interlocked.Exchange(ref statePosted, 0); StateChanged?.Invoke(); });
         }
 
-        List<double> ReadChapters(long count)
+        // chapter times and names through plain property reads (pure over the reader, tested)
+        public static List<double> ReadChapters(Func<string, string> get, out List<string> titles)
         {
             var list = new List<double>();
+            titles = new List<string>();
+            if (!int.TryParse(get("chapter-list/count"), out int count)) return list;
             for (int i = 0; i < count && i < 500; i++)
-                if (double.TryParse(LibMpv.GetProperty(ctx, "chapter-list/" + i + "/time"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t)) list.Add(t);
+            {
+                if (!double.TryParse(get("chapter-list/" + i + "/time"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t)) continue;
+                list.Add(t);
+                titles.Add(get("chapter-list/" + i + "/title"));
+            }
             return list;
+        }
+
+        // callers hold the State lock
+        void SetChapters(List<double> times, List<string> titles)
+        {
+            State.Chapters.Clear(); State.Chapters.AddRange(times);
+            State.ChapterTitles.Clear(); State.ChapterTitles.AddRange(titles);
+        }
+
+        public void Refresh()
+        {
+            if (ctx == IntPtr.Zero || closing) return;
+            string path = Get("path");
+            double.TryParse(Get("time-pos"), NumberStyles.Float, CultureInfo.InvariantCulture, out double position);
+            double.TryParse(Get("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out double duration);
+            var chapters = ReadChapters(Get, out var titles);
+            var tracks = ReadTracks(Get);
+            lock (State)
+            {
+                if (path != null) { State.Path = path; State.Idle = false; }
+                State.Position = position;
+                if (duration > 0) State.Duration = duration;
+                SetChapters(chapters, titles);
+                State.Tracks.Clear(); State.Tracks.AddRange(tracks);
+            }
         }
 
         // mpv's track-list through plain property reads (pure over the reader, tested)

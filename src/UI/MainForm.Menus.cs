@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Text;
 using System.Globalization;
 using System.Linq;
 using System.Windows.Forms;
@@ -12,7 +11,6 @@ namespace Blend
     sealed partial class MainForm
     {
         public static readonly double[] Speeds = { 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3 };
-        static string[] fontNames;
 
         // swaps the rows of the open popup: (rows, keep the scroll position)
         public delegate void PageTurn(List<PopupItem> rows, bool keepScroll = false);
@@ -96,35 +94,22 @@ namespace Blend
         public List<PopupItem> StylePage(PageTurn turn, Action back)
         {
             var u = st.Subs;
-            string N(double v) => v <= 0 ? "None" : v.ToString("0.#", CultureInfo.InvariantCulture);
             return new List<PopupItem>
             {
                 PopupItem.Back("Subtitle style", back),
-                PopupItem.Link("Font", u.Font == SubtitleStyle.DefaultFont ? "Default" : u.Font, () => turn(FontPage(turn, () => turn(StylePage(turn, back))))),
+                PopupItem.Link("Font", Subtitles.FontText(u.Font), () => turn(FontPage(turn, () => turn(StylePage(turn, back))))),
                 PopupItem.Slider("Size", SubtitleStyle.MinSize, SubtitleStyle.MaxSize, 2, () => u.Size, v => { u.Size = (int)v; SubsChanged(); }, () => u.Size.ToString()),
                 PopupItem.Slider("Position", SubtitleStyle.MinPosition, SubtitleStyle.MaxPosition, 1, () => u.Position, v => { u.Position = (int)v; SubsChanged(); },
-                    () => u.Position == 100 ? "Normal" : u.Position > 100 ? "Lower " + (u.Position - 100) : "Higher " + (100 - u.Position)),
+                    () => Subtitles.PositionText(u.Position)),
                 PopupItem.Swatches("Text colour", Subtitles.TextColors, () => Theme.TryHex(u.Color, out var c) ? c : Color.White, c => { u.Color = Theme.Hex(c); SubsChanged(); }),
-                PopupItem.Slider("Outline", 0, SubtitleStyle.MaxEdge, 0.5, () => u.Outline, v => { u.Outline = v; SubsChanged(); }, () => N(u.Outline)),
-                PopupItem.Slider("Shadow", 0, SubtitleStyle.MaxEdge, 0.5, () => u.Shadow, v => { u.Shadow = v; SubsChanged(); }, () => N(u.Shadow)),
+                PopupItem.Slider("Outline", 0, SubtitleStyle.MaxEdge, 0.5, () => u.Outline, v => { u.Outline = v; SubsChanged(); }, () => Subtitles.EdgeText(u.Outline)),
+                PopupItem.Slider("Shadow", 0, SubtitleStyle.MaxEdge, 0.5, () => u.Shadow, v => { u.Shadow = v; SubsChanged(); }, () => Subtitles.EdgeText(u.Shadow)),
                 PopupItem.Switch("Background box", () => u.Box, () => { u.Box = !u.Box; SubsChanged(); }),
                 PopupItem.Line(),
                 PopupItem.Switch("Force style on .ASS", () => u.ForceAss, () => { u.ForceAss = !u.ForceAss; SubsChanged(); }),
                 PopupItem.Note("Off keeps styled anime subtitles and signs exactly as they were made."),
                 new PopupItem { Text = "Reset style", KeepOpen = true, Click = () => { u.Reset(); SubsChanged(); turn(StylePage(turn, back), true); } },
             };
-        }
-
-        static string[] FontNames()
-        {
-            if (fontNames != null) return fontNames;
-            try
-            {
-                using (var c = new InstalledFontCollection())
-                    fontNames = c.Families.Select(f => f.Name).Where(n => n.Length > 0 && n[0] != '@').Distinct().OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToArray();
-            }
-            catch (Exception ex) { Log.Crash(ex); fontNames = new string[0]; }
-            return fontNames;
         }
 
         public List<PopupItem> FontPage(PageTurn turn, Action back)
@@ -136,7 +121,7 @@ namespace Blend
                 Click = () => { st.Subs.Font = value; SubsChanged(); turn(FontPage(turn, back), true); },
             });
             Add("Default", SubtitleStyle.DefaultFont);
-            foreach (var n in FontNames()) Add(n, n);
+            foreach (var n in Subtitles.FontNames()) Add(n, n);
             return list;
         }
 
@@ -166,8 +151,8 @@ namespace Blend
 
         List<PopupItem> CopyPage() => new List<PopupItem>
         {
-            new PopupItem { Text = "Copy frame", Detail = "Ctrl+C", Click = () => CopyFrame(false) },
-            new PopupItem { Text = "Copy frame with subtitles", Click = () => CopyFrame(true) },
+            new PopupItem { Text = "Copy frame", Detail = st.Shortcuts.Text("copy"), Click = () => CopyFrame(false) },
+            new PopupItem { Text = "Copy frame with subtitles", Detail = st.Shortcuts.Text("copysubs"), Click = () => CopyFrame(true) },
         };
 
         // ---------------------------------------------------------------- more
@@ -177,7 +162,7 @@ namespace Blend
         {
             Action back = () => turn(MorePage(turn));
             bool file = player?.State.HasFile == true;
-            var list = new List<PopupItem> { new PopupItem { Text = "Open a video...", Detail = "Ctrl+O", Click = () => BeginInvoke((Action)OpenPicker) } };
+            var list = new List<PopupItem> { new PopupItem { Text = "Open a video...", Detail = st.Shortcuts.Text("open"), Click = () => BeginInvoke((Action)OpenPicker) } };
             if (file)
             {
                 list.Add(new PopupItem { Text = "Previous video", Click = () => Step(-1) });
@@ -185,7 +170,7 @@ namespace Blend
                 list.Add(PopupItem.Line());
             }
             // whatever didn't fit on a narrow bar is offered here
-            if (file && !bar.Shows("skip")) list.Add(new PopupItem { Text = "Skip intro", Click = () => Jump(+1) });
+            if (file && !bar.Shows("skip")) list.Add(new PopupItem { Text = "Skip intro", Detail = st.Shortcuts.Text("skipintro"), Click = SkipIntro });
             if (file && !bar.Shows("audio")) list.Add(PopupItem.Link("Audio", null, () => turn(AudioPage(turn, back))));
             if (file && !bar.Shows("subs")) list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
             if (!bar.Shows("speed")) list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
@@ -202,7 +187,7 @@ namespace Blend
             list.Add(PopupItem.Switch("Remove black bars", () => bars?.On ?? st.BlackBars, ToggleBlackBars));
             if (file && !bar.Shows("copy"))
             {
-                list.Add(new PopupItem { Text = "Copy frame", Detail = "Ctrl+C", Click = () => CopyFrame(false) });
+                list.Add(new PopupItem { Text = "Copy frame", Detail = st.Shortcuts.Text("copy"), Click = () => CopyFrame(false) });
                 list.Add(new PopupItem { Text = "Copy frame with subtitles", Click = () => CopyFrame(true) });
             }
             return list;

@@ -1,24 +1,31 @@
 namespace Blend
 {
-    // When the top and bottom bars show (pure, tested; times in milliseconds).
-    // They stay while something needs them, otherwise they leave shortly after the mouse rests.
+    // What the window sees of the mouse on each heartbeat
+    struct BarSight
+    {
+        public bool Over;       // the cursor is on Blend (the video or one of the bars), with nothing lying over it
+        public bool Moved;      // and it moved since the last look
+        public bool OnBar;      // it rests on a bar that is showing
+        public bool Dragging;   // the seek bar, the volume slider or Hold to compare is held (even outside the window)
+        public bool Menu;       // a popup is open and the cursor is on it or on Blend
+    }
+
+    // When the top and bottom bars show (pure, tested; times in milliseconds). Only these show them: the mouse
+    // moving on Blend, resting on a bar, a held slider, or an open popup. Otherwise they leave a moment after the
+    // mouse rests, playing or paused, and at once when the cursor leaves Blend.
     sealed class AutoHide
     {
-        public const long IdleMs = 2400, LeaveMs = 350;
+        public const long DefaultIdleMs = 1000;
+        public long IdleMs = DefaultIdleMs;
         long hideAt;
-
-        // mouse moved over Blend, or a key did something worth showing
-        public void Activity(long now) => hideAt = now + IdleMs;
-
-        // the mouse left the window
-        public void Left(long now) { if (hideAt > now + LeaveMs) hideAt = now + LeaveMs; }
 
         public void Clear() => hideAt = 0;
 
-        // hold: no video, paused, a popup is open, the mouse rests on a bar, or a slider is being dragged
-        public bool Visible(long now, bool hold)
+        public bool Visible(long now, BarSight see)
         {
-            if (hold) { if (hideAt < now + LeaveMs) hideAt = now + LeaveMs; return true; }
+            if (see.Dragging || see.Menu) { hideAt = now + IdleMs; return true; }
+            if (!see.Over) { hideAt = 0; return false; }
+            if (see.Moved || see.OnBar) { hideAt = now + IdleMs; return true; }
             return now < hideAt;
         }
     }

@@ -5,7 +5,7 @@ using System.Linq;
 namespace Blend
 {
     // Skip intro and next / previous chapter. Videos with chapter markers (MKV) jump marker to marker;
-    // without them the same buttons jump a typical anime opening (85 seconds).
+    // without them the same buttons jump a typical anime opening (85 seconds, or what Settings says).
     static class Navigation
     {
         public const double NoMarkerJump = 85;
@@ -32,7 +32,7 @@ namespace Blend
         }
 
         // dir +1 / -1. Returns the toast text.
-        public static string Jump(IPlayer p, int dir)
+        public static string Jump(IPlayer p, int dir, double seconds = NoMarkerJump)
         {
             var st = p.State;
             double pos;
@@ -44,8 +44,8 @@ namespace Blend
                 p.Command("seek", target.Value.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
                 return dir > 0 ? "Next chapter" : "Previous chapter";
             }
-            p.Command("seek", (dir * NoMarkerJump).ToString(CultureInfo.InvariantCulture), "relative+exact");
-            return (dir > 0 ? "+" : "-") + NoMarkerJump + "s";
+            p.Command("seek", (dir * seconds).ToString(CultureInfo.InvariantCulture), "relative+exact");
+            return (dir > 0 ? "+" : "-") + seconds.ToString(CultureInfo.InvariantCulture) + "s";
         }
     }
 }

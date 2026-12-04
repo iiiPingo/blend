@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.Linq;
+
+namespace Blend
+{
+    // What is on each Settings page. A row's Key is also its hit area (segments, swatches and shortcuts add a suffix).
+    sealed partial class SettingsForm
+    {
+        public static readonly KeyValuePair<string, string>[] PageNames =
+        {
+            Pair("general", "General"), Pair("bar", "Bar and controls"), Pair("playback", "Playback"),
+            Pair("subtitles", "Subtitles"), Pair("shortcuts", "Shortcuts"),
+        };
+
+        static KeyValuePair<string, string> Pair(string k, string v) => new KeyValuePair<string, string>(k, v);
+
+        enum RowKind { Switch, Segments, Pick, Slider, Swatches, Accents, Buttons, Shortcut, Note }
+
+        sealed class Button_ { public string Key, Text; public bool Primary; }
+
+        sealed class Row
+        {
+            public RowKind Kind;
+            public string Key, Label, Hint;
+            public Func<string> Value;                       // Segments: the chosen option; Pick, Slider, Note: the text shown
+            public KeyValuePair<string, string>[] Options;   // Segments
+            public int SegmentWidth = 78;
+            public Color[] Colors;                           // Swatches, Accents
+            public Func<Color> Picked;
+            public Button_[] Buttons;
+        }
+
+        sealed class Group
+        {
+            public string Title;
+            public Func<string> Badge;
+            public List<Row> Rows = new List<Row>();
+        }
+
+        sealed class Switch_ { public Func<bool> Get; public Action<bool> Set; }
+        sealed class Slider_ { public double Min, Max, Step; public Func<double> Get; public Action<double> Set; }
+
+        Dictionary<string, Switch_> switches;
+        Dictionary<string, Slider_> sliders;
+
+        Dictionary<string, Switch_> Switches
+        {
+            get
+            {
+                if (switches != null) return switches;
+                Switch_ On(Func<bool> get, Action<bool> set) => new Switch_ { Get = get, Set = set };
+                return switches = new Dictionary<string, Switch_>
+                {
+                    { "showskip", On(() => st.ShowSkip, v => st.ShowSkip = v) },
+                    { "showanime4k", On(() => st.ShowAnime4K, v => st.ShowAnime4K = v) },
+                    { "showcompare", On(() => st.ShowCompare, v => st.ShowCompare = v) },
+                    { "showbars", On(() => st.ShowBarsButton, v => st.ShowBarsButton = v) },
+                    { "showcopy", On(() => st.ShowCopy, v => st.ShowCopy = v) },
+                    { "showspeed", On(() => st.ShowSpeed, v => st.ShowSpeed = v) },
+                    { "chapterticks", On(() => st.ChapterTicks, v => st.ChapterTicks = v) },
+                    { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
+                    { "hold2x", On(() => st.Hold2x, v => st.Hold2x = v) },
+                    { "autoskipintro", On(() => st.AutoSkipIntro, v => st.AutoSkipIntro = v) },
+                    { "autoskipoutro", On(() => st.AutoSkipOutro, v => st.AutoSkipOutro = v) },
+                    { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
+                    { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
+                };
+            }
+        }
+
+        Dictionary<string, Slider_> Sliders
+        {
+            get
+            {
+                if (sliders != null) return sliders;
+                Slider_ Of(double min, double max, double step, Func<double> get, Action<double> set) => new Slider_ { Min = min, Max = max, Step = step, Get = get, Set = set };
+                return sliders = new Dictionary<string, Slider_>
+                {
+                    { "hidedelay", Of(Settings.MinHideDelay, Settings.MaxHideDelay, 0.5, () => st.HideDelay, v => st.HideDelay = v) },
+                    { "scrollstep", Of(Settings.MinScrollStep, Settings.MaxScrollStep, 1, () => st.ScrollStep, v => st.ScrollStep = (int)v) },
+                    { "introskip", Of(Settings.MinSkipSeconds, Settings.MaxSkipSeconds, 5, () => st.SkipSeconds, v => st.SkipSeconds = (int)v) },
+                    { "subsize", Of(SubtitleStyle.MinSize, SubtitleStyle.MaxSize, 2, () => st.Subs.Size, v => st.Subs.Size = (int)v) },
+                    { "subpos", Of(SubtitleStyle.MinPosition, SubtitleStyle.MaxPosition, 1, () => st.Subs.Position, v => st.Subs.Position = (int)v) },
+                    { "suboutline", Of(0, SubtitleStyle.MaxEdge, 0.5, () => st.Subs.Outline, v => st.Subs.Outline = v) },
+                    { "subshadow", Of(0, SubtitleStyle.MaxEdge, 0.5, () => st.Subs.Shadow, v => st.Subs.Shadow = v) },
+                };
+            }
+        }
+
+        static Row Toggle_(string key, string label, string hint = null) => new Row { Kind = RowKind.Switch, Key = key, Label = label, Hint = hint };
+        static Row Slide(string key, string label, Func<string> value) => new Row { Kind = RowKind.Slider, Key = key, Label = label, Value = value };
+        static Row Pick(string key, string label, Func<string> value) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value };
+        static Row Note(Func<string> text, string key = null) => new Row { Kind = RowKind.Note, Key = key, Value = text };
+        static Row Segments(string key, string label, int width, Func<string> chosen, params KeyValuePair<string, string>[] options) =>
+            new Row { Kind = RowKind.Segments, Key = key, Label = label, SegmentWidth = width, Value = chosen, Options = options };
+        static Row Buttons(params Button_[] b) => new Row { Kind = RowKind.Buttons, Buttons = b };
+        static Button_ Btn(string key, string text, bool primary = false) => new Button_ { Key = key, Text = text, Primary = primary };
+        static Group Card(string title, params Row[] rows) => new Group { Title = title, Rows = rows.ToList() };
+
+        static string Seconds(double v) => v.ToString("0.#", CultureInfo.InvariantCulture) + "s";
+
+        string WatchNote()
+        {
+            switch (st.Watch)
+            {
+                case WatchMode.Sub: return "Japanese or original audio, with full subtitles in your language. Signs and songs tracks are passed over.";
+                case WatchMode.Dub: return "Audio in your dub language, with signs and songs subtitles only, otherwise none.";
+                default: return "Your audio and subtitle languages, when a video has them. Auto leaves the pick to the player.";
+            }
+        }
+
+        IEnumerable<Group> Groups(string page)
+        {
+            switch (page)
+            {
+                case "bar":
+                    yield return Card("Bar buttons",
+                        Toggle_("showskip", "Skip intro", "Off: the keyboard shortcut and the More menu still skip"),
+                        Toggle_("showanime4k", "Anime4K pill"),
+                        Toggle_("showcompare", "Hold to compare"),
+                        Toggle_("showbars", "Remove black bars"),
+                        Toggle_("showcopy", "Copy frame"),
+                        Toggle_("showspeed", "Speed"));
+                    yield return Card("Seek bar", Toggle_("chapterticks", "Chapter marks"));
+                    yield return Card("Hiding",
+                        Slide("hidedelay", "Hide the bars after the mouse rests", () => Seconds(st.HideDelay)),
+                        Note(() => "They show while the mouse moves over the video, and leave at once when it leaves Blend."));
+                    break;
+
+                case "playback":
+                    yield return Card("Picture",
+                        Segments("anime4k", "Anime4K preset", 84, () => Anime4K.Name(st.Anime4K), Anime4K.All.Select(m => Pair(Anime4K.Name(m), Anime4K.Label(m))).ToArray()),
+                        Toggle_("blackbars", "Remove black bars", "Applies to every video"));
+                    yield return Card("Controls",
+                        Toggle_("hold2x", "Hold for 2x speed", "Hold the mouse on the video, or a side button"),
+                        Slide("scrollstep", "Volume per scroll notch", () => st.ScrollStep + "%"));
+                    yield return Card("Intro and outro",
+                        Toggle_("autoskipintro", "Auto-skip intro", "Found from chapter names and lengths, with Undo"),
+                        Toggle_("autoskipoutro", "Auto-skip outro"),
+                        Slide("introskip", "Skip length without chapters", () => st.SkipSeconds + "s"));
+                    yield return Card("Sub or dub",
+                        Segments("watch", "Viewing mode", 78, () => TrackPicker.ModeName(st.Watch), Pair("sub", "Sub"), Pair("dub", "Dub"), Pair("custom", "Custom")),
+                        Pick("audiolang", st.Watch == WatchMode.Custom ? "Audio language" : "Dub language", () => Languages.Name(st.AudioLang)),
+                        Pick("sublang", "Subtitle language", () => Languages.Name(st.SubLang)),
+                        Note(WatchNote),
+                        Note(() => st.Watch == WatchMode.Custom ? "Applies right away. A track you pick in the player stays for that video."
+                            : "Auto means English here. A track you pick in the player stays for that video."));
+                    break;
+
+                case "subtitles":
+                    var style = Card("Subtitle style",
+                        Pick("subfont", "Font", () => Subtitles.FontText(st.Subs.Font)),
+                        Slide("subsize", "Size", () => st.Subs.Size.ToString()),
+                        Slide("subpos", "Vertical position", () => Subtitles.PositionText(st.Subs.Position)),
+                        new Row { Kind = RowKind.Swatches, Key = "subcolor", Label = "Text colour", Colors = Subtitles.TextColors, Picked = () => Theme.TryHex(st.Subs.Color, out var c) ? c : Color.White },
+                        Slide("suboutline", "Outline", () => Subtitles.EdgeText(st.Subs.Outline)),
+                        Slide("subshadow", "Shadow", () => Subtitles.EdgeText(st.Subs.Shadow)),
+                        Toggle_("subbox", "Background box"));
+                    yield return style;
+                    yield return Card("Styled subtitles",
+                        Toggle_("forceass", "Force style on .ASS"),
+                        Note(() => "Off keeps styled anime subtitles and signs exactly as they were made."),
+                        Buttons(Btn("subreset", "Reset style")));
+                    break;
+
+                case "shortcuts":
+                    var keys = Card("Shortcuts");
+                    keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen."));
+                    foreach (var a in ShortcutMap.Actions) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = a.Label });
+                    keys.Rows.Add(Buttons(Btn("keysreset", "Reset to defaults")));
+                    yield return keys;
+                    break;
+
+                default:
+                    yield return Card("Look",
+                        Segments("theme", "Theme", 78, () => Theme.ModeName(Theme.Mode), Pair("dark", "Dark"), Pair("oled", "OLED")),
+                        new Row { Kind = RowKind.Accents, Key = "accent", Colors = Theme.Presets, Picked = () => Theme.Accent });
+                    bool on = isRegistered();
+                    var player = Card("Video player",
+                        Note(() => note ?? "Blend lists itself in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and Unregister undoes it.", "playernote"),
+                        on ? Buttons(Btn("defaults", "Open Default apps"), Btn("unregister", "Unregister")) : Buttons(Btn("register", "Register as video player", true)));
+                    player.Badge = () => isRegistered() ? "Registered" : "Not registered";
+                    yield return player;
+                    break;
+            }
+        }
+    }
+}

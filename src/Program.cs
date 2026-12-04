@@ -45,6 +45,8 @@ namespace Blend
                 try
                 {
                     var st = Settings.Load();
+                    // a sandboxed run (tests, trials) never writes the real registry
+                    if (Paths.Sandbox == null || FileAssoc.Root != "Software") Log.Safe(() => FileAssoc.AutoRegister(st, Application.ExecutablePath));
                     Theme.SetMode(Theme.ParseMode(st.Theme));
                     if (Theme.TryHex(st.Accent, out var accent)) Theme.SetAccent(accent);
                     Application.Run(new MainForm(st, file));

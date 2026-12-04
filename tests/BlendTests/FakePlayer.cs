@@ -18,6 +18,8 @@ namespace Blend
         public void Command(params string[] args) => Log.Add(string.Join(" ", args));
         public void Set(string name, string value) { Props[name] = value; Log.Add("set " + name + "=" + value); }
         public string Get(string name) => Props.TryGetValue(name, out var v) ? v : null;
+        public Action OnRefresh;            // tests fill in what a freshly loaded file holds
+        public void Refresh() => OnRefresh?.Invoke();
         public RawFrame Screenshot(string flags) { LastScreenshotMode = flags; SubsAtScreenshot = Get("sub-visibility"); return Frame; }
         public void Raise() { StateChanged?.Invoke(); EndOfFile?.Invoke(); }
         public void Dispose() { }

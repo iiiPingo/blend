@@ -36,7 +36,13 @@ namespace Blend
                     bar.HoverForTest("seek", 520);
                     Scene(dir, t + "-player-compare.png", new Size(1100, 620), top, bar);
                     bar.HoverForTest(null);
-                    bar.Comparing = false; bar.Speed = 1; top.Mini = true; bar.BlackBars = false;
+                    bar.Comparing = false; bar.Speed = 1; top.Pinned = false; bar.BlackBars = false;
+                    bar.Paused = false; bar.ShowSkip = true;
+                    Scene(dir, t + "-player-skip-button.png", new Size(1400, 788), top, bar);
+                    bar.ShowSkip = false; bar.ShowAnime4K = bar.ShowCompare = bar.ShowBarsButton = bar.ShowCopy = bar.ShowSpeed = bar.ChapterTicks = false;
+                    Scene(dir, t + "-player-bare.png", new Size(1100, 620), top, bar);
+                    bar.ShowAnime4K = bar.ShowCompare = bar.ShowBarsButton = bar.ShowCopy = bar.ShowSpeed = bar.ChapterTicks = true;
+                    top.Pinned = true; top.Mini = true; bar.Paused = true;
                     Scene(dir, t + "-mini.png", new Size(480, 270), top, bar);
                     Scene(dir, t + "-mini-smallest.png", new Size(340, 200), top, bar);
                 }
@@ -53,14 +59,81 @@ namespace Blend
                 var toast = new Toast(Dpi);
                 toast.Prepare("Upscaled frame copied");
                 Snap(toast, dir, t + "-toast.png");
-                var st = new Settings { SubLang = "eng,en", AudioLang = "jpn,ja" };
-                bool reg = mode == ThemeMode.Oled;
-                Snap(new SettingsForm(Dpi, st, () => reg, on => { }, () => { }), dir, t + "-settings.png");
+                var skipped = new Toast(Dpi, true);
+                skipped.Prepare("Skipped intro", "Undo", () => { });
+                Snap(skipped, dir, t + "-toast-skip.png");
+                Floating(dir, t + "-player-hud.png", new Size(1100, 620), 65, false);
+                Floating(dir, t + "-player-hud-boost.png", new Size(480, 270), 135, false);
+                foreach (var v in new[] { Tuple.Create("0", 0.0, false), Tuple.Create("muted", 80.0, true), Tuple.Create("max", 150.0, false) })
+                {
+                    var hud = new VolumeHud(Dpi);
+                    hud.Prepare(v.Item2, v.Item3);
+                    Snap(hud, dir, t + "-hud-" + v.Item1 + ".png");
+                }
+                SettingsPictures(dir, t, mode == ThemeMode.Oled);
 
                 if (OnHiddenDesktop) Popups(dir, t);
                 else Say("popup pictures skipped: run through DeskRun.exe");
             }
             Say("rendered into " + dir);
+        }
+
+        // every settings page, the bottom of the long ones, and a shortcut being picked
+        static void SettingsPictures(string dir, string t, bool registered)
+        {
+            SettingsForm Make(string page, WatchMode watch = WatchMode.Sub)
+            {
+                var st = new Settings { SubLang = "eng,en", AudioLang = watch == WatchMode.Custom ? "jpn,ja" : "", Watch = watch, AutoSkipIntro = true };
+                var f = new SettingsForm(Dpi, st, () => registered, on => { }, () => { }) { ShowInTaskbar = false, Opacity = 0 };
+                f.Page = page;
+                Handles(f);
+                return f;
+            }
+
+            foreach (var page in SettingsForm.PageNames)
+            {
+                var f = Make(page.Key);
+                int over = f.ContentHeight - f.ClientSize.Height;
+                Snap(f, dir, t + "-settings-" + page.Key + ".png");
+                if (over <= 0) continue;
+                var low = Make(page.Key);
+                low.ScrollTo(over);
+                Snap(low, dir, t + "-settings-" + page.Key + "-end.png");
+            }
+
+            var dub = Make("playback", WatchMode.Dub);       // dub language left on Auto (English)
+            dub.ScrollTo(dub.ContentHeight);
+            Snap(dub, dir, t + "-settings-playback-dub.png");
+
+            var listening = Make("shortcuts");
+            listening.Press("key:skipintro");
+            Snap(listening, dir, t + "-settings-shortcuts-listening.png");
+            var taken = Make("shortcuts");
+            taken.Press("key:skipintro");
+            taken.CaptureKey(Keys.F);
+            Snap(taken, dir, t + "-settings-shortcuts-taken.png");
+        }
+
+        // the volume bar and the skip note over the video, with no control bars
+        static void Floating(string dir, string name, Size logical, double volume, bool muted)
+        {
+            var area = new Rectangle(0, 0, (int)(logical.Width * Dpi), (int)(logical.Height * Dpi));
+            using (var hud = new VolumeHud(Dpi))
+            using (var note = new Toast(Dpi, true))
+            using (var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb))
+            {
+                hud.Prepare(volume, muted);
+                note.Prepare("Skipped intro", "Undo", () => { });
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Black);
+                    Picture(g, area);
+                    Layer(g, hud, new Rectangle((area.Width - hud.Width) / 2, (int)((TopBar.BarHeight + 14) * Dpi), hud.Width, hud.Height), 0.95f, 8 * Dpi);
+                    Layer(g, note, new Rectangle((area.Width - note.Width) / 2, area.Height - note.Height - (int)(24 * Dpi), note.Width, note.Height), 0.97f, 8 * Dpi);
+                }
+                bmp.Save(Path.Combine(dir, name), ImageFormat.Png);
+            }
         }
 
         // the popups come from a real window with a stand-in player (hidden desktop only)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Text;
 using System.Globalization;
 using System.Linq;
 
@@ -52,6 +53,25 @@ namespace Blend
             Color.FromArgb(150, 220, 255), Color.FromArgb(255, 170, 210), Color.FromArgb(205, 185, 255), Color.FromArgb(190, 190, 190),
         };
 
+        public static string PositionText(int position) => position == 100 ? "Normal" : position > 100 ? "Lower " + (position - 100) : "Higher " + (100 - position);
+        public static string EdgeText(double size) => size <= 0 ? "None" : size.ToString("0.#", CultureInfo.InvariantCulture);
+        public static string FontText(string font) => font == SubtitleStyle.DefaultFont ? "Default" : font;
+
+        static string[] fontNames;
+
+        // installed font families, for the font pickers
+        public static string[] FontNames()
+        {
+            if (fontNames != null) return fontNames;
+            try
+            {
+                using (var c = new InstalledFontCollection())
+                    fontNames = c.Families.Select(f => f.Name).Where(n => n.Length > 0 && n[0] != '@').Distinct().OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToArray();
+            }
+            catch (Exception ex) { Log.Crash(ex); fontNames = new string[0]; }
+            return fontNames;
+        }
+
         // the mpv properties for a style (pure, tested). assTrack = the picked subtitle track is styled .ASS
         public static List<KeyValuePair<string, string>> Properties(SubtitleStyle s, bool assTrack)
         {
@@ -102,14 +122,15 @@ namespace Blend
         public static string AudioDelayText(double sec) => Math.Abs(sec) < 0.0005 ? "0ms" : (sec > 0 ? "+" : "") + Math.Round(sec * 1000).ToString(CultureInfo.InvariantCulture) + "ms";
     }
 
-    // Preferred audio / subtitle languages: what Settings offers, and mpv's alang / slang value for each
+    // Preferred audio / subtitle languages: what Settings offers, and the ISO 639 codes each one answers to
     static class Languages
     {
         public static readonly KeyValuePair<string, string>[] All =
         {
             L("Auto", ""), L("English", "eng,en"), L("Japanese", "jpn,ja"), L("Arabic", "ara,ar"), L("Chinese", "chi,zho,zh"),
-            L("French", "fre,fra,fr"), L("German", "ger,deu,de"), L("Hindi", "hin,hi"), L("Italian", "ita,it"), L("Korean", "kor,ko"),
-            L("Portuguese", "por,pt"), L("Russian", "rus,ru"), L("Spanish", "spa,es"), L("Turkish", "tur,tr"),
+            L("Dutch", "dut,nld,nl"), L("French", "fre,fra,fr"), L("German", "ger,deu,de"), L("Hindi", "hin,hi"), L("Indonesian", "ind,id"),
+            L("Italian", "ita,it"), L("Korean", "kor,ko"), L("Polish", "pol,pl"), L("Portuguese", "por,pt"), L("Russian", "rus,ru"),
+            L("Spanish", "spa,es"), L("Thai", "tha,th"), L("Turkish", "tur,tr"), L("Vietnamese", "vie,vi"),
         };
 
         static KeyValuePair<string, string> L(string name, string codes) => new KeyValuePair<string, string>(name, codes);
@@ -131,10 +152,33 @@ namespace Blend
             return tag;
         }
 
-        public static void Apply(IPlayer p, string audio, string subs)
+        // a saved list ("eng,en", or a hand-edited "ara,eng") as languages in order of preference, each with all its codes
+        public static List<string[]> Groups(string codes)
         {
-            p.Set("alang", audio ?? "");
-            p.Set("slang", subs ?? "");
+            var groups = new List<string[]>();
+            foreach (var raw in (codes ?? "").Split(','))
+            {
+                string code = raw.Trim().ToLowerInvariant();
+                if (code.Length == 0 || groups.Any(g => g.Contains(code))) continue;
+                var known = All.Select(l => l.Value.Split(',')).FirstOrDefault(g => g.Contains(code));
+                groups.Add(known ?? new[] { code });
+            }
+            return groups;
+        }
+
+        // is the track in this language: by its tag ("jpn", "ja", "en-US"), or by its title when it has no tag
+        public static bool Matches(MediaTrack t, string[] group)
+        {
+            string tag = (t.Lang ?? "").Split('-', '_')[0].Trim().ToLowerInvariant();
+            if (tag.Length > 0 && tag != "und") return group.Contains(tag);
+            var name = All.FirstOrDefault(l => l.Value.Length > 0 && l.Value.Split(',').SequenceEqual(group)).Key;
+            return name != null && (t.Title ?? "").IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static void Apply(IPlayer p, WatchMode mode, string audio, string subs)
+        {
+            p.Set("alang", TrackPicker.AudioList(mode, audio));
+            p.Set("slang", TrackPicker.SubList(mode, subs));
         }
 
         // "Japanese" + "AAC, default" for a track row

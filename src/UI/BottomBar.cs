@@ -28,6 +28,10 @@ namespace Blend
         public Anime4KMode Anime4K;
         public bool Comparing, BlackBars, BlackBarsBusy;
         public List<double> Chapters = new List<double>();
+        // what Settings turns on and off
+        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true;
+        public int WheelStep = 5;
+        public ShortcutMap Shortcuts = new ShortcutMap();      // for the keys in the hover hints
 
         public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
         public event Action<double> Seek;              // 0..1
@@ -99,7 +103,7 @@ namespace Blend
             var l = new List<Slot>();
             void Add(string k, int w, int gap) => l.Add(new Slot { Key = k, W = w, Gap = gap });
             Add("play", S(36), S(4));
-            if (HasFile && !drop.Contains("skip")) Add("skip", shortSkip ? S(36) : S(92), S(4));
+            if (HasFile && ShowSkip && !drop.Contains("skip")) Add("skip", shortSkip ? S(36) : S(92), S(4));
             if (!drop.Contains("mute")) Add("mute", S(36), 0);
             if (!drop.Contains("volume")) Add("volume", S(100), S(2));
             if (HasFile) Add("time", TimeWidth(), 0);
@@ -113,12 +117,17 @@ namespace Blend
             void Add(string k, int w, int gap) { if (!drop.Contains(k)) r.Add(new Slot { Key = k, W = w, Gap = gap }); }
             Add("full", S(36), S(2));
             Add("more", S(36), S(2));
-            Add("speed", S(44), S(2));
+            if (ShowSpeed) Add("speed", S(44), S(2));
             Add("subs", S(36), S(2));
             Add("audio", S(36), S(8));
-            Add("copy", S(36), S(2));
-            Add("bars", S(36), S(2));
-            if (!drop.Contains("anime4k")) { Add("compare", S(36), S(4)); Add("anime4k", PillWidth(), 0); }
+            if (ShowCopy) Add("copy", S(36), S(2));
+            if (ShowBarsButton) Add("bars", S(36), S(2));
+            // Compare gives way together with the pill in a narrow bar
+            if (!drop.Contains("anime4k"))
+            {
+                if (ShowCompare) Add("compare", S(36), S(4));
+                if (ShowAnime4K) Add("anime4k", PillWidth(), 0);
+            }
             return r;
         }
 
@@ -163,7 +172,7 @@ namespace Blend
             var track = new RectangleF(sr.X, sr.Y + (sr.Height - th) / 2f, sr.Width, th);
             Theme.Fill(g, track, Theme.Track, th / 2);
             if (frac > 0) Theme.Fill(g, new RectangleF(track.X, track.Y, Math.Max(th, track.Width * frac), th), Theme.Accent, th / 2);
-            if (Duration > 0)
+            if (Duration > 0 && ChapterTicks)
                 foreach (var c in Chapters)
                     if (c > 0.5 && c < Duration - 0.5)
                     {
@@ -273,12 +282,18 @@ namespace Blend
             return null;
         }
 
+        string With(string text, string action)
+        {
+            string keys = Shortcuts.Text(action);
+            return keys.Length > 0 ? text + " (" + keys + ")" : text;
+        }
+
         public string Tip(string key)
         {
             switch (key)
             {
-                case "play": return Paused ? "Play (Space)" : "Pause (Space)";
-                case "skip": return "Skip intro: next chapter, or 85 seconds";
+                case "play": return With(Paused ? "Play" : "Pause", "play");
+                case "skip": return With("Skip intro", "skipintro");
                 case "mute": return Muted ? "Unmute" : "Mute";
                 case "anime4k": return "Anime4K upscaling";
                 case "compare": return "Hold to compare with the original";
@@ -288,7 +303,7 @@ namespace Blend
                 case "subs": return "Subtitles";
                 case "speed": return "Speed";
                 case "more": return "More";
-                case "full": return Fullscreen ? "Leave fullscreen (F)" : "Fullscreen (F)";
+                case "full": return With(Fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen");
                 default: return null;
             }
         }
@@ -380,11 +395,17 @@ namespace Blend
             }
         }
 
+        readonly VolumeWheel wheel = new VolumeWheel();
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (HitAt(e.Location) is string h && (h == "volume" || h == "mute"))
-                VolumeChange?.Invoke((int)Math.Max(0, Math.Min(150, Math.Round(Volume + 5 * Math.Sign(e.Delta)))));
+            if (!(HitAt(e.Location) is string h && (h == "volume" || h == "mute"))) return;
+            int n = wheel.Notches(e.Delta);
+            if (n == 0) return;
+            Volume = VolumeWheel.Level(Volume, n, WheelStep);
+            VolumeChange?.Invoke((int)Volume);
+            Invalidate();
         }
 
         double Fraction(int x)

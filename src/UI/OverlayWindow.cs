@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -12,6 +13,9 @@ namespace Blend
         readonly bool rounded;
         readonly double full;
         readonly Timer fade = new Timer { Interval = 15 };
+        readonly Stopwatch fading = new Stopwatch();
+        public const double FadeInMs = 80, FadeOutMs = 180;
+        double fadeFrom;
         bool wanted;
 
         public OverlayWindow(Control content, bool rounded, double opacity)
@@ -77,15 +81,21 @@ namespace Blend
                 fade.Stop();
                 if (show) Opacity = full; else Hide();
             }
-            else fade.Start();
+            else if (Visible)
+            {
+                fadeFrom = Opacity;
+                fading.Restart();
+                fade.Start();
+            }
         }
 
+        // by the clock, so a slow machine fades just as long: quick in, softer out
         void Step()
         {
-            double next = Opacity + (wanted ? 0.2 : -0.12);   // quick in, softer out
-            if (wanted && next >= full) { Opacity = full; fade.Stop(); }
-            else if (!wanted && next <= 0.02) { fade.Stop(); Hide(); }
-            else Opacity = next;
+            double t = Math.Min(1, fading.Elapsed.TotalMilliseconds / (wanted ? FadeInMs : FadeOutMs));
+            if (t < 1) { Opacity = Math.Max(0.01, fadeFrom + ((wanted ? full : 0) - fadeFrom) * t); return; }
+            fade.Stop();
+            if (wanted) Opacity = full; else Hide();
         }
 
         protected override void WndProc(ref Message m)

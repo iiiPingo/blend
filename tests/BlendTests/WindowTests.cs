@@ -103,7 +103,12 @@ namespace Blend
             var st = new Settings { Window = new Rectangle(120, 90, 1100, 680) };
             var fake = new FakePlayer();
             Size copied = Size.Empty;
-            var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => { copied = b.Size; return true; } };
+            var mouse = new Point(-4000, -4000);          // a stand-in mouse: the real one is never read or moved
+            var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => { copied = b.Size; return true; }, CursorSource = () => mouse };
+            // moving the stand-in over the middle of the video brings the bars up
+            void Wake() { var c = f.RectangleToScreen(f.ClientRectangle); var mid = new Point(c.X + c.Width / 2, c.Y + c.Height / 2); mouse = mid; Pump(80); mouse = new Point(mid.X + 6, mid.Y); Pump(130); }
+            bool Both() => f.TopWindowForTest.Wanted && f.BarWindowForTest.Wanted;
+            bool Neither() => !f.TopWindowForTest.Wanted && !f.BarWindowForTest.Wanted;
             try
             {
                 f.Show();
@@ -115,7 +120,11 @@ namespace Blend
                 Ok(client.X == start.X + Native.FrameX && client.Right == start.Right - Native.FrameX && client.Bottom == start.Bottom - Native.FrameY, "resize edges kept on the sides and bottom: " + client);
                 Ok(fake.Get("sub-ass-override") == "no" && fake.Get("alang") == "", "player starts with .ASS protected");
 
-                Ok(f.TopWindowForTest.Wanted && f.BarWindowForTest.Wanted, "no video: both bars stay up");
+                Ok(Neither(), "startup: nothing over the window until the mouse moves");
+                mouse = new Point(client.X + 300, client.Y + 200); Pump(1400);
+                Ok(Neither(), "a mouse that only sits there shows nothing");
+                Wake();
+                Ok(Both(), "moving over the window shows both bars");
                 MainForm.OverlayLayout(client, f.DeviceDpi / 96f, out var top, out var bottom);
                 Eq(top, f.TopWindowForTest.Bounds, "top bar sits over the video's top");
                 Eq(bottom, f.BarWindowForTest.Bounds, "bottom bar floats over the video's bottom");
@@ -164,9 +173,21 @@ namespace Blend
                 Eq("add volume -5", Key(Keys.Down), "volume down");
                 Eq("(ignored)", Key(Keys.Q), "other keys left alone");
                 Eq("(ignored)", Key(Keys.Escape), "Esc does nothing in a window");
+                Eq("seek 110 absolute+exact", Key(Keys.S), "S: skip intro goes to the next chapter");
+                Ok(!f.BarForTest.Shows("skip"), "no Skip intro button unless Settings turns it on");
+                Ok(f.MorePage((rows, keep) => { }).Any(i => i.Text == "Skip intro" && i.Detail == "S"), "More still offers it, with its key");
+                st.ShowSkip = true; f.ApplySettingsForTest();
                 fake.Log.Clear();
                 f.BarForTest.Press("skip");
                 Eq("seek 110 absolute+exact", string.Join(";", fake.Log), "Skip intro button");
+                st.Shortcuts.Assign("skipintro", Keys.Q);
+                Eq("seek 110 absolute+exact", Key(Keys.Q), "a rebound key works at once");
+                Eq("(ignored)", Key(Keys.S), "and the old one lets go");
+                st.Shortcuts.Reset();
+                fake.State.Chapters.Clear();
+                st.SkipSeconds = 70;
+                Eq("seek 70 relative+exact", Key(Keys.S), "no chapters: the skip length from Settings");
+                st.SkipSeconds = 85;
 
                 fake.Frame = Solid(320, 180, 1, 2, 3);
                 f.HandleKey(Keys.Control | Keys.C);
@@ -245,6 +266,7 @@ namespace Blend
                 Ok(!f.TopMost && !f.TopForTest.Pinned, "unpinned");
 
                 // ---------------- popups
+                Wake();
                 f.BarForTest.Press("speed"); Pump(50);
                 var menu = PopupMenu.Current;
                 Ok(menu != null, "Speed popup opens");
@@ -296,15 +318,114 @@ namespace Blend
                 f.VideoDownForTest(MouseButtons.Left, 1); f.VideoUpForTest(MouseButtons.Left); Pump(450);
                 Ok(PopupMenu.Current == null && !fake.Log.Contains("cycle pause"), "clicking away closes the popup without pausing");
 
-                // ---------------- auto-hide while playing, theme switch
+                // ---------------- auto-hide: only the mouse brings the bars
                 fake.State.Paused = false; fake.State.Speed = 1; fake.Raise();
-                Pump((int)(AutoHide.IdleMs + 700));
-                Ok(!f.TopWindowForTest.Wanted && !f.BarWindowForTest.Wanted, "bars hide while playing");
-                Ok(!f.BarWindowForTest.Visible, "and leave nothing over the video");
+                Wake();
+                Ok(Both(), "mouse moving: bars up");
+                Pump(1600);
+                Ok(Neither(), "gone a second after it rests, playing");
+                Ok(!f.BarWindowForTest.Visible && !f.TopWindowForTest.Visible, "and nothing left over the video");
+                Ok(f.VideoForTest.Cursor != Cursors.Default, "the pointer goes with them");
                 f.HandleKey(Keys.Right); Pump(150);
-                Ok(f.BarWindowForTest.Wanted && f.BarWindowForTest.Visible, "a seek shows them again");
-                fake.State.Paused = true; fake.Raise(); Pump((int)(AutoHide.IdleMs + 300));
-                Ok(f.BarWindowForTest.Wanted, "paused: they stay");
+                Ok(Neither(), "keys don't bring them up");
+                fake.State.Paused = true; fake.Raise();
+                Wake();
+                Ok(Both() && f.VideoForTest.Cursor == Cursors.Default, "moving brings bars and pointer back");
+                Pump(1600);
+                Ok(Neither() && f.VideoForTest.Cursor != Cursors.Default, "paused: they leave just the same");
+                Wake();
+                mouse = new Point(-4000, -4000); Pump(120);
+                Ok(Neither(), "the mouse leaving Blend hides them right away");
+                Wake();
+                var onBar = f.BarWindowForTest.Bounds;
+                mouse = new Point(onBar.X + onBar.Width / 2, onBar.Y + 8); Pump(1600);
+                Ok(Both(), "resting on a bar keeps them");
+                f.BarForTest.Press("speed"); Pump(60);
+                PopupMenu.Current.DisableAutoCloseForTest();
+                mouse = new Point(onBar.X + 20, onBar.Y - 200); Pump(1600);
+                Ok(Both(), "an open popup keeps them");
+                PopupMenu.CloseCurrent(); Pump(1600);
+                Ok(Neither(), "closed, and resting: gone");
+                st.HideDelay = 3; f.ApplySettingsForTest();
+                Wake(); Pump(1600);
+                Ok(Both(), "a longer delay from Settings");
+                st.HideDelay = 1; f.ApplySettingsForTest();
+                Wake(); Pump(1600);
+
+                // ---------------- the wheel: volume and its own small bar, without the control bars
+                fake.Props["volume"] = "100"; fake.Props["mute"] = "no";
+                fake.Log.Clear();
+                f.WheelForTest(120);
+                Eq("set volume=105", string.Join(";", fake.Log), "one notch up");
+                Ok(f.VolumeHudForTest.Visible && f.VolumeHudForTest.Volume == 105, "the volume bar shows");
+                Pump(100);
+                Ok(Neither(), "without waking the control bars");
+                st.ScrollStep = 20;
+                f.WheelForTest(120); f.WheelForTest(120); f.WheelForTest(120);
+                Eq("150", fake.Get("volume"), "the step from Settings, up to 150");
+                f.WheelForTest(-120);
+                Eq("130", fake.Get("volume"), "and down");
+                fake.Props["mute"] = "yes";
+                f.WheelForTest(120);
+                Ok(fake.Get("mute") == "no" && !f.VolumeHudForTest.Muted, "scrolling up unmutes");
+                st.ScrollStep = 5;
+                Pump(1500);
+                Ok(!f.VolumeHudForTest.Visible, "and the volume bar fades away");
+
+                // ---------------- auto-skip with Undo
+                fake.OnRefresh = () =>
+                {
+                    fake.State.Duration = 1440; fake.State.Position = 0; fake.State.Paused = false;
+                    fake.State.Chapters.Clear(); fake.State.Chapters.AddRange(new double[] { 0, 120, 210, 1300, 1390 });
+                    fake.State.ChapterTitles.Clear(); fake.State.ChapterTitles.AddRange(new[] { "Prologue", "Opening", "Part A", "Ending", "Preview" });
+                };
+                st.AutoSkipIntro = true;
+                f.Open(@"C:\v\ep2.mkv"); Pump(50);
+                fake.Log.Clear();
+                fake.State.Position = 60; fake.Raise();
+                Eq("", string.Join(";", fake.Log.Where(l => l.StartsWith("seek"))), "nothing before the intro");
+                fake.State.Position = 120.4; fake.Raise(); Pump(60);
+                Eq("seek 210 absolute+exact", string.Join(";", fake.Log.Where(l => l.StartsWith("seek"))), "the intro is skipped");
+                var skipped = f.SkipToastForTest;
+                Ok(skipped.Visible && skipped.Message == "Skipped intro" && skipped.ActionText == "Undo", "with a note offering Undo");
+                fake.Log.Clear();
+                skipped.Invoke_();
+                Eq("seek 120.4 absolute+exact", string.Join(";", fake.Log), "Undo goes back");
+                fake.Log.Clear();
+                fake.State.Position = 120.6; fake.Raise();
+                Ok(!fake.Log.Any(l => l.StartsWith("seek")), "and it is not skipped again");
+                fake.State.Position = 1300.2; fake.Raise();
+                Ok(!fake.Log.Any(l => l.StartsWith("seek")), "outro off: it plays");
+                st.AutoSkipOutro = true; fake.Raise();
+                Eq("seek 1439.5 absolute+exact", fake.Log.LastOrDefault(l => l.StartsWith("seek")), "outro and preview skip to the end");
+                fake.State.Position = 150;
+                Eq("seek 210 absolute+exact", Key(Keys.S), "S inside the intro leaves it");
+                st.AutoSkipIntro = st.AutoSkipOutro = false;
+
+                // ---------------- preferred tracks on every new video
+                fake.OnRefresh = () =>
+                {
+                    fake.State.Tracks.Clear();
+                    fake.State.Tracks.Add(new MediaTrack { Id = 1, Type = "audio", Lang = "eng", Default = true, Selected = true });
+                    fake.State.Tracks.Add(new MediaTrack { Id = 2, Type = "audio", Lang = "jpn" });
+                    fake.State.Tracks.Add(new MediaTrack { Id = 1, Type = "sub", Lang = "eng", Title = "Signs & Songs", Codec = "ass", Forced = true, Selected = true });
+                    fake.State.Tracks.Add(new MediaTrack { Id = 2, Type = "sub", Lang = "eng", Title = "Full", Codec = "subrip" });
+                    fake.State.Tracks.Add(new MediaTrack { Id = 3, Type = "sub", Lang = "eng", Title = "Full", Codec = "ass" });
+                };
+                st.Watch = WatchMode.Sub; f.ApplySettingsForTest();
+                fake.Log.Clear();
+                f.Open(@"C:\v\ep3.mkv"); Pump(50);
+                log = string.Join(";", fake.Log);
+                Ok(log.IndexOf("set sid=auto") < log.IndexOf("load ") && fake.Get("aid") == "2" && fake.Get("sid") == "3", "Sub: Japanese audio and full styled subtitles on load: " + log);
+                st.Watch = WatchMode.Dub; f.ApplySettingsForTest();
+                Ok(fake.Get("aid") == "1" && fake.Get("sid") == "1" && fake.Get("alang") == "eng,en", "switching to Dub applies to the open video");
+                fake.Set("sid", "2");                     // picked by hand in the popup
+                fake.Log.Clear();
+                st.HideDelay = 1.5; f.ApplySettingsForTest(); st.HideDelay = 1; f.ApplySettingsForTest();
+                Ok(!fake.Log.Any(l => l.StartsWith("set sid") || l.StartsWith("set aid")), "other settings leave a hand pick alone");
+                fake.OnRefresh = null;
+                st.Watch = WatchMode.Custom; f.ApplySettingsForTest();
+
                 Theme.SetMode(ThemeMode.Oled); Theme.SetAccent(Theme.Presets[3]); f.ApplySettingsForTest(); Pump(60);
                 Eq(Color.Black.ToArgb(), f.BackColor.ToArgb(), "OLED applies to the open window");
                 Theme.SetMode(ThemeMode.Dark); Theme.SetAccent(Theme.DefaultAccent);

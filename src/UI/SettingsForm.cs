@@ -2,24 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 
 namespace Blend
 {
-    // Settings: look (Dark / OLED, accent), Hold for 2x, preferred languages and the video player registration.
-    // One custom-drawn surface with hit areas, so a theme or accent change is just a repaint. Everything applies
-    // and saves the moment it is picked.
-    sealed class SettingsForm : Form
+    // Settings: a sidebar of pages (General, Bar and controls, Playback, Subtitles, Shortcuts), each a stack of cards.
+    // Everything applies and saves the moment it is picked. SettingsForm.Pages.cs says what is on each page.
+    sealed partial class SettingsForm : Form
     {
+        public const int FormWidth = 680, FormHeight = 580, SideWidth = 172;
+
         readonly float s;
         readonly Settings st;
         readonly Func<bool> isRegistered;
         readonly Action<bool> setRegistered;
         readonly Action changed;
-        readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
-        string hover, pressed, note;
+        readonly View view;
+        string note;
 
         public SettingsForm(float scale, Settings settings, Func<bool> isRegistered, Action<bool> setRegistered, Action changed)
         {
@@ -37,115 +39,22 @@ namespace Blend
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
-            ClientSize = new Size(S(500), S(588));
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            ClientSize = new Size(S(FormWidth), S(FormHeight));
             KeyPreview = true;
+            view = new View(this) { Dock = DockStyle.Fill };
+            Controls.Add(view);
         }
 
         int S(float v) => (int)Math.Round(v * s);
 
-        Rectangle Card(int y, int h) => new Rectangle(S(16), S(y), ClientSize.Width - S(32), S(h));
-        Rectangle LookCard => Card(58, 124);
-        Rectangle PlaybackCard => Card(192, 68);
-        Rectangle LanguageCard => Card(270, 128);
-        Rectangle PlayerCard => Card(408, 146);
-
-        public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
-
-        void DoLayout()
-        {
-            hits.Clear();
-            var look = LookCard;
-            hits["theme:dark"] = new Rectangle(look.Right - S(16) - S(160), look.Y + S(36), S(78), S(30));
-            hits["theme:oled"] = new Rectangle(look.Right - S(16) - S(80), look.Y + S(36), S(80), S(30));
-            int n = Theme.Presets.Length, d = S(26), left = look.X + S(16), span = look.Width - S(32) - d;
-            for (int i = 0; i < n; i++) hits["accent:" + i] = new Rectangle(left + span * i / (n - 1), look.Y + S(80), d, d);
-            var play = PlaybackCard;
-            hits["hold2x"] = new Rectangle(play.X + S(8), play.Y + S(8), play.Width - S(16), play.Height - S(16));
-            var lang = LanguageCard;
-            hits["audiolang"] = new Rectangle(lang.Right - S(16) - S(160), lang.Y + S(34), S(160), S(30));
-            hits["sublang"] = new Rectangle(lang.Right - S(16) - S(160), lang.Y + S(70), S(160), S(30));
-            var p = PlayerCard;
-            if (isRegistered())
-            {
-                hits["defaults"] = new Rectangle(p.X + S(16), p.Bottom - S(46), S(160), S(32));
-                hits["unregister"] = new Rectangle(p.X + S(184), p.Bottom - S(46), S(110), S(32));
-            }
-            else hits["register"] = new Rectangle(p.X + S(16), p.Bottom - S(46), S(204), S(32));
-        }
-
-        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.ApplyTitleBar(Handle); }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            base.OnKeyDown(e);
-            if (e.KeyCode == Keys.Escape) Close();
-        }
-
-        // ---------------------------------------------------------------- painting
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            DoLayout();
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Theme.Bg);
-            Logo.Draw(g, new RectangleF(S(18), S(15), S(30), S(30)));
-            using (var f = Theme.UiSemi(13f)) TextRenderer.DrawText(g, "Settings", f, new Rectangle(S(58), S(15), S(260), S(30)), Theme.Text, Ux.L);
-
-            using (var head = Theme.UiSemi(10.5f))
-            using (var body = Theme.Ui(9.75f))
-            using (var small = Theme.Ui(8.75f))
-            using (var bold = Theme.UiSemi(9.5f))
-            using (var glyph = Theme.Icons(7.5f))
-            {
-                var look = LookCard;
-                Surface(g, look);
-                Heading(g, head, look, "Look");
-                TextRenderer.DrawText(g, "Theme", body, new Rectangle(look.X + S(16), look.Y + S(36), S(120), S(30)), Theme.Sub, Ux.L);
-                var seg = Rectangle.Union(hits["theme:dark"], hits["theme:oled"]);
-                Theme.Fill(g, Rectangle.Inflate(seg, S(2), S(2)), Theme.CardSoft, S(10));
-                Segment(g, bold, "theme:dark", "Dark", Theme.Mode == ThemeMode.Dark);
-                Segment(g, bold, "theme:oled", "OLED", Theme.Mode == ThemeMode.Oled);
-                for (int i = 0; i < Theme.Presets.Length; i++)
-                {
-                    var r = hits["accent:" + i];
-                    var mid = new PointF(r.X + r.Width / 2f, r.Y + r.Height / 2f);
-                    bool sel = Theme.Presets[i].ToArgb() == Theme.Accent.ToArgb();
-                    if (sel) { Theme.Disc(g, mid, r.Width / 2f + S(2), Theme.Text); Theme.Disc(g, mid, r.Width / 2f, Theme.Card); }
-                    Theme.Disc(g, mid, r.Width / 2f - (sel ? S(2.5f) : hover == "accent:" + i ? S(1) : S(3)), Theme.Presets[i]);
-                }
-
-                var play = PlaybackCard;
-                Surface(g, play);
-                TextRenderer.DrawText(g, "Hold for 2x speed", head, new Rectangle(play.X + S(16), play.Y + S(11), play.Width - S(90), S(24)), Theme.Text, Ux.L);
-                TextRenderer.DrawText(g, "Hold the mouse on the video, or a side button", small, new Rectangle(play.X + S(16), play.Y + S(35), play.Width - S(90), S(20)), Theme.Dim, Ux.L);
-                Switch(g, new RectangleF(play.Right - S(56), play.Y + (play.Height - S(20)) / 2f, S(40), S(20)), st.Hold2x);
-
-                var lang = LanguageCard;
-                Surface(g, lang);
-                Heading(g, head, lang, "Preferred languages");
-                TextRenderer.DrawText(g, "Audio", body, new Rectangle(lang.X + S(16), lang.Y + S(34), S(120), S(30)), Theme.Sub, Ux.L);
-                TextRenderer.DrawText(g, "Subtitles", body, new Rectangle(lang.X + S(16), lang.Y + S(70), S(120), S(30)), Theme.Sub, Ux.L);
-                Picker(g, body, glyph, "audiolang", Languages.Name(st.AudioLang));
-                Picker(g, body, glyph, "sublang", Languages.Name(st.SubLang));
-                TextRenderer.DrawText(g, "Picked when a video has them. Applies from the next video.", small, new Rectangle(lang.X + S(16), lang.Y + S(103), lang.Width - S(32), S(18)), Theme.Dim, Ux.L);
-
-                var p = PlayerCard;
-                Surface(g, p);
-                Heading(g, head, p, "Video player");
-                bool on = isRegistered();
-                var pill = new Rectangle(p.Right - S(16) - S(104), p.Y + S(12), S(104), S(22));
-                Theme.Fill(g, pill, on ? Theme.AccentSoft : Theme.CardSoft, pill.Height / 2f);
-                TextRenderer.DrawText(g, on ? "Registered" : "Not registered", small, pill, on ? Theme.Accent : Theme.Dim, Ux.C);
-                TextRenderer.DrawText(g, note ?? "Show Blend in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and you can undo it any time.",
-                    small, new Rectangle(p.X + S(16), p.Y + S(42), p.Width - S(32), S(52)), note != null ? Theme.Text : Theme.Sub,
-                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-                if (on) { Button(g, bold, "defaults", "Open Default apps", false); Button(g, bold, "unregister", "Unregister", false); }
-                else Button(g, bold, "register", "Register as video player", true);
-
-                TextRenderer.DrawText(g, "Blend " + Version, small, new Rectangle(0, S(560), ClientSize.Width, S(20)), Theme.Dim, Ux.C);
-            }
-        }
+        // ---------------------------------------------------------------- what the tests (and pictures) use
+        public IReadOnlyDictionary<string, Rectangle> Hits => view.Hits;
+        public string Page { get => view.Page; set => view.Show_(value); }
+        public int ContentHeight => view.ContentHeight;
+        public string Listening => view.Listening;
+        public string Warning => view.Warning;
+        public void ScrollTo(int y) => view.ScrollTo(y);
+        public void HoverForTest(string key) => view.HoverForTest(key);
 
         public static string Version
         {
@@ -156,87 +65,29 @@ namespace Blend
             }
         }
 
-        void Surface(Graphics g, Rectangle c)
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.ApplyTitleBar(Handle); }
+
+        // while a shortcut is being picked every key belongs to it, Tab, arrows and Alt combos included
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            Theme.Fill(g, c, Theme.Card, S(10));
-            Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1), Theme.Hairline, S(10), Math.Max(1, s));
+            if (view.Listening != null) { CaptureKey(keyData); return true; }
+            if (keyData == Keys.Escape) { Close(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        void Heading(Graphics g, Font f, Rectangle card, string text) =>
-            TextRenderer.DrawText(g, text, f, new Rectangle(card.X + S(16), card.Y + S(8), card.Width - S(140), S(24)), Theme.Text, Ux.L);
-
-        void Segment(Graphics g, Font f, string key, string text, bool on)
+        protected override void OnDeactivate(EventArgs e)
         {
-            var r = hits[key];
-            if (on) Theme.Fill(g, r, Theme.Accent, S(8));
-            else if (hover == key) Theme.Fill(g, r, Theme.CardHi, S(8));
-            TextRenderer.DrawText(g, text, f, r, on ? Theme.Ink : Theme.Sub, Ux.C);
+            base.OnDeactivate(e);
+            view.StopListening();
         }
 
-        void Switch(Graphics g, RectangleF pill, bool on)
-        {
-            if (on) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
-            else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
-            float d = on ? S(14) : S(12);
-            float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
-            using (var b = new SolidBrush(on ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
-        }
+        // a key pressed while listening: Esc cancels, Backspace clears, a taken key asks to be pressed again
+        public void CaptureKey(Keys key) => view.Capture_(key);
 
-        void Picker(Graphics g, Font f, Font glyph, string key, string value)
-        {
-            var r = hits[key];
-            Theme.Fill(g, r, hover == key ? Theme.CardHover : Theme.CardHi, S(8));
-            if (Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, S(8), Math.Max(1, s));
-            TextRenderer.DrawText(g, value, f, new Rectangle(r.X + S(12), r.Y, r.Width - S(40), r.Height), Theme.Text, Ux.L);
-            Theme.Glyph(g, "", glyph, new Rectangle(r.Right - S(28), r.Y, S(22), r.Height), Theme.Sub);
-        }
-
-        void Button(Graphics g, Font f, string key, string text, bool primary)
-        {
-            var r = hits[key];
-            Color bg = primary ? (hover == key ? Theme.AccentHover : Theme.Accent) : pressed == key ? Theme.CardHover : hover == key ? Theme.CardHover : Theme.CardHi;
-            Theme.Fill(g, r, bg, S(7));
-            if (!primary && Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, S(7), Math.Max(1, s));
-            TextRenderer.DrawText(g, text, f, r, primary ? Theme.Ink : Theme.Text, Ux.C);
-        }
-
-        // ---------------------------------------------------------------- input
-        string HitAt(Point p)
-        {
-            DoLayout();
-            foreach (var kv in hits) if (kv.Value.Contains(p)) return kv.Key;
-            return null;
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            string h = HitAt(e.Location);
-            if (h != hover) { hover = h; Cursor = h != null ? Cursors.Hand : Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hover != null) { hover = null; Invalidate(); } }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            string h = HitAt(e.Location);
-            PopupMenu.CloseUnless(this, h);
-            if (e.Button == MouseButtons.Left) { pressed = h; Invalidate(); }
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            string was = pressed;
-            pressed = null;
-            Invalidate();
-            if (e.Button == MouseButtons.Left && was != null && was == HitAt(e.Location)) Log.Safe(() => Press(was));
-        }
-
-        // what a click on a hit area does (also how the tests press them)
+        // ---------------------------------------------------------------- what a click on a hit area does
         public void Press(string key)
         {
+            if (key.StartsWith("nav:")) { view.Show_(key.Substring(4)); return; }
             if (key.StartsWith("theme:"))
             {
                 Theme.SetMode(Theme.ParseMode(key.Substring(6)));
@@ -250,10 +101,17 @@ namespace Blend
                 st.Accent = c.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(c);
                 Applied();
             }
-            else if (key == "hold2x") { st.Hold2x = !st.Hold2x; Applied(); }
-            else if (key == "audiolang" || key == "sublang") OpenLanguages(key);
-            else if (key == "register") { setRegistered(true); note = "Done. Pick Blend for each type in Default apps."; Invalidate(); }
-            else if (key == "unregister") { setRegistered(false); note = "Blend was removed from Open with and Default apps."; Invalidate(); }
+            else if (key.StartsWith("anime4k:")) { st.Anime4K = Anime4K.Parse(key.Substring(8)); Applied(); }
+            else if (key.StartsWith("watch:")) { st.Watch = TrackPicker.ParseMode(key.Substring(6)); Applied(); }
+            else if (key.StartsWith("subcolor:")) { st.Subs.Color = Theme.Hex(Subtitles.TextColors[int.Parse(key.Substring(9))]); Applied(); }
+            else if (key.StartsWith("key:")) view.Listen(key.Substring(4));
+            else if (Switches.TryGetValue(key, out var sw)) { sw.Set(!sw.Get()); Applied(); }
+            else if (key == "audiolang" || key == "sublang") OpenPicker(key, LanguagePage(key));
+            else if (key == "subfont") OpenPicker(key, FontPage());
+            else if (key == "subreset") { st.Subs.Reset(); Applied(); }
+            else if (key == "keysreset") { view.StopListening(); st.Shortcuts.Reset(); Applied(); }
+            else if (key == "register") { setRegistered(true); note = "Done. Pick Blend for each type in Default apps."; view.Invalidate(); }
+            else if (key == "unregister") { setRegistered(false); note = "Blend was removed from Open with and Default apps, and stays that way."; view.Invalidate(); }
             else if (key == "defaults") FileAssoc.OpenDefaultApps();
         }
 
@@ -268,21 +126,461 @@ namespace Blend
             }).ToList();
         }
 
-        void OpenLanguages(string key)
+        public List<PopupItem> FontPage()
         {
-            DoLayout();
-            if (PopupMenu.ShouldSwallowTrigger(this, key)) return;
-            new PopupMenu(s, LanguagePage(key), 8, hits[key].Width).OpenAt(this, hits[key], key);
+            PopupItem Row(string name, string value) => new PopupItem
+            {
+                Text = name, Selected = st.Subs.Font.Equals(value, StringComparison.OrdinalIgnoreCase),
+                Click = () => { st.Subs.Font = value; Applied(); },
+            };
+            return new[] { Row("Default", SubtitleStyle.DefaultFont) }.Concat(Subtitles.FontNames().Select(n => Row(n, n))).ToList();
         }
 
-        void Applied()
+        void OpenPicker(string key, List<PopupItem> rows)
         {
+            if (!view.Hits.TryGetValue(key, out var r) || PopupMenu.ShouldSwallowTrigger(view, key)) return;
+            new PopupMenu(s, rows, 10, r.Width).OpenAt(view, r, key);
+        }
+
+        // a slider's value (the tests set them this way too); save: false while it is still being dragged
+        public void SetValue(string key, double value, bool save = true)
+        {
+            if (!Sliders.TryGetValue(key, out var sl)) return;
+            value = Math.Round(value / sl.Step) * sl.Step;
+            value = Math.Max(sl.Min, Math.Min(sl.Max, value));
+            bool differs = Math.Abs(value - sl.Get()) > 1e-9;
+            if (differs) sl.Set(value);
+            if (differs || save) Applied(save);
+        }
+
+        void Applied(bool save = true)
+        {
+            st.Clamp();
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             if (IsHandleCreated) Theme.ApplyTitleBar(Handle);
-            st.Save();
+            if (save) st.Save();
             changed?.Invoke();
-            Invalidate();
+            view.Invalidate();
+        }
+
+        // ---------------------------------------------------------------- the surface: sidebar, cards, input
+        sealed class View : Control
+        {
+            readonly SettingsForm f;
+            readonly float s;
+            readonly SmoothScroller sc;
+            readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+            readonly List<Placed> placed = new List<Placed>();
+            readonly List<Rectangle> cards = new List<Rectangle>();
+            readonly List<Group> shown = new List<Group>();
+            readonly Font fTitle, fHead, fBody, fSmall, fBold, fGlyph, fNav;
+            string hover, pressed, drag, listening, warning;
+            Keys pending;
+            int contentHeight;
+
+            sealed class Placed { public Row Row; public Rectangle At; }
+
+            public string Page = "general";
+            public string Listening => listening;
+            public string Warning => warning;
+
+            public View(SettingsForm form)
+            {
+                f = form;
+                s = form.s;
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                fTitle = Theme.UiSemi(13f);
+                fHead = Theme.UiSemi(10.5f);
+                fBody = Theme.Ui(9.75f);
+                fSmall = Theme.Ui(8.75f);
+                fBold = Theme.UiSemi(9.5f);
+                fGlyph = Theme.Icons(7.5f);
+                fNav = Theme.UiSemi(9.75f);
+                sc = new SmoothScroller(this, () => contentHeight - Height) { S = v => S(v) };
+            }
+
+            int S(float v) => (int)Math.Round(v * s);
+
+            public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
+            public int ContentHeight { get { DoLayout(); return contentHeight; } }
+
+            public void Show_(string page)
+            {
+                if (!PageNames.Any(p => p.Key == page)) return;
+                StopListening();
+                PopupMenu.CloseCurrent();
+                Page = page;
+                hover = null;
+                sc.JumpTo(0);
+                Invalidate();
+            }
+
+            public void ScrollTo(int y) { DoLayout(); sc.JumpTo(y); Invalidate(); }
+            public void HoverForTest(string key) { hover = key; Invalidate(); }
+
+            // ------------------------------------------------------------ layout
+            Rectangle Content => new Rectangle(S(SideWidth), 0, Math.Max(S(200), Width - S(SideWidth)), Height);
+
+            int RowHeight(Row r, int width)
+            {
+                switch (r.Kind)
+                {
+                    case RowKind.Switch: return r.Hint != null ? S(52) : S(40);
+                    case RowKind.Segments: case RowKind.Pick: case RowKind.Accents: return S(40);
+                    case RowKind.Slider: return S(52);
+                    case RowKind.Swatches: return S(58);
+                    case RowKind.Buttons: return S(44);
+                    case RowKind.Shortcut: return S(34) + (listening == r.Key && warning != null ? NoteHeight(warning, width) : 0);
+                    default: return NoteHeight(r.Value(), width);
+                }
+            }
+
+            int NoteHeight(string text, int width) =>
+                TextRenderer.MeasureText(text ?? "", fSmall, new Size(Math.Max(S(80), width - S(32)), int.MaxValue), NoteFlags).Height + S(8);
+
+            const TextFormatFlags NoteFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
+            void DoLayout()
+            {
+                hits.Clear(); placed.Clear(); cards.Clear(); shown.Clear();
+                for (int i = 0; i < PageNames.Length; i++) hits["nav:" + PageNames[i].Key] = new Rectangle(S(10), S(62) + i * S(38), S(SideWidth - 20), S(34));
+                var area = Content;
+                int x = area.X + S(16), w = area.Width - S(32), y = S(16) - sc.Value;
+                foreach (var group in f.Groups(Page))
+                {
+                    int top = y;
+                    y += group.Title != null ? S(36) : S(8);
+                    foreach (var row in group.Rows)
+                    {
+                        int h = RowHeight(row, w);
+                        var at = new Rectangle(x, y, w, h);
+                        placed.Add(new Placed { Row = row, At = at });
+                        Targets(row, at);
+                        y += h;
+                    }
+                    y += S(8);
+                    cards.Add(new Rectangle(x, top, w, y - top));
+                    shown.Add(group);
+                    y += S(12);
+                }
+                contentHeight = y + sc.Value + S(4);
+            }
+
+            void Targets(Row r, Rectangle at)
+            {
+                switch (r.Kind)
+                {
+                    case RowKind.Switch: hits[r.Key] = new Rectangle(at.X + S(8), at.Y + S(1), at.Width - S(16), at.Height - S(2)); break;
+                    case RowKind.Segments:
+                    {
+                        int each = S(r.SegmentWidth), px = at.Right - S(16) - each * r.Options.Length;
+                        foreach (var o in r.Options) { hits[r.Key + ":" + o.Key] = new Rectangle(px, at.Y + S(5), each, S(30)); px += each; }
+                        break;
+                    }
+                    case RowKind.Pick: hits[r.Key] = new Rectangle(at.Right - S(16) - S(180), at.Y + S(5), S(180), S(30)); break;
+                    case RowKind.Slider: hits[r.Key] = new Rectangle(at.X + S(10), at.Y + S(28), at.Width - S(20), S(20)); break;
+                    case RowKind.Swatches:
+                    case RowKind.Accents:
+                    {
+                        int n = r.Colors.Length, d = S(26), left = at.X + S(16), span = at.Width - S(32) - d, top = at.Y + (r.Kind == RowKind.Accents ? S(7) : S(26));
+                        for (int i = 0; i < n; i++) hits[r.Key + ":" + i] = new Rectangle(left + span * i / Math.Max(1, n - 1), top, d, d);
+                        break;
+                    }
+                    case RowKind.Buttons:
+                    {
+                        int px = at.X + S(16);
+                        foreach (var b in r.Buttons)
+                        {
+                            int bw = TextRenderer.MeasureText(b.Text, fBold).Width + S(28);
+                            hits[b.Key] = new Rectangle(px, at.Y + S(6), bw, S(32));
+                            px += bw + S(8);
+                        }
+                        break;
+                    }
+                    case RowKind.Shortcut: hits["key:" + r.Key] = new Rectangle(at.Right - S(16) - S(190), at.Y + S(3), S(190), S(28)); break;
+                }
+            }
+
+            // ------------------------------------------------------------ painting
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                DoLayout();
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Theme.Bg);
+
+                for (int i = 0; i < cards.Count; i++)
+                {
+                    var c = cards[i];
+                    if (c.Bottom < 0 || c.Top > Height) continue;
+                    Theme.Fill(g, c, Theme.Card, S(10));
+                    Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1), Theme.Hairline, S(10), Math.Max(1, s));
+                    if (shown[i].Title == null) continue;
+                    TextRenderer.DrawText(g, shown[i].Title, fHead, new Rectangle(c.X + S(16), c.Y + S(8), c.Width - S(150), S(24)), Theme.Text, Ux.L);
+                    var badge = shown[i].Badge?.Invoke();
+                    if (badge == null) continue;
+                    var pill = new Rectangle(c.Right - S(16) - S(104), c.Y + S(10), S(104), S(22));
+                    bool on = f.isRegistered();
+                    Theme.Fill(g, pill, on ? Theme.AccentSoft : Theme.CardSoft, pill.Height / 2f);
+                    TextRenderer.DrawText(g, badge, fSmall, pill, on ? Theme.Accent : Theme.Dim, Ux.C);
+                }
+                foreach (var p in placed)
+                    if (p.At.Bottom >= 0 && p.At.Top <= Height) DrawRow(g, p.Row, p.At);
+
+                var area = Content;
+                if (contentHeight > Height) sc.DrawBar(g);
+
+                // the sidebar
+                using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, 0, 0, area.X, Height);
+                if (Theme.Hairline != Color.Empty)
+                {
+                    g.SmoothingMode = SmoothingMode.None;
+                    using (var pen = new Pen(Theme.Hairline)) g.DrawLine(pen, area.X - 1, 0, area.X - 1, Height);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                }
+                Logo.Draw(g, new RectangleF(S(16), S(16), S(28), S(28)));
+                TextRenderer.DrawText(g, "Settings", fTitle, new Rectangle(S(54), S(16), area.X - S(58), S(28)), Theme.Text, Ux.L);
+                foreach (var page in PageNames)
+                {
+                    var r = hits["nav:" + page.Key];
+                    bool sel = Page == page.Key;
+                    if (sel) Theme.Fill(g, r, Theme.AccentSoft, S(8));
+                    else if (hover == "nav:" + page.Key) Theme.Fill(g, r, Theme.CardHi, S(8));
+                    if (sel) Theme.Fill(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), Theme.Accent, S(1.5f));
+                    TextRenderer.DrawText(g, page.Value, fNav, new Rectangle(r.X + S(14), r.Y, r.Width - S(18), r.Height), sel ? Theme.Text : Theme.Sub, Ux.L);
+                }
+                TextRenderer.DrawText(g, "Blend " + Version, fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
+            }
+
+            void DrawRow(Graphics g, Row r, Rectangle at)
+            {
+                var label = new Rectangle(at.X + S(16), at.Y, at.Width - S(32), at.Height);
+                switch (r.Kind)
+                {
+                    case RowKind.Switch:
+                    {
+                        if (hover == r.Key) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
+                        var text = new Rectangle(label.X, at.Y + (r.Hint != null ? S(6) : 0), label.Width - S(60), r.Hint != null ? S(22) : at.Height);
+                        TextRenderer.DrawText(g, r.Label, fBody, text, Theme.Text, Ux.L);
+                        if (r.Hint != null) TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), label.Width - S(60), S(18)), Theme.Dim, Ux.L);
+                        Pill(g, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get());
+                        break;
+                    }
+                    case RowKind.Segments:
+                    {
+                        TextRenderer.DrawText(g, r.Label, fBody, label, Theme.Sub, Ux.L);
+                        var all = r.Options.Select(o => hits[r.Key + ":" + o.Key]).Aggregate(Rectangle.Union);
+                        Theme.Fill(g, Rectangle.Inflate(all, S(2), S(2)), Theme.CardSoft, S(10));
+                        foreach (var o in r.Options)
+                        {
+                            string key = r.Key + ":" + o.Key;
+                            var box = hits[key];
+                            bool on = r.Value() == o.Key;
+                            if (on) Theme.Fill(g, box, Theme.Accent, S(8));
+                            else if (hover == key) Theme.Fill(g, box, Theme.CardHi, S(8));
+                            TextRenderer.DrawText(g, o.Value, fBold, box, on ? Theme.Ink : Theme.Sub, Ux.C);
+                        }
+                        break;
+                    }
+                    case RowKind.Pick:
+                    {
+                        TextRenderer.DrawText(g, r.Label, fBody, label, Theme.Sub, Ux.L);
+                        var box = hits[r.Key];
+                        Box(g, box, hover == r.Key ? Theme.CardHover : Theme.CardHi, S(8));
+                        TextRenderer.DrawText(g, r.Value(), fBody, new Rectangle(box.X + S(12), box.Y, box.Width - S(40), box.Height), Theme.Text, Ux.L);
+                        Theme.Glyph(g, "", fGlyph, new Rectangle(box.Right - S(28), box.Y, S(22), box.Height), Theme.Sub);
+                        break;
+                    }
+                    case RowKind.Slider:
+                    {
+                        var sl = f.Sliders[r.Key];
+                        var head = new Rectangle(label.X, at.Y + S(4), label.Width, S(22));
+                        TextRenderer.DrawText(g, r.Label, fBody, head, Theme.Sub, Ux.L);
+                        TextRenderer.DrawText(g, r.Value(), fBold, head, Theme.Text, Ux.R);
+                        var t = hits[r.Key];
+                        var line = new RectangleF(t.X + S(6), t.Y + t.Height / 2f - S(2), t.Width - S(12), S(4));
+                        float v = (float)Math.Max(0, Math.Min(1, (sl.Get() - sl.Min) / (sl.Max - sl.Min)));
+                        Theme.Fill(g, line, Theme.Track, line.Height / 2);
+                        if (v > 0) Theme.Fill(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * v), line.Height), Theme.Accent, line.Height / 2);
+                        Theme.Disc(g, new PointF(line.X + line.Width * v, line.Y + line.Height / 2), S(hover == r.Key || drag == r.Key ? 7 : 6), Theme.Text);
+                        break;
+                    }
+                    case RowKind.Swatches:
+                    case RowKind.Accents:
+                    {
+                        if (r.Kind == RowKind.Swatches) TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y + S(2), label.Width, S(22)), Theme.Sub, Ux.L);
+                        for (int i = 0; i < r.Colors.Length; i++)
+                        {
+                            string key = r.Key + ":" + i;
+                            var box = hits[key];
+                            var mid = new PointF(box.X + box.Width / 2f, box.Y + box.Height / 2f);
+                            bool sel = r.Colors[i].ToArgb() == r.Picked().ToArgb();
+                            if (sel) { Theme.Disc(g, mid, box.Width / 2f + S(2), Theme.Text); Theme.Disc(g, mid, box.Width / 2f, Theme.Card); }
+                            Theme.Disc(g, mid, box.Width / 2f - (sel ? S(2.5f) : hover == key ? S(1) : S(3)), r.Colors[i]);
+                        }
+                        break;
+                    }
+                    case RowKind.Buttons:
+                        foreach (var b in r.Buttons)
+                        {
+                            var box = hits[b.Key];
+                            Color bg = b.Primary ? (hover == b.Key ? Theme.AccentHover : Theme.Accent) : hover == b.Key || pressed == b.Key ? Theme.CardHover : Theme.CardHi;
+                            if (b.Primary) Theme.Fill(g, box, bg, S(7)); else Box(g, box, bg, S(7));
+                            TextRenderer.DrawText(g, b.Text, fBold, box, b.Primary ? Theme.Ink : Theme.Text, Ux.C);
+                        }
+                        break;
+                    case RowKind.Shortcut:
+                    {
+                        var box = hits["key:" + r.Key];
+                        bool waiting = listening == r.Key, clash = f.st.Shortcuts.Clashes(r.Key);
+                        TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, box.Y, box.X - label.X - S(8), box.Height), Theme.Text, Ux.L);
+                        Box(g, box, hover == "key:" + r.Key ? Theme.CardHover : Theme.CardHi, S(7));
+                        if (waiting) Theme.Stroke(g, new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1), Theme.Accent, S(7), Math.Max(1.5f, s * 1.5f));
+                        string keys = f.st.Shortcuts.Text(r.Key);
+                        string shownKeys = waiting ? (warning != null ? ShortcutMap.Show(pending) : "Press a key...") : keys.Length > 0 ? keys : "Not set";
+                        TextRenderer.DrawText(g, shownKeys, fBold, new Rectangle(box.X + S(8), box.Y, box.Width - S(16), box.Height),
+                            waiting ? Theme.Accent : clash ? Theme.Red : keys.Length > 0 ? Theme.Text : Theme.Dim, Ux.C | TextFormatFlags.EndEllipsis);
+                        if (waiting && warning != null)
+                            TextRenderer.DrawText(g, warning, fSmall, new Rectangle(label.X, box.Bottom + S(6), label.Width, at.Bottom - box.Bottom - S(4)), Theme.Red, NoteFlags);
+                        break;
+                    }
+                    default:
+                        TextRenderer.DrawText(g, r.Value(), fSmall, new Rectangle(label.X, at.Y + S(2), label.Width, at.Height), f.note != null && r.Key == "playernote" ? Theme.Text : Theme.Dim, NoteFlags);
+                        break;
+                }
+            }
+
+            void Box(Graphics g, Rectangle r, Color fill, float radius)
+            {
+                Theme.Fill(g, r, fill, radius);
+                Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, radius, Math.Max(1, s));
+            }
+
+            void Pill(Graphics g, RectangleF pill, bool on)
+            {
+                if (on) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
+                else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
+                float d = on ? S(14) : S(12);
+                float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
+                using (var b = new SolidBrush(on ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+            }
+
+            // ------------------------------------------------------------ picking a shortcut
+            public void Listen(string action)
+            {
+                if (ShortcutMap.Action(action) == null) return;
+                listening = action;
+                warning = null;
+                pending = Keys.None;
+                Invalidate();
+            }
+
+            public void StopListening()
+            {
+                if (listening == null) return;
+                listening = warning = null;
+                pending = Keys.None;
+                Invalidate();
+            }
+
+            public void Capture_(Keys key)
+            {
+                if (listening == null) return;
+                if ((key & Keys.KeyCode) == Keys.Escape) { StopListening(); return; }
+                if (key == Keys.Back) { f.st.Shortcuts.Clear(listening); StopListening(); f.Applied(); return; }
+                if (ShortcutMap.IsModifierOnly(key)) return;
+                if (!ShortcutMap.CanBind(key)) { pending = key; warning = ShortcutMap.Show(key) + " is kept for the window. Try another key, or Esc to cancel."; Invalidate(); return; }
+                var other = f.st.Shortcuts.UsedBy(key, listening);
+                if (other != null && pending != key)
+                {
+                    pending = key;
+                    warning = ShortcutMap.Show(key) + " is already used by " + ShortcutMap.Action(other).Label + ". Press it again to move it here, or Esc to cancel.";
+                    Invalidate();
+                    return;
+                }
+                f.st.Shortcuts.Assign(listening, key);
+                StopListening();
+                f.Applied();
+            }
+
+            // ------------------------------------------------------------ mouse
+            string HitAt(Point p)
+            {
+                DoLayout();
+                foreach (var kv in hits)
+                    if (kv.Value.Contains(p) && (kv.Key.StartsWith("nav:") || p.X >= Content.X)) return kv.Key;
+                return null;
+            }
+
+            void Drag(int x)
+            {
+                if (!hits.TryGetValue(drag, out var t) || !f.Sliders.TryGetValue(drag, out var sl)) return;
+                double v = Math.Max(0, Math.Min(1, (x - t.X - S(6)) / (double)Math.Max(1, t.Width - S(12))));
+                f.SetValue(drag, sl.Min + v * (sl.Max - sl.Min), false);
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (sc.MouseDown(e)) return;
+                string h = HitAt(e.Location);
+                PopupMenu.CloseUnless(this, h);
+                if (listening != null && h != "key:" + listening) StopListening();
+                if (e.Button != MouseButtons.Left) return;
+                pressed = h;
+                if (h != null && f.Sliders.ContainsKey(h)) { drag = h; Capture = true; Drag(e.X); }
+                Invalidate();
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (drag != null) { Drag(e.X); return; }
+                if (sc.MouseMove(e)) { if (hover != null) { hover = null; Invalidate(); } Cursor = Cursors.Default; return; }
+                string h = HitAt(e.Location);
+                if (h != hover) { hover = h; Cursor = h != null ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                base.OnMouseUp(e);
+                if (drag != null) { var k = drag; drag = pressed = null; Capture = false; Log.Safe(() => f.SetValue(k, f.Sliders[k].Get())); return; }
+                if (sc.MouseUp(e)) return;
+                string was = pressed;
+                pressed = null;
+                Invalidate();
+                if (e.Button == MouseButtons.Left && was != null && was == HitAt(e.Location)) Log.Safe(() => f.Press(was));
+            }
+
+            protected override void OnMouseCaptureChanged(EventArgs e)
+            {
+                base.OnMouseCaptureChanged(e);
+                sc.CaptureLost();
+                if (!Capture && drag != null) { var k = drag; drag = null; Log.Safe(() => f.SetValue(k, f.Sliders[k].Get())); }
+            }
+
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != null) { hover = null; Invalidate(); } }
+
+            // the wheel scrolls the page (it never reaches the player's volume from here)
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                base.OnMouseWheel(e);
+                if (e is HandledMouseEventArgs handled) handled.Handled = true;
+                DoLayout();
+                var menu = PopupMenu.Current;
+                if (menu != null && menu.Bounds.Contains(PointToScreen(e.Location))) { menu.Wheel(e.Delta); return; }
+                PopupMenu.CloseCurrent();
+                sc.Wheel(e.Delta, S(70));
+            }
+
+            protected override void OnResize(EventArgs e) { base.OnResize(e); sc?.Fit(); }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) { sc.Dispose(); fTitle.Dispose(); fHead.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBold.Dispose(); fGlyph.Dispose(); fNav.Dispose(); }
+                base.Dispose(disposing);
+            }
         }
     }
 }

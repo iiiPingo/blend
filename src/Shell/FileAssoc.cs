@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
@@ -8,7 +9,8 @@ namespace Blend
 {
     // "Register as video player": per-user (HKCU only, no admin). Blend shows up in Open with and in
     // Settings > Default apps; Windows 11 then lets him pick it (apps can't set themselves as the default).
-    // Unregister removes exactly what Register wrote.
+    // Blend does this quietly on its own at startup unless Unregister was picked, which removes exactly what
+    // Register wrote.
     static class FileAssoc
     {
         public const string ProgId = "Blend.Video", AppName = "Blend";
@@ -23,6 +25,47 @@ namespace Blend
         {
             try { using (var k = Registry.CurrentUser.OpenSubKey(Root + @"\RegisteredApplications")) return k?.GetValue(AppName) != null; }
             catch { return false; }
+        }
+
+        // the Blend.exe that Open with runs now, or null
+        public static string RegisteredExe()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(Classes + @"\" + ProgId + @"\shell\open\command"))
+                {
+                    var command = k?.GetValue("") as string;
+                    if (command == null || !command.StartsWith("\"")) return null;
+                    int end = command.IndexOf('"', 1);
+                    return end > 1 ? command.Substring(1, end - 1) : null;
+                }
+            }
+            catch { return null; }
+        }
+
+        // at startup: register when Blend isn't (or points at an exe that is gone). True when it wrote something.
+        public static bool AutoRegister(Settings st, string exe)
+        {
+            // unreadable settings could be hiding an Unregister
+            if (st.SaveBlocked || !st.AutoRegister) return false;
+            if (IsRegistered())
+            {
+                var now = RegisteredExe();
+                if (now == null || File.Exists(now)) return false;
+            }
+            Register(exe);
+            st.RegisteredPlayer = true;
+            st.Save();
+            return true;
+        }
+
+        // what the Register and Unregister buttons do; the choice is remembered
+        public static void Choose(Settings st, string exe, bool on)
+        {
+            if (on) Register(exe); else Unregister(exe);
+            st.RegisteredPlayer = on;
+            st.AutoRegister = on;
+            st.Save();
         }
 
         public static void Register(string exe)

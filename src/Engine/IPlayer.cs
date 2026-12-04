@@ -15,6 +15,8 @@ namespace Blend
         void Command(params string[] args);
         void Set(string name, string value);
         string Get(string name);
+        // read position, length, chapters and tracks into State right now (a new file's updates may still be on the way)
+        void Refresh();
         // raw frame from screenshot-raw (flags: video | subtitles | window); null if there is no picture
         RawFrame Screenshot(string flags);
     }
@@ -26,6 +28,7 @@ namespace Blend
         public double Position, Duration, Volume = 100, Speed = 1;
         public int VideoW, VideoH;
         public readonly List<double> Chapters = new List<double>();
+        public readonly List<string> ChapterTitles = new List<string>();     // beside Chapters; null where one has no name
         public readonly List<MediaTrack> Tracks = new List<MediaTrack>();
         public bool HasFile => !Idle && !string.IsNullOrEmpty(Path);
         public bool Playing => HasFile && !Paused && !Eof;

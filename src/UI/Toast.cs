@@ -6,18 +6,23 @@ using System.Windows.Forms;
 namespace Blend
 {
     // A small rounded "Frame copied" note that fades out. Its own non-activating top-level window,
-    // so it can float over mpv's video and never takes focus.
+    // so it can float over mpv's video and never takes focus. A plain one lets clicks through; a clickable one
+    // carries an action ("Skipped intro   Undo") and stays longer, and while the mouse is on it.
     sealed class Toast : Form
     {
         readonly float s;
+        readonly bool clickable;
         readonly Timer timer = new Timer { Interval = 15 };
-        string text = "";
+        string text = "", actionText;
+        Action action;
+        bool hot;
         DateTime shownAt;
-        const double HoldMs = 900, FadeMs = 350;
+        const double HoldMs = 900, ActionHoldMs = 5000, FadeMs = 350;
 
-        public Toast(float scale)
+        public Toast(float scale, bool clickable = false)
         {
             s = scale;
+            this.clickable = clickable;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -35,7 +40,8 @@ namespace Blend
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= 0x80 | 0x08000000 | 0x20;   // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT (clicks pass through)
+                cp.ExStyle |= 0x80 | 0x08000000;                 // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                if (!clickable) cp.ExStyle |= 0x20;              // WS_EX_TRANSPARENT (clicks pass through)
                 return cp;
             }
         }
@@ -47,36 +53,96 @@ namespace Blend
         }
 
         public string Message => text;
+        public string ActionText => actionText;
+        public Rectangle ActionRect => action == null ? Rectangle.Empty : new Rectangle(Width - S(66), S(6), S(58), Height - S(12));
 
         // text and size (tests render it without showing it)
-        public void Prepare(string message)
+        public void Prepare(string message, string actionLabel = null, Action run = null)
         {
             text = message ?? "";
+            actionText = actionLabel;
+            action = run;
+            hot = false;
             int w;
             using (var f = Theme.UiSemi(10f))
                 w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(52);
-            Size = new Size(w, S(38));
+            Size = new Size(w + (run != null ? S(70) : 0), S(38));
         }
 
         // show near the bottom centre of the video area (screen rect)
-        public void Pop(Form owner, Rectangle videoScreenRect, string message)
+        public void Pop(Form owner, Rectangle videoScreenRect, string message, string actionLabel = null, Action run = null)
         {
-            Prepare(message);
+            BackColor = Theme.Card;
+            Prepare(message, actionLabel, run);
             Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
             Opacity = 0.97;
             shownAt = DateTime.UtcNow;
             if (!Visible) { Owner = owner; Show(owner); }
+            if (IsHandleCreated) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
             Invalidate();
             timer.Start();
         }
 
+        // run the action, as a click on it does
+        public void Invoke_()
+        {
+            var run = action;
+            Dismiss();
+            run?.Invoke();
+        }
+
+        public void Dismiss()
+        {
+            timer.Stop();
+            action = null;
+            if (Visible) Hide();
+        }
+
         void Step()
         {
+            if (action != null && Bounds.Contains(Cursor.Position)) { shownAt = DateTime.UtcNow; Opacity = 0.97; return; }
+            double hold = action != null ? ActionHoldMs : HoldMs;
             double ms = (DateTime.UtcNow - shownAt).TotalMilliseconds;
-            if (ms < HoldMs) return;
-            double t = (ms - HoldMs) / FadeMs;
-            if (t >= 1) { timer.Stop(); Hide(); return; }
+            if (ms < hold) return;
+            double t = (ms - hold) / FadeMs;
+            if (t >= 1) { Dismiss(); return; }
             Opacity = 0.97 * (1 - t);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool now = ActionRect.Contains(e.Location);
+            if (now == hot) return;
+            hot = now;
+            Cursor = hot ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hot) { hot = false; Invalidate(); } }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left && ActionRect.Contains(e.Location)) Log.Safe(Invoke_);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_MOUSEACTIVATE)
+            {
+                m.Result = (IntPtr)Native.MA_NOACTIVATE;
+                var o = Owner;
+                if (o != null && Form.ActiveForm == null) o.BeginInvoke((Action)o.Activate);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Dismiss(); }
+            base.OnFormClosing(e);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -86,8 +152,13 @@ namespace Blend
             g.Clear(Theme.Card);
             var dot = new PointF(S(20), Height / 2f);
             Theme.Disc(g, dot, S(4), Theme.Accent);
+            int right = action != null ? S(70) : 0;
             using (var f = Theme.UiSemi(10f))
-                TextRenderer.DrawText(g, text, f, new Rectangle(S(32), 0, Width - S(40), Height), Theme.Text, Ux.L);
+                TextRenderer.DrawText(g, text, f, new Rectangle(S(32), 0, Width - S(40) - right, Height), Theme.Text, Ux.L);
+            if (action == null) return;
+            var r = ActionRect;
+            Theme.Fill(g, r, hot ? Theme.AccentHover : Theme.Accent, r.Height / 2f);
+            using (var f = Theme.UiSemi(9f)) TextRenderer.DrawText(g, actionText ?? "", f, r, Theme.Ink, Ux.C);
         }
 
         protected override void Dispose(bool disposing)

@@ -12,7 +12,7 @@ namespace Blend
     {
         bool fullscreen, miniMode, beforeFullMax, beforeMiniMax, overlaysReady, modal, positionChanged;
         Rectangle beforeFull, beforeMini;
-        Point lastMouse;
+        Point? lastMouse;
         bool cursorHidden;
         static Cursor blank;
 
@@ -51,7 +51,6 @@ namespace Blend
             overlaysReady = true;
             if (st.KeepOnTop) SetPin(true, st.Mini);
             LayoutOverlays();
-            autoHide.Activity(Now);
             UpdateBars(Now);
             ticker.Start();
             StartAsync();
@@ -169,7 +168,6 @@ namespace Blend
             bar.Fullscreen = top.Fullscreen = fullscreen;
             bar.Calm(); top.Calm();
             LayoutOverlays();
-            autoHide.Activity(Now);
         }
 
         void ToggleMaximize()
@@ -208,7 +206,6 @@ namespace Blend
             top.Mini = miniMode;
             top.Calm();
             LayoutOverlays();
-            autoHide.Activity(Now);
             SaveSoon();
         }
 
@@ -254,20 +251,22 @@ namespace Blend
         void UpdateBars(long now)
         {
             if (!overlaysReady || closing) return;
-            var mouse = Cursor.Position;
+            var mouse = CursorSource();
             bool over = OverBlend(mouse);
-            if (mouse != lastMouse)
+            var menu = PopupMenu.Current;
+            var see = new BarSight
             {
-                lastMouse = mouse;
-                if (over) autoHide.Activity(now); else autoHide.Left(now);
-            }
-            bool playing = player != null && player.State.Playing;
-            bool onBar = (barWin.Wanted && barWin.Bounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)) && over;
-            bool hold = setupShowing || !playing || onBar || bar.Dragging || PopupMenu.IsOpen;
-            bool show = autoHide.Visible(now, hold) && !modal && WindowState != FormWindowState.Minimized;
+                Over = over,
+                Moved = lastMouse.HasValue && mouse != lastMouse.Value,     // the first look is not a movement
+                OnBar = over && (barWin.Wanted && barWin.Bounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)),
+                Dragging = bar.Dragging,
+                Menu = menu != null && (over || menu.Bounds.Contains(mouse)),
+            };
+            lastMouse = mouse;
+            bool show = autoHide.Visible(now, see) && !modal && WindowState != FormWindowState.Minimized;
             SetBars(show, show && !setupShowing);
-            // the pointer leaves with the bars, only over the video of the focused window
-            HideCursor(!show && playing && over && Form.ActiveForm == this);
+            // the pointer leaves with the bars, paused or playing
+            HideCursor(!show && over && !setupShowing && !modal && menu == null);
         }
 
         void SetBars(bool topOn, bool bottomOn, bool instant = false)
@@ -283,7 +282,8 @@ namespace Blend
         {
             if (!Bounds.Contains(screen)) return false;
             IntPtr root = Native.GetAncestor(Native.WindowFromPoint(screen), 2 /* GA_ROOT */);
-            return root == Handle || (topWin.IsHandleCreated && root == topWin.Handle) || (barWin.IsHandleCreated && root == barWin.Handle);
+            return root == Handle || (topWin.IsHandleCreated && root == topWin.Handle) || (barWin.IsHandleCreated && root == barWin.Handle)
+                || (skipToast.IsHandleCreated && root == skipToast.Handle);
         }
 
         void HideCursor(bool hide)
@@ -304,7 +304,7 @@ namespace Blend
             if (overlaysReady) SetBars(false, false, true);
             HideCursor(false);
             try { return show(); }
-            finally { modal = false; autoHide.Activity(Now); }
+            finally { modal = false; autoHide.Clear(); lastMouse = null; }     // moving around in the dialog is not moving over the video
         }
 
         // ---------------------------------------------------------------- settings
@@ -312,10 +312,8 @@ namespace Blend
         {
             using (var f = new SettingsForm(s, st, FileAssoc.IsRegistered, on =>
             {
-                if (on) { FileAssoc.Register(Application.ExecutablePath); FileAssoc.OpenDefaultApps(); }
-                else FileAssoc.Unregister(Application.ExecutablePath);
-                st.RegisteredPlayer = on;
-                st.Save();
+                FileAssoc.Choose(st, Application.ExecutablePath, on);
+                if (on) FileAssoc.OpenDefaultApps();
             }, ApplySettings))
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;   // a small corner window is no anchor
@@ -324,20 +322,53 @@ namespace Blend
             }
         }
 
-        // theme, accent, hold-for-2x or languages changed: apply live
+        static string Look => Theme.ModeName(Theme.Mode) + Theme.Hex(Theme.Accent);
+
+        // what the bar offers and how long the bars linger
+        void ApplyBarSettings()
+        {
+            bar.ShowSkip = st.ShowSkip;
+            bar.ShowAnime4K = st.ShowAnime4K;
+            bar.ShowCompare = st.ShowCompare;
+            bar.ShowBarsButton = st.ShowBarsButton;
+            bar.ShowCopy = st.ShowCopy;
+            bar.ShowSpeed = st.ShowSpeed;
+            bar.ChapterTicks = st.ChapterTicks;
+            bar.WheelStep = st.ScrollStep;
+            bar.Shortcuts = st.Shortcuts;
+            autoHide.IdleMs = (long)Math.Round(st.HideDelay * 1000);
+            bar.Invalidate();
+        }
+
+        // something changed in Settings: apply it live
         void ApplySettings()
         {
-            BackColor = Theme.Bg;
-            Theme.ApplyTitleBar(Handle);
-            if (fullscreen) Theme.WindowEdge(Handle, true);
-            setup.BackColor = Theme.Bg;
-            setup.Invalidate();
-            topWin.Retheme();
-            barWin.Retheme();
-            var icon = Logo.MakeIcon(S(32));
-            if (icon != null) Icon = icon;
+            if (Look != appliedLook)
+            {
+                appliedLook = Look;
+                BackColor = Theme.Bg;
+                Theme.ApplyTitleBar(Handle);
+                if (fullscreen) Theme.WindowEdge(Handle, true);
+                setup.BackColor = Theme.Bg;
+                setup.Invalidate();
+                topWin.Retheme();
+                barWin.Retheme();
+                var icon = Logo.MakeIcon(S(32));
+                if (icon != null) Icon = icon;
+            }
             gestures.HoldEnabled = st.Hold2x;
-            if (player != null) Languages.Apply(player, st.AudioLang, st.SubLang);
+            ApplyBarSettings();
+            if (player == null) return;
+            Subtitles.Apply(player, st.Subs);
+            // only a changed preference re-picks tracks: other settings never undo a pick made in the popups
+            if (TrackPrefs != appliedTracks)
+            {
+                appliedTracks = TrackPrefs;
+                Languages.Apply(player, st.Watch, st.AudioLang, st.SubLang);
+                if (player.State.HasFile) ApplyTrackPreference();
+            }
+            if (anime != null && anime.Mode != st.Anime4K) SetAnime4K(st.Anime4K);
+            if (bars != null && bars.On != st.BlackBars) SetBlackBars(st.BlackBars);
         }
     }
 }

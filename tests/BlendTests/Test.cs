@@ -61,6 +61,12 @@ namespace Blend
                 Run("Gestures", Gestures_);
                 Run("SpeedBoost", SpeedBoost_);
                 Run("AutoHide", AutoHide_);
+                Run("ChapterSkip", ChapterSkip_);
+                Run("TrackPicker", TrackPicker_);
+                Run("Shortcuts", Shortcuts_);
+                Run("BarSettings", BarSettings_);
+                Run("Volume", Volume_);
+                Run("AutoRegister", AutoRegister_);
                 Run("PopupMenu", PopupMenu_);
                 Run("SettingsWindow", SettingsWindow_);
                 Run("Logo", Logo_);
@@ -446,7 +452,7 @@ namespace Blend
             Eq("1:02:03", BottomBar.Time(3723), "time h:mm:ss");
             Eq("1x", BottomBar.SpeedText(1), "speed text");
             Eq("1.25x", BottomBar.SpeedText(1.25), "speed text with decimals");
-            using (var b = new BottomBar(1f) { Width = 1100, HasFile = true, Duration = 1440 })
+            using (var b = new BottomBar(1f) { Width = 1100, HasFile = true, Duration = 1440, ShowSkip = true })
             {
                 var h = b.Hits;
                 foreach (var k in new[] { "play", "skip", "mute", "volume", "time", "anime4k", "compare", "bars", "copy", "audio", "subs", "speed", "more", "full", "seek" })
@@ -455,7 +461,7 @@ namespace Blend
                 // every width, every scale: nothing overlaps, nothing falls off, the essentials stay
                 bool clean = true, inside = true, essential = true;
                 foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
-                    using (var x = new BottomBar(scale) { HasFile = true, Duration = 7200 })
+                    using (var x = new BottomBar(scale) { HasFile = true, Duration = 7200, ShowSkip = true })
                         for (int w = (int)(320 * scale); w <= (int)(1140 * scale); w += 7)
                         {
                             x.Width = w;
@@ -600,7 +606,7 @@ namespace Blend
             Subtitles.Apply(p, u);
             Eq("140", p.Get("sub-pos"), "and moves .srt");
 
-            Languages.Apply(p, "jpn,ja", "eng,en");
+            Languages.Apply(p, WatchMode.Custom, "jpn,ja", "eng,en");
             Ok(p.Get("alang") == "jpn,ja" && p.Get("slang") == "eng,en", "preferred languages reach mpv");
             Eq("Japanese", Languages.Name("jpn,ja"), "language name");
             Eq("Auto", Languages.Name(""), "auto");
@@ -685,20 +691,6 @@ namespace Blend
             Ok(p.Get("pause") == "yes" && p.Get("speed") == "1", "and pauses again on release");
         }
 
-        static void AutoHide_()
-        {
-            var a = new AutoHide();
-            Ok(!a.Visible(0, false), "starts hidden");
-            Ok(a.Visible(0, true), "held bars show");
-            a.Activity(1000);
-            Ok(a.Visible(1000 + AutoHide.IdleMs - 1, false), "mouse movement keeps them up");
-            Ok(!a.Visible(1000 + AutoHide.IdleMs + 1, false), "they leave once it rests");
-            a.Activity(10000); a.Left(10100);
-            Ok(!a.Visible(10100 + AutoHide.LeaveMs + 1, false), "leaving the window hides sooner");
-            a.Visible(20000, true);
-            Ok(a.Visible(20000 + AutoHide.LeaveMs - 1, false), "no flicker right after a hold ends");
-        }
-
         static void PopupMenu_()
         {
             int picked = 0, flips = 0; bool on = false; double v = 5; int steps = 0;
@@ -741,38 +733,6 @@ namespace Blend
                 Ok(PopupMenu.ShouldSwallowTrigger(owner, "speed", 1100), "the click that closed a popup doesn't reopen it");
                 Ok(!PopupMenu.ShouldSwallowTrigger(owner, "speed", 1150), "only once");
             }
-        }
-
-        static void SettingsWindow_()
-        {
-            var st = new Settings();
-            bool reg = false; int changes = 0;
-            using (var f = new SettingsForm(1f, st, () => reg, on => reg = on, () => changes++))
-            {
-                var h = f.Hits;
-                Ok(h.ContainsKey("theme:dark") && h.ContainsKey("theme:oled") && h.Keys.Count(k => k.StartsWith("accent:")) == Theme.Presets.Length, "theme and the 11 family accents");
-                Ok(h.Values.All(r => new Rectangle(Point.Empty, f.ClientSize).Contains(r)) && !Overlaps(h), "settings controls fit and don't overlap");
-                f.Press("theme:oled");
-                Ok(Theme.Mode == ThemeMode.Oled && st.Theme == "oled" && Settings.Load().Theme == "oled", "OLED applies and saves");
-                f.Press("accent:8");
-                Ok(Theme.Accent == Theme.Presets[8] && st.Accent == Theme.Hex(Theme.Presets[8]), "accent applies");
-                f.Press("accent:0");
-                Eq("", st.Accent, "default accent saves as empty");
-                f.Press("hold2x");
-                Ok(!st.Hold2x && !Settings.Load().Hold2x, "hold for 2x toggles");
-                f.LanguagePage("sublang").First(i => i.Text == "English").Click();
-                f.LanguagePage("audiolang").First(i => i.Text == "Japanese").Click();
-                Ok(st.SubLang == "eng,en" && st.AudioLang == "jpn,ja", "preferred languages");
-                Eq(6, changes, "each change is applied live");
-                f.Press("register");
-                Ok(reg && f.Hits.ContainsKey("unregister"), "register swaps the buttons");
-                f.Press("unregister");
-                Ok(!reg && f.Hits.ContainsKey("register"), "unregister");
-                f.Press("theme:dark");
-            }
-            // the family swatches, matching Minibar's list
-            foreach (var hex in new[] { "#F2C14E", "#D99A62", "#4CA8FF", "#3DDBB0", "#5FD068", "#FF8A3D", "#D0644A", "#F25F5C", "#FF5C9E", "#B07CFF", "#C8C8C8" })
-                Ok(Theme.Presets.Any(c => Theme.Hex(c) == hex), "preset " + hex);
         }
 
         static void Logo_()

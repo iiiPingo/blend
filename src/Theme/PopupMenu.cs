@@ -624,7 +624,10 @@ namespace Blend
 
         protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); sc.CaptureLost(); if (!Capture) dragRow = -1; }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != -1) { hover = -1; hotPart = null; Cursor = Cursors.Default; Invalidate(); } }
-        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(64)); }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Wheel(e.Delta); }
+
+        // also for a wheel notch Windows gave the main window while the cursor was over this popup
+        public void Wheel(int delta) => sc.Wheel(delta, S(64));
 
         protected override bool IsInputKey(Keys k) =>
             k == Keys.Up || k == Keys.Down || k == Keys.Left || k == Keys.Right || k == Keys.Home || k == Keys.End || base.IsInputKey(k);

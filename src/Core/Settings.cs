@@ -19,12 +19,33 @@ namespace Blend
         public Anime4KMode Anime4K = Anime4KMode.Off;    // anime4k=off|fast|balanced|hq
         public bool BlackBars;                           // blackbars=1: remove letterbox / pillarbox on every file
         public bool RegisteredPlayer;                    // registered=1: shows up in Open with / Default apps
+        public bool AutoRegister = true;                 // autoregister=0: Unregister was picked, so never register on its own
         public bool KeepOnTop;                           // keepontop=1: Pin is on
         public bool Mini;                                // mini=1: pinned as the small mini-player
         public Rectangle MiniWindow = Rectangle.Empty;   // miniwindow=x,y,w,h
         public bool Hold2x = true;                       // hold2x=0: holding the video or a side button does nothing
-        public string AudioLang = "", SubLang = "";      // audiolang / sublang: mpv language lists, empty = auto
+        public WatchMode Watch = WatchMode.Custom;       // watch=sub | dub | custom
+        public string AudioLang = "", SubLang = "";      // audiolang (the dub language) / sublang: mpv language lists, empty = auto
         public readonly SubtitleStyle Subs = new SubtitleStyle();   // subfont, subsize, subpos, subcolor, suboutline, subshadow, subbox, forceass
+
+        public const double MinHideDelay = 0.5, MaxHideDelay = 10, DefaultHideDelay = 1;
+        public const int MinScrollStep = 1, MaxScrollStep = 25, MinSkipSeconds = 10, MaxSkipSeconds = 240;
+        public double HideDelay = DefaultHideDelay;      // hidedelay: seconds the bars stay after the mouse rests
+        public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
+        public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowCopy = true, ShowSpeed = true;
+        public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
+        public int ScrollStep = 5;                       // scrollstep: volume per wheel notch over the video
+        public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
+        public int SkipSeconds = 85;                     // introskip: how far to jump in a video without chapters
+        public readonly ShortcutMap Shortcuts = new ShortcutMap();  // key.<action>=Shift+Left,J (only changed ones are written)
+
+        public void Clamp()
+        {
+            HideDelay = double.IsNaN(HideDelay) ? DefaultHideDelay : Math.Max(MinHideDelay, Math.Min(MaxHideDelay, HideDelay));
+            ScrollStep = Math.Max(MinScrollStep, Math.Min(MaxScrollStep, ScrollStep));
+            SkipSeconds = Math.Max(MinSkipSeconds, Math.Min(MaxSkipSeconds, SkipSeconds));
+            Subs.Clamp();
+        }
 
         // a file we couldn't read stays untouched: never overwrite his settings with defaults
         public bool SaveBlocked { get; private set; }
@@ -47,6 +68,7 @@ namespace Blend
                     int eq = line.IndexOf('=');
                     if (eq <= 0) continue;
                     string k = line.Substring(0, eq).Trim().ToLowerInvariant(), v = line.Substring(eq + 1).Trim();
+                    if (k.StartsWith("key.")) { s.Shortcuts.Load(k.Substring(4), v); continue; }
                     switch (k)
                     {
                         case "theme": s.Theme = v.Equals("oled", StringComparison.OrdinalIgnoreCase) ? "oled" : "dark"; break;
@@ -58,6 +80,20 @@ namespace Blend
                         case "anime4k": s.Anime4K = Blend.Anime4K.Parse(v); break;
                         case "blackbars": s.BlackBars = v == "1"; break;
                         case "registered": s.RegisteredPlayer = v == "1"; break;
+                        case "autoregister": s.AutoRegister = v != "0"; break;
+                        case "watch": s.Watch = TrackPicker.ParseMode(v); break;
+                        case "hidedelay": if (Number(v, out double delay)) s.HideDelay = delay; break;
+                        case "showskip": s.ShowSkip = v == "1"; break;
+                        case "showanime4k": s.ShowAnime4K = v != "0"; break;
+                        case "showcompare": s.ShowCompare = v != "0"; break;
+                        case "showbars": s.ShowBarsButton = v != "0"; break;
+                        case "showcopy": s.ShowCopy = v != "0"; break;
+                        case "showspeed": s.ShowSpeed = v != "0"; break;
+                        case "chapterticks": s.ChapterTicks = v != "0"; break;
+                        case "scrollstep": if (int.TryParse(v, out int step)) s.ScrollStep = step; break;
+                        case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
+                        case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
+                        case "introskip": if (int.TryParse(v, out int secs)) s.SkipSeconds = secs; break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
                         case "mini": s.Mini = v == "1"; break;
                         case "hold2x": s.Hold2x = v != "0"; break;
@@ -75,7 +111,7 @@ namespace Blend
                 }
             }
             catch (Exception ex) { s.SaveBlocked = true; Log.Crash(ex); }
-            s.Subs.Clamp();
+            s.Clamp();
             return s;
         }
 
@@ -88,6 +124,7 @@ namespace Blend
         static bool Number(string v, out double d) => double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d);
         static string Number(double d) => d.ToString("0.##", CultureInfo.InvariantCulture);
         static string Rect(Rectangle r) => r.X + "," + r.Y + "," + r.Width + "," + r.Height;
+        static string Flag(bool on) => on ? "1" : "0";
 
         static readonly object saveGate = new object();
 
@@ -110,10 +147,24 @@ namespace Blend
                     sb.AppendLine("anime4k=" + Blend.Anime4K.Name(Anime4K));
                     sb.AppendLine("blackbars=" + (BlackBars ? "1" : "0"));
                     sb.AppendLine("registered=" + (RegisteredPlayer ? "1" : "0"));
+                    sb.AppendLine("autoregister=" + Flag(AutoRegister));
                     sb.AppendLine("keepontop=" + (KeepOnTop ? "1" : "0"));
                     sb.AppendLine("mini=" + (Mini ? "1" : "0"));
                     if (!MiniWindow.IsEmpty) sb.AppendLine("miniwindow=" + Rect(MiniWindow));
                     sb.AppendLine("hold2x=" + (Hold2x ? "1" : "0"));
+                    sb.AppendLine("hidedelay=" + Number(HideDelay));
+                    sb.AppendLine("showskip=" + Flag(ShowSkip));
+                    sb.AppendLine("showanime4k=" + Flag(ShowAnime4K));
+                    sb.AppendLine("showcompare=" + Flag(ShowCompare));
+                    sb.AppendLine("showbars=" + Flag(ShowBarsButton));
+                    sb.AppendLine("showcopy=" + Flag(ShowCopy));
+                    sb.AppendLine("showspeed=" + Flag(ShowSpeed));
+                    sb.AppendLine("chapterticks=" + Flag(ChapterTicks));
+                    sb.AppendLine("scrollstep=" + ScrollStep);
+                    sb.AppendLine("autoskipintro=" + Flag(AutoSkipIntro));
+                    sb.AppendLine("autoskipoutro=" + Flag(AutoSkipOutro));
+                    sb.AppendLine("introskip=" + SkipSeconds);
+                    sb.AppendLine("watch=" + TrackPicker.ModeName(Watch));
                     sb.AppendLine("audiolang=" + AudioLang);
                     sb.AppendLine("sublang=" + SubLang);
                     sb.AppendLine("subfont=" + Subs.Font);
@@ -124,6 +175,8 @@ namespace Blend
                     sb.AppendLine("subshadow=" + Number(Subs.Shadow));
                     sb.AppendLine("subbox=" + (Subs.Box ? "1" : "0"));
                     sb.AppendLine("forceass=" + (Subs.ForceAss ? "1" : "0"));
+                    foreach (var a in ShortcutMap.Actions)
+                        if (!Shortcuts.IsDefault(a.Id)) sb.AppendLine("key." + a.Id + "=" + Shortcuts.Stored(a.Id));
                     string tmp = path + ".tmp";
                     File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
                     if (File.Exists(path)) File.Replace(tmp, path, null);
