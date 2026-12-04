@@ -41,7 +41,11 @@ namespace Blend
         readonly SpeedBoost boost = new SpeedBoost();
         readonly SeekScrubber scrubber = new SeekScrubber();
         readonly ResumeStore resumeStore = new ResumeStore();
-        CancellationTokenSource setupCts, probeCts, thumbCts, seekThumbCts;
+        readonly AniSkipService aniSkip;
+        DiscordRpc discordRpc;
+        CancellationTokenSource setupCts, probeCts, thumbCts, seekThumbCts, aniSkipCts;
+        string onlineSkipsPath;
+        List<SkipSegment> onlineSkips = new List<SkipSegment>();
         IPlayer player;
         Anime4KController anime;
         BlackBars bars;
@@ -84,6 +88,7 @@ namespace Blend
             zoom.StepPercent = st.ZoomStep;
             history = new EditHistory(timeline);
             resumeStore.Load(Paths.Resume);
+            aniSkip = new AniSkipService(Paths.AniSkip);
             emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true };
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
@@ -205,7 +210,12 @@ namespace Blend
             player.PlaybackRestart += OnPlaybackRestart;
             player.SeekCompleted += OnSeekCompleted;
             player.EndOfFile += OnEndOfFile;
-            if (PlayerFactory == null) smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
+            if (PlayerFactory == null)
+            {
+                smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
+                discordRpc = new DiscordRpc();
+                discordRpc.SetEnabled(st.DiscordRpc);
+            }
             if (pendingFile != null) { var f = pendingFile; pendingFile = null; Open(f); }
         }
 
@@ -246,9 +256,16 @@ namespace Blend
             // switching between a plain and a styled subtitle track changes where the text may sit
             bool ass = Subtitles.AssSelected(ps);
             if (ass != assTrack) { assTrack = ass; Subtitles.Apply(player, st.Subs); }
+            bar.ActiveSkip = ps.HasFile ? ChapterSkip.At(Segments(), ps.Position)?.Kind : null;
             bar.Invalidate();
             SyncEmptyView();
             TryApplyPendingResume();
+            if (discordRpc != null)
+            {
+                string dp, dt; bool dh, dpa; double dpos;
+                lock (ps) { dp = ps.Path; dt = ps.Title; dh = ps.HasFile; dpa = ps.Paused || ps.Eof; dpos = ps.Position; }
+                discordRpc.Update(dp, dt, dh, dpa, dpos);
+            }
             bool nowPaused = ps.Paused || ps.Eof;
             if (!lastPaused && nowPaused && ps.HasFile) SaveResumeProgress();
             lastPaused = nowPaused;
@@ -330,6 +347,7 @@ namespace Blend
             }
             OnState();
             TryApplyPendingResume();
+            StartAniSkipLookup(loadedPath, player.State.Duration);
             if (bars != null && bars.On)
             {
                 // video size arrives just after file-loaded; give it a moment
@@ -417,6 +435,38 @@ namespace Blend
             }
         }
 
+        void CancelAniSkip()
+        {
+            var c = aniSkipCts;
+            aniSkipCts = null;
+            if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
+            onlineSkipsPath = null;
+            onlineSkips = new List<SkipSegment>();
+        }
+
+        async void StartAniSkipLookup(string path, double duration)
+        {
+            CancelAniSkip();
+            if (closing || PlayerFactory != null || !st.AniSkip || string.IsNullOrEmpty(path) || duration < 60) return;
+            // Chapters stay first: use AniSkip only when the file has no OP/ED chapters
+            if (ChapterSegments().Count > 0) return;
+            var cts = new CancellationTokenSource();
+            aniSkipCts = cts;
+            try
+            {
+                var found = await aniSkip.LookupAsync(path, duration, cts.Token);
+                if (closing || cts.IsCancellationRequested || player?.State.Path != path) return;
+                if (found != null && found.Count > 0)
+                {
+                    onlineSkipsPath = path;
+                    onlineSkips = found;
+                    OnState();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }
+
         void CancelSeekThumbs()
         {
             var c = seekThumbCts;
@@ -477,6 +527,7 @@ namespace Blend
             SaveResumeProgress();
             scrubber.Cancel(player);
             CancelSeekThumbs();
+            CancelAniSkip();
             pendingResumePath = null;
             fileLoadedForCurrent = false;
             playbackRestartedForCurrent = false;
@@ -670,11 +721,20 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- intro and outro
-        List<SkipSegment> Segments()
+        List<SkipSegment> ChapterSegments()
         {
             if (player == null) return new List<SkipSegment>();
             var ps = player.State;
             lock (ps) return ChapterSkip.Detect(ps.Chapters.ToList(), ps.ChapterTitles.ToList(), ps.Duration);
+        }
+
+        List<SkipSegment> Segments()
+        {
+            var ch = ChapterSegments();
+            if (ch.Count > 0) return ch;
+            if (st.AniSkip && player != null && string.Equals(onlineSkipsPath, player.State.Path, StringComparison.OrdinalIgnoreCase) && onlineSkips.Count > 0)
+                return onlineSkips;
+            return ch;
         }
 
         void SkipPast(SkipSegment segment)
@@ -1498,6 +1558,7 @@ namespace Blend
             probeCts?.Cancel();
             thumbCts?.Cancel();
             CancelSeekThumbs();
+            CancelAniSkip();
             SetEditMode(false);      // never saved: Blend always opens as the player
             CloseCropMode();
             PopupMenu.CloseCurrent();
@@ -1514,6 +1575,8 @@ namespace Blend
             barWin.SetShown(this, false, true);
             KeepAwake.Set(false);
             Log.Safe(() => smtc?.Dispose());
+            Log.Safe(() => discordRpc?.Dispose());
+            discordRpc = null;
             Log.Safe(() => player?.Dispose());
             player = null;
             Native.RemoveProp(Handle, Native.MainProp);

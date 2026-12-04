@@ -97,6 +97,7 @@ namespace Blend
                 Run("PlaybackFx", PlaybackFx_);
                 Run("Stage2Logic", Stage2Logic_);
                 Run("StageB", StageB_);
+                Run("StageC", StageC_);
                 if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); Run("Stage1Window", Stage1Window_); Run("Stage2Window", Stage2Window_); Run("StageAFollowUp", StageAFollowUp_); }
                 else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
                 Say(pass + " checks, " + fail + " failed");

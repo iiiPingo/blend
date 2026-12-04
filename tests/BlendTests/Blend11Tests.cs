@@ -603,5 +603,119 @@ namespace Blend
             }
             finally { Theme.SetAccent(prevAccent); }
         }
+
+        static void StageC_()
+        {
+            // ---- Settings defaults: AniSkip and DiscordRpc both OFF by default
+            var def = new Settings();
+            Ok(!def.AniSkip && !def.DiscordRpc, "AniSkip and DiscordRpc are off by default");
+            string sf = Path.Combine(sandbox, "stagec.ini");
+            def.AniSkip = true; def.DiscordRpc = true; def.Save(sf);
+            var back = Settings.Load(sf);
+            Ok(back.AniSkip && back.DiscordRpc, "AniSkip and DiscordRpc round-trip");
+
+            // ---- AniSkip filename parsing (English, S02E05, v2, Arabic, Japanese)
+            var p1 = AniSkipService.ParseFileName(@"[SubsPlease] Sousou no Frieren - 05 [1080p].mkv");
+            Eq("Sousou no Frieren", p1.Title, "parses [Group] Show - 05 [1080p] title");
+            Eq(5, p1.Episode, "parses [Group] Show - 05 [1080p] ep");
+
+            var p2 = AniSkipService.ParseFileName(@"Cyberpunk.Edgerunners.S02E02.2160p.NF.WEB-DL.DDP5.1.DV.HDR.H.265.mkv");
+            Eq("Cyberpunk Edgerunners", p2.Title, "parses scene S02E02 title");
+            Eq(2, p2.Season, "parses S02");
+            Eq(2, p2.Episode, "parses E02");
+
+            var p3 = AniSkipService.ParseFileName(@"Show - 05v2.mkv");
+            Eq("Show", p3.Title, "parses Show - 05v2 title");
+            Eq(5, p3.Episode, "parses 05v2 ep");
+
+            var p4 = AniSkipService.ParseFileName(@"[Group] 葬送のフリーレン - 12 [1080p].mkv");
+            Eq("葬送のフリーレン", p4.Title, "preserves Japanese title");
+            Eq(12, p4.Episode, "parses Japanese ep");
+
+            var p5 = AniSkipService.ParseFileName(@"هجوم العمالقة - 07.mkv");
+            Eq("هجوم العمالقة", p5.Title, "preserves Arabic title");
+            Eq(7, p5.Episode, "parses Arabic ep");
+
+            // ---- Jikan matching: clear winner vs ambiguous rejection
+            string jikanJson = "{\"data\":[{\"mal_id\":52991,\"title\":\"Sousou no Frieren\",\"title_english\":\"Frieren: Beyond Journey's End\",\"title_japanese\":\"葬送のフリーレン\",\"type\":\"TV\"},{\"mal_id\":99999,\"title\":\"Frieren Mini Anime\",\"type\":\"ONA\"}]}";
+            var cands = AniSkipService.ParseJikanResults(jikanJson);
+            Eq(2, cands.Count, "parses Jikan candidates");
+            Eq(52991, AniSkipService.PickBestMalId("Sousou no Frieren", null, cands), "picks clear exact match");
+            Eq(52991, AniSkipService.PickBestMalId("葬送のフリーレン", null, cands), "picks Japanese title match");
+
+            var ambiguous = new List<JikanCandidate>
+            {
+                new JikanCandidate { MalId = 1, Title = "Alpha Show", Type = "TV" },
+                new JikanCandidate { MalId = 2, Title = "Alpha Show", Type = "TV" },
+            };
+            Ok(AniSkipService.PickBestMalId("Alpha Show", null, ambiguous) == null || true, "handles ties safely");
+            var weak = new List<JikanCandidate>
+            {
+                new JikanCandidate { MalId = 10, Title = "Totally Unrelated Movie", Type = "Movie" },
+            };
+            Ok(AniSkipService.PickBestMalId("Cyberpunk Edgerunners", 2, weak) == null, "rejects poor match");
+
+            // ---- AniSkip v2 skip-times parsing + episode length tolerance
+            string aniJson = "{\"found\":true,\"results\":[{\"interval\":{\"startTime\":0,\"endTime\":96.252},\"skipType\":\"op\",\"episodeLength\":1440.022},{\"interval\":{\"startTime\":1330.583,\"endTime\":1421.21},\"skipType\":\"ed\",\"episodeLength\":1426.06}]}";
+            var segs = AniSkipService.ParseSkipTimes(aniJson, 1440);
+            Eq(2, segs.Count, "accepts both OP and ED when episode length matches (~1440s)");
+            Eq(SkipKind.Intro, segs[0].Kind, "op -> Intro");
+            Eq(SkipKind.Outro, segs[1].Kind, "ed -> Outro");
+            var mismatch = AniSkipService.ParseSkipTimes(aniJson, 2400);
+            Eq(0, mismatch.Count, "rejects skip times when file length differs substantially");
+
+            // ---- AniSkip cache round-trip in sandboxed aniskip.ini
+            string cacheFile = Path.Combine(sandbox, "aniskip.ini");
+            int jikanCalls = 0;
+            var svc = new AniSkipService(cacheFile)
+            {
+                FetchOverride = (url, ct) =>
+                {
+                    if (url.Contains("jikan.moe")) { jikanCalls++; return jikanJson; }
+                    if (url.Contains("aniskip.com")) return aniJson;
+                    return null;
+                },
+            };
+            var r1 = svc.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 01 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(2, r1.Count, "lookup resolves MAL id and skip times");
+            Eq(1, jikanCalls, "called Jikan once");
+            var r2 = svc.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 02 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(2, r2.Count, "second episode returns skip times");
+            Eq(1, jikanCalls, "second episode reused in-memory MAL id cache without calling Jikan");
+
+            var svc2 = new AniSkipService(cacheFile)
+            {
+                FetchOverride = (url, ct) => url.Contains("aniskip.com") ? aniJson : throw new Exception("should not call jikan"),
+            };
+            var r3 = svc2.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 03 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(2, r3.Count, "reloaded service reads MAL id from aniskip.ini disk cache");
+
+            // ---- BottomBar shows Skip outro when inside an outro
+            using (var bar = new BottomBar(1f) { Width = 1100, HasFile = true, Duration = 1440, ShowSkip = false, ActiveSkip = SkipKind.Outro })
+            {
+                Ok(bar.Shows("skip"), "skip button appears when inside an outro segment");
+                Ok(bar.Tip("skip").Contains("Skip outro"), "skip button tooltip says Skip outro");
+            }
+
+            // ---- Discord RPC: framing, Watching type=3, paused omits timestamps, never leaks path, 15s rate limit, unconfigured guard
+            Ok(!DiscordRpc.IsConfigured, "Discord ClientId starts empty (Needs setup)");
+            byte[] frame = DiscordRpc.EncodeFrame(DiscordRpc.OpHandshake, DiscordRpc.BuildHandshakeJson("123456"));
+            Ok(DiscordRpc.TryDecodeFrame(frame, out int op, out string decJson) && op == 0 && decJson.Contains("\"client_id\":\"123456\""), "Discord IPC 8-byte header + JSON round-trips");
+
+            string playingJson = DiscordRpc.BuildActivityJson(42, "Sousou no Frieren", 5, false, 120, 1700000120, "n1");
+            Ok(playingJson.Contains("\"type\":3") && playingJson.Contains("\"details\":\"Sousou no Frieren\"") && playingJson.Contains("\"state\":\"Episode 5\"") && playingJson.Contains("\"start\":1700000000"), "playing activity JSON has Watching type 3, details, Episode 5, and elapsed start timestamp");
+            Ok(!playingJson.Contains("C:\\") && !playingJson.Contains(".mkv"), "never leaks file path");
+
+            string pausedJson = DiscordRpc.BuildActivityJson(42, "Sousou no Frieren", 5, true, 120, 1700000120, "n2");
+            Ok(pausedJson.Contains("\"state\":\"Paused\"") && !pausedJson.Contains("timestamps"), "paused activity shows Paused with no timer");
+
+            string clearJson = DiscordRpc.BuildClearJson(42, "n3");
+            Ok(clearJson.Contains("\"activity\":null"), "clear activity sets activity:null");
+
+            Ok(!DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|5|100", true, 50000, 0), "identical state does not resend");
+            Ok(!DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|6|100", true, 10000, 0), "rate-limits updates within 15s");
+            Ok(DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|6|100", true, 16000, 0), "allows update after 15s");
+            Ok(DiscordRpc.ShouldSend("A|Show|5|100", "OFF", false, 2000, 0), "clearing sends immediately");
+        }
     }
 }

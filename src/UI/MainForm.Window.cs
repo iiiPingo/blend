@@ -521,6 +521,9 @@ namespace Blend
             if (st.SmoothMotion != appliedSmoothMotion) { appliedSmoothMotion = st.SmoothMotion; SmoothMotion.Apply(player, st.SmoothMotion); }
             if (!st.SeekPreview) CancelSeekThumbs();
             else if (player.State.HasFile && !seekThumbs.IsReadyFor(player.State.Path)) StartSeekThumbs(player.State.Path, player.State.Duration);
+            if (!st.AniSkip) CancelAniSkip();
+            else if (player.State.HasFile && onlineSkipsPath != player.State.Path) StartAniSkipLookup(player.State.Path, player.State.Duration);
+            discordRpc?.SetEnabled(st.DiscordRpc);
         }
     }
 }

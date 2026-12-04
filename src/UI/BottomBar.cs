@@ -36,6 +36,7 @@ namespace Blend
         public EditTimeline Timeline = new EditTimeline();
         // what Settings turns on and off
         public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true, ShowSeekPreview = true;
+        public SkipKind? ActiveSkip;
         public int WheelStep = 5;
         public ShortcutMap Shortcuts = new ShortcutMap();      // for the keys in the hover hints
         public Func<double, Image> SeekThumbProvider;
@@ -211,7 +212,7 @@ namespace Blend
                 if (!drop.Contains("time")) Add("time", TimeWidth(), 0);
                 return l;
             }
-            if (HasFile && ShowSkip && !drop.Contains("skip")) Add("skip", shortSkip ? S(36) : S(92), S(4));
+            if (HasFile && (ShowSkip || ActiveSkip.HasValue) && !drop.Contains("skip")) Add("skip", shortSkip ? S(36) : S(92), S(4));
             if (!drop.Contains("mute")) Add("mute", S(36), 0);
             if (!drop.Contains("volume")) Add("volume", S(100), S(2));
             if (HasFile) Add("time", TimeWidth(), 0);
@@ -405,7 +406,7 @@ namespace Blend
                 {
                     Theme.Fill(g, skip, pressed == "skip" ? Theme.CardHover : hover == "skip" ? Theme.CardHi : Theme.Card, skip.Height / 2f);
                     Outline(g, skip, Theme.Hairline);
-                    TextRenderer.DrawText(g, "Skip intro", fSmall, skip, Theme.Text, Ux.C);
+                    TextRenderer.DrawText(g, ActiveSkip == SkipKind.Outro ? "Skip outro" : "Skip intro", fSmall, skip, Theme.Text, Ux.C);
                 }
             }
             if (hits.ContainsKey("mute")) Button(g, "mute", Muted || Volume <= 0 ? Theme.GMute : Theme.GVolume, fIcon, false);
@@ -618,7 +619,7 @@ namespace Blend
             switch (key)
             {
                 case "play": return With(Paused ? "Play" : "Pause", "play");
-                case "skip": return With("Skip intro", "skipintro");
+                case "skip": return With(ActiveSkip == SkipKind.Outro ? "Skip outro" : "Skip intro", "skipintro");
                 case "mute": return Muted ? "Unmute" : "Mute";
                 case "anime4k": return "Anime4K upscaling";
                 case "compare": return "Hold to compare with the original";

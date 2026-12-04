@@ -71,6 +71,8 @@ namespace Blend
                     { "hold2x", On(() => st.Hold2x, v => st.Hold2x = v) },
                     { "autoskipintro", On(() => st.AutoSkipIntro, v => st.AutoSkipIntro = v) },
                     { "autoskipoutro", On(() => st.AutoSkipOutro, v => st.AutoSkipOutro = v) },
+                    { "aniskip", On(() => st.AniSkip, v => st.AniSkip = v) },
+                    { "discordrpc", On(() => DiscordRpc.IsConfigured && st.DiscordRpc, v => { if (DiscordRpc.IsConfigured) st.DiscordRpc = v; }) },
                     { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
                     { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
@@ -158,6 +160,7 @@ namespace Blend
                     yield return Card("Intro and outro",
                         Toggle_("autoskipintro", "Auto-skip intro", "Found from chapter names and lengths, with Undo"),
                         Toggle_("autoskipoutro", "Auto-skip outro"),
+                        Toggle_("aniskip", "Find intro and outro times online (AniSkip)", "Sends the anime title to aniskip.com when a file has no chapters"),
                         Slide("introskip", "Skip length without chapters", () => st.SkipSeconds + "s"));
                     yield return Card("Sub or dub",
                         Segments("watch", "Viewing mode", 78, () => TrackPicker.ModeName(st.Watch), Pair("sub", "Sub"), Pair("dub", "Dub"), Pair("custom", "Custom")),
@@ -205,6 +208,9 @@ namespace Blend
                         new Row { Kind = RowKind.Accents, Key = "accent", Colors = Theme.Presets, Picked = () => Theme.Accent });
                     yield return Card("Windows",
                         Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"));
+                    yield return Card("Discord",
+                        Toggle_("discordrpc", "Show what I'm watching on Discord",
+                            DiscordRpc.IsConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"));
                     bool on = isRegistered();
                     var player = Card("Video player",
                         Note(() => note ?? "Blend lists itself in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and Unregister undoes it.", "playernote"),

@@ -43,6 +43,8 @@ namespace Blend
         public int SeekLong = 30;                        // seeklong: Shift+Left / Right, J and L seek step in seconds
         public int ZoomStep = 10;                        // zoomstep: 2 | 5 | 10 | 25 percent per zoom step
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
+        public bool AniSkip;                             // aniskip=1: look up intro/outro online when file has no chapters (off by default)
+        public bool DiscordRpc;                          // discordrpc=1: show what's playing on local Discord app (off by default)
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
         public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
         public bool SmoothMotion;                        // smoothmotion=1: mpv display-resample interpolation
@@ -126,6 +128,8 @@ namespace Blend
                         case "zoomstep": if (int.TryParse(v, out int zs)) s.ZoomStep = zs; break;
                         case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
+                        case "aniskip": s.AniSkip = v == "1"; break;
+                        case "discordrpc": s.DiscordRpc = v == "1"; break;
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
                         case "resume": s.ResumePlayback = v != "0"; break;
                         case "smoothmotion": s.SmoothMotion = v == "1"; break;
@@ -206,6 +210,8 @@ namespace Blend
                 ["zoomstep"] = ZoomStep.ToString(CultureInfo.InvariantCulture),
                 ["autoskipintro"] = Flag(AutoSkipIntro),
                 ["autoskipoutro"] = Flag(AutoSkipOutro),
+                ["aniskip"] = Flag(AniSkip),
+                ["discordrpc"] = Flag(DiscordRpc),
                 ["autosyncsubs"] = Flag(AutoSyncSubs),
                 ["resume"] = Flag(ResumePlayback),
                 ["smoothmotion"] = Flag(SmoothMotion),
@@ -243,7 +249,7 @@ namespace Blend
             "theme", "accent", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
-            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "autosyncsubs", "resume",
+            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "discordrpc", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "introskip", "autoplaynext", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",

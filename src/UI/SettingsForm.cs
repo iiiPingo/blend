@@ -381,11 +381,22 @@ namespace Blend
                 {
                     case RowKind.Switch:
                     {
-                        if (hover == r.Key) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
-                        var text = new Rectangle(label.X, at.Y + (r.Hint != null ? S(6) : 0), label.Width - S(60), r.Hint != null ? S(22) : at.Height);
-                        TextRenderer.DrawText(g, r.Label, fBody, text, Theme.Text, Ux.L);
-                        if (r.Hint != null) TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), label.Width - S(60), S(18)), Theme.Dim, Ux.L);
-                        Pill(g, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get());
+                        bool needsSetup = r.Key == "discordrpc" && !DiscordRpc.IsConfigured;
+                        if (hover == r.Key && !needsSetup) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
+                        int rightW = needsSetup ? S(110) : S(60);
+                        var text = new Rectangle(label.X, at.Y + (r.Hint != null ? S(6) : 0), label.Width - rightW, r.Hint != null ? S(22) : at.Height);
+                        TextRenderer.DrawText(g, r.Label, fBody, text, needsSetup ? Theme.Sub : Theme.Text, Ux.L);
+                        if (r.Hint != null) TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), label.Width - rightW, S(18)), Theme.Dim, Ux.L);
+                        if (needsSetup)
+                        {
+                            var badge = new Rectangle(at.Right - S(16) - S(88), at.Y + (at.Height - S(22)) / 2, S(88), S(22));
+                            Theme.Fill(g, badge, Theme.CardSoft, badge.Height / 2f);
+                            TextRenderer.DrawText(g, "Needs setup", fSmall, badge, Theme.Dim, Ux.C);
+                        }
+                        else
+                        {
+                            Pill(g, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get());
+                        }
                         break;
                     }
                     case RowKind.Segments:
