@@ -148,7 +148,7 @@ namespace Blend
             foreach (var v in Speeds)
             {
                 double rate = v;
-                list.Add(new PopupItem { Text = rate == 1 ? "Normal" : BottomBar.SpeedText(rate), Selected = Math.Abs(now - rate) < 0.001, Click = () => player?.Set("speed", rate.ToString(CultureInfo.InvariantCulture)) });
+                list.Add(new PopupItem { Text = rate == 1 ? "Normal" : BottomBar.SpeedText(rate), Selected = Math.Abs(now - rate) < 0.001, Click = () => { pendingSpeed = null; player?.Set("speed", rate.ToString(CultureInfo.InvariantCulture)); } });
             }
             return list;
         }
@@ -221,7 +221,7 @@ namespace Blend
             PopupMenu.CloseCurrent();
             PopupMenu menu = null;
             PageTurn turn = (items, keep) => menu.SetItems(items, keep);
-            menu = new PopupMenu(s, ContextPage(turn), 21, S(300));
+            menu = new PopupMenu(s, ContextPage(turn), 22, S(300));
             menu.OpenAt(this, new Rectangle(PointToClient(screen), new Size(1, 1)), "context");
         }
 
@@ -275,6 +275,7 @@ namespace Blend
             list.Add(PopupItem.Line());
             list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             list.Add(Row("Remove black bars", "blackbars", ToggleBlackBars, true, bars?.On ?? st.BlackBars));
+            list.Add(new PopupItem { Text = "Smooth motion", Selected = st.SmoothMotion, KeepOpen = true, Click = () => { ToggleSmoothMotion(); turn(ContextPage(turn), true); } });
             list.Add(Row("Copy frame", "copy", () => CopyFrame(false)));
             list.Add(Row("Copy frame with subtitles", "copysubs", () => CopyFrame(true)));
             list.Add(PopupItem.Line());

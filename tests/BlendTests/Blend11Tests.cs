@@ -717,5 +717,118 @@ namespace Blend
             Ok(DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|6|100", true, 16000, 0), "allows update after 15s");
             Ok(DiscordRpc.ShouldSend("A|Show|5|100", "OFF", false, 2000, 0), "clearing sends immediately");
         }
+
+        static void SpeedCycle_()
+        {
+            // Below 1.05x -> jumps to 1.05x
+            Eq(1.05, PlaybackSpeed.StepForward(0.5), "0.5x jumps to 1.05x");
+            Eq(1.05, PlaybackSpeed.StepForward(0.75), "0.75x jumps to 1.05x");
+            Eq(1.05, PlaybackSpeed.StepForward(1.0), "1.0x jumps to 1.05x");
+            Eq(1.05, PlaybackSpeed.StepForward(1.02), "1.02x jumps to 1.05x");
+
+            // Exact 0.05 progression from 1.05x through 5.00x with zero floating-point drift
+            double cur = 1.0;
+            bool exactAll = true;
+            for (int tick = 21; tick <= 100; tick++)
+            {
+                cur = PlaybackSpeed.StepForward(cur);
+                double want = Math.Round(tick * 0.05, 2);
+                if (Math.Abs(cur - want) > 1e-12) exactAll = false;
+                string fmt = PlaybackSpeed.Format(cur);
+                if (fmt.Length > 5 || !fmt.EndsWith("x")) exactAll = false;
+            }
+            Ok(exactAll, "all 80 steps from 1.05x to 5.00x are exact with zero float drift");
+            Eq(5.0, cur, "reaches 5.00x");
+
+            // Wrap 5.00x -> 1.00x
+            Eq(1.0, PlaybackSpeed.StepForward(5.0), "5.00x wraps back to 1.00x");
+
+            // Reverse stepping by 0.05x down to 1.00x
+            Eq(4.95, PlaybackSpeed.StepBackward(5.0), "5.00x steps back to 4.95x");
+            Eq(1.10, PlaybackSpeed.StepBackward(1.15), "1.15x steps back to 1.10x");
+            Eq(1.05, PlaybackSpeed.StepBackward(1.10), "1.10x steps back to 1.05x");
+            Eq(1.00, PlaybackSpeed.StepBackward(1.05), "1.05x steps back to 1.00x");
+            Eq(1.00, PlaybackSpeed.StepBackward(1.00), "1.00x floors at 1.00x");
+            Eq(1.00, PlaybackSpeed.StepBackward(0.5), "below 1.00x floors at 1.00x");
+
+            // Clean speed label formatting (never 1.150000001x)
+            Eq("1x", BottomBar.SpeedText(1.0), "1x format");
+            Eq("1.05x", BottomBar.SpeedText(1.05), "1.05x format");
+            Eq("1.1x", BottomBar.SpeedText(1.10), "1.1x format");
+            Eq("1.15x", BottomBar.SpeedText(1.150000001), "1.15x drift cleaned");
+            Eq("1.25x", BottomBar.SpeedText(1.25), "1.25x format");
+            Eq("5x", BottomBar.SpeedText(5.0), "5x format");
+
+            // Shortcut bindings exist and have zero clashes
+            var map = new ShortcutMap();
+            Eq("speedup", map.Find(Keys.D), "D bound to speedup");
+            Eq("speeddown", map.Find(Keys.Shift | Keys.D), "Shift+D bound to speeddown");
+            Ok(ShortcutMap.Actions.All(a => !map.Clashes(a.Id)), "no shortcut clashes with D / Shift+D");
+        }
+
+        static void SpeedAndSmoothWindow_()
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            KeepAwake.SetOverride = flags => 0;
+            var fake = new FakePlayer();
+            var st = new Settings { Window = new Rectangle(120, 90, 1100, 680) };
+            var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) };
+            try
+            {
+                f.Show(); Pump(150);
+
+                // Speed shortcut does nothing when no media is open
+                fake.Log.Clear();
+                Ok(!f.HandleKey(Keys.D), "D ignored when no media is open");
+                Ok(!f.HandleKey(Keys.Shift | Keys.D), "Shift+D ignored when no media is open");
+                Eq(0, fake.Log.Count, "no mpv speed command sent with no media");
+
+                // Open a video and test repeated D / Shift+D stepping (even before mpv echoes State.Speed)
+                fake.State.Duration = 1440; fake.State.Position = 60; fake.State.Speed = 1.0; fake.State.Paused = false;
+                f.Open(@"C:\v\ep1.mkv"); Pump(50);
+
+                fake.Log.Clear();
+                Ok(f.HandleKey(Keys.D), "D handled with media open");
+                Eq("1.05", fake.Get("speed"), "first D sets 1.05");
+                Eq(1.05, f.BarForTest.Speed, "BottomBar speed updated to 1.05");
+                f.HandleKey(Keys.D);
+                Eq("1.1", fake.Get("speed"), "second D sets 1.1");
+                f.HandleKey(Keys.D);
+                Eq("1.15", fake.Get("speed"), "third D sets 1.15");
+                f.HandleKey(Keys.Shift | Keys.D);
+                Eq("1.1", fake.Get("speed"), "Shift+D steps back to 1.1");
+                f.HandleKey(Keys.Shift | Keys.D);
+                Eq("1.05", fake.Get("speed"), "Shift+D steps back to 1.05");
+                f.HandleKey(Keys.Shift | Keys.D);
+                Eq("1", fake.Get("speed"), "Shift+D steps back to 1");
+
+                // Right-click menu Smooth motion checkbox syncs with Settings and works alongside Anime4K
+                st.Anime4K = Anime4KMode.Fast; f.ApplySettingsForTest();
+                string shadersBefore = fake.Get("glsl-shaders");
+                var ctx = f.ContextPage((rows, keep) => { });
+                var sm = ctx.FirstOrDefault(i => i.Text == "Smooth motion");
+                Ok(sm != null && !sm.Selected, "context menu has Smooth motion checkbox (off by default)");
+                sm.Click();
+                Ok(st.SmoothMotion && Settings.Load().SmoothMotion, "Smooth motion context toggle saves immediately");
+                Eq("display-resample", fake.Get("video-sync"), "Smooth motion applies display-resample");
+                Eq("yes", fake.Get("interpolation"), "Smooth motion applies interpolation=yes");
+                Eq("oversample", fake.Get("tscale"), "Smooth motion applies tscale=oversample");
+                Eq(shadersBefore, fake.Get("glsl-shaders"), "Smooth motion keeps Anime4K shaders intact");
+                ctx = f.ContextPage((rows, keep) => { });
+                Ok(ctx.First(i => i.Text == "Smooth motion").Selected, "context menu reflects Smooth motion on");
+
+                // Toggling off from context menu restores defaults and syncs
+                ctx.First(i => i.Text == "Smooth motion").Click();
+                Ok(!st.SmoothMotion && !Settings.Load().SmoothMotion, "Smooth motion turns off and saves");
+                Eq("no", fake.Get("interpolation"), "Smooth motion off restores interpolation=no");
+                Eq("audio", fake.Get("video-sync"), "Smooth motion off restores video-sync=audio");
+
+                // Toggling from Settings stays in sync with context menu
+                st.SmoothMotion = true; f.ApplySettingsForTest();
+                ctx = f.ContextPage((rows, keep) => { });
+                Ok(ctx.First(i => i.Text == "Smooth motion").Selected, "Settings toggle syncs to context menu");
+            }
+            finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
+        }
     }
 }

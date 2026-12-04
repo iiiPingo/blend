@@ -149,7 +149,8 @@ namespace Blend
                     yield return Card("Picture",
                         Segments("anime4k", "Anime4K preset", 84, () => Anime4K.Name(st.Anime4K), Anime4K.All.Select(m => Pair(Anime4K.Name(m), Anime4K.Label(m))).ToArray()),
                         Toggle_("blackbars", "Remove black bars", "Applies to every video"),
-                        Toggle_("smoothmotion", "Smooth motion", "Blends frames to match your screen"));
+                        Toggle_("smoothmotion", "Smooth motion", "Blends frames to match your screen"),
+                        Note(() => "Works best while Blend is focused (Windows may throttle background windows)."));
                     yield return Card("Controls",
                         Toggle_("resume", "Resume where you left off", "Remembers your spot in each video"),
                         Toggle_("hold2x", "Hold for 2x speed", "Hold the mouse on the video, or a side button"),

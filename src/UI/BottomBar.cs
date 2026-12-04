@@ -227,7 +227,7 @@ namespace Blend
             void Add(string k, int w, int gap) { if (!drop.Contains(k)) r.Add(new Slot { Key = k, W = w, Gap = gap }); }
             Add("full", S(36), S(2));
             Add("more", S(36), S(2));
-            if (ShowSpeed) Add("speed", S(44), S(2));
+            if (ShowSpeed) Add("speed", S(48), S(2));
             if (ShowQueue) Add("queue", S(36), S(2));
             Add("subs", S(36), S(2));
             Add("audio", S(36), S(8));
@@ -266,7 +266,7 @@ namespace Blend
             return t.TotalHours >= 1 ? ((int)t.TotalHours) + ":" + t.Minutes.ToString("00") + ":" + t.Seconds.ToString("00") : t.Minutes + ":" + t.Seconds.ToString("00");
         }
 
-        public static string SpeedText(double v) => v.ToString("0.##", CultureInfo.InvariantCulture) + "x";
+        public static string SpeedText(double v) => PlaybackSpeed.Format(v);
 
         // ---------------------------------------------------------------- painting
         int RowTop => S(30);
@@ -641,7 +641,7 @@ namespace Blend
                 case "audio": return "Audio";
                 case "subs": return "Subtitles";
                 case "queue": return StopAfterCurrent ? "Up next queue (stopping after this episode)" : "Up next queue";
-                case "speed": return "Speed";
+                case "speed": return With("Speed", "speedup");
                 case "more": return "More";
                 case "full": return With(Fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen");
                 case "in": return "Drag start time";

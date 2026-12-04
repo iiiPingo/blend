@@ -62,7 +62,8 @@ namespace Blend
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
         bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
         double prevEditPos;
-        long saveDue = -1, lastResumeSaveMs;
+        double? pendingSpeed;
+        long saveDue = -1, lastResumeSaveMs, pendingSpeedUntilMs;
 
         // tests: a stand-in player (no downloads, no libmpv, no media controls) and a stand-in clipboard
         public Func<IntPtr, IPlayer> PlayerFactory = null;
@@ -239,7 +240,11 @@ namespace Blend
                     bar.Volume = ps.Volume;
                     bar.Muted = ps.Muted;
                 }
-                bar.Speed = ps.Speed;
+                if (!pendingSpeed.HasValue || Now > pendingSpeedUntilMs || Math.Abs(ps.Speed - pendingSpeed.Value) < 0.005)
+                {
+                    pendingSpeed = null;
+                    bar.Speed = ps.Speed;
+                }
                 bar.Chapters = ps.Chapters.ToList();
                 Text = name != null ? name + " - Blend" : "Blend";
                 if (top.Title != name) { top.Title = name; top.Invalidate(); }
@@ -535,6 +540,7 @@ namespace Blend
             if (stopAfterCurrent) DisarmStopAfter(false);
             bars?.ResetForFile();
             EndBoost();
+            pendingSpeed = null;
             autoSkip.Disarm();
             CancelSubSync();                 // a sync for the old video is no use now
             skipToast.Dismiss();
@@ -839,6 +845,28 @@ namespace Blend
         }
 
         void EndBoost() => boost.End();
+
+        void StepSpeed(int dir)
+        {
+            if (player?.State.HasFile != true) return;
+            EndBoost();
+            double cur = (pendingSpeed.HasValue && Now <= pendingSpeedUntilMs) ? pendingSpeed.Value : player.State.Speed;
+            double next = dir > 0 ? PlaybackSpeed.StepForward(cur) : PlaybackSpeed.StepBackward(cur);
+            pendingSpeed = next;
+            pendingSpeedUntilMs = Now + 500;
+            player.Set("speed", PlaybackSpeed.MpvValue(next));
+            bar.Speed = next;
+            bar.Invalidate();
+            ShowToast("Speed " + PlaybackSpeed.Format(next));
+        }
+
+        void ToggleSmoothMotion()
+        {
+            st.SmoothMotion = !st.SmoothMotion;
+            appliedSmoothMotion = st.SmoothMotion;
+            if (player != null) SmoothMotion.Apply(player, st.SmoothMotion);
+            st.Save();
+        }
 
         // ---------------------------------------------------------------- wiring
         void WireBar()
@@ -1491,6 +1519,8 @@ namespace Blend
                 case "zoomin": ZoomBy(1); break;
                 case "zoomout": ZoomBy(-1); break;
                 case "zoomreset": ResetZoom(); break;
+                case "speedup": StepSpeed(+1); break;
+                case "speeddown": StepSpeed(-1); break;
                 case "fullscreen": ToggleFullscreen(); break;
                 case "play": TogglePause(); break;
                 case "skipintro": SkipIntro(); break;

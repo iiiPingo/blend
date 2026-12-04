@@ -18,7 +18,7 @@ NEW IN 1.1.0:
 - Improved Auto subtitle sync for anime with background music and Subtitle-styled .ass tracks, and added external subtitle loading from Subs/Subtitles/Sub subfolders or unique episode-number matching.
 - Added Zoom step (2%, 5%, 10%, 25%), custom dark accent colour picker with automatic readable text contrast, dark grey-blue default accent matching the logo, and accent-tinted in-app logo and window icon for other accents.
 - Added optional AniSkip intro/outro lookup (off by default; chapters stay first) with Skip intro / Skip outro buttons, plus optional Discord status support (off by default, needs Discord app Client ID setup).
-- Added Auto-skip intro/outro and Stop after this episode in the right-click menu, Smooth motion in Settings, Dialogue boost in Audio, customizable short/long seek steps, and optional multi-window mode.
+- Added Auto-skip intro/outro, Smooth motion, and Stop after this episode in the right-click menu, Dialogue boost in Audio, customizable short/long seek steps, a playback speed cycle shortcut (D for +0.05x up to 5x wrapping to 1x, Shift+D for -0.05x), and optional multi-window mode.
 
 What's in it:
 - Hardware decoding, HDR tone mapping, volume up to 150%, Smooth motion, Dialogue boost
