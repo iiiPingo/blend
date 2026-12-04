@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Blend</AssemblyName>
+    <RootNamespace>Blend</RootNamespace>
+    <ApplicationIcon>blend.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Version>0.3.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>Blend</Product>
+    <Description>Blend - video player</Description>
+    <DebugType>none</DebugType>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <!-- Linux workspace builds: Mono's reference assemblies (no NuGet) -->
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT' And Exists('/usr/lib/mono/4.8-api')">
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <FrameworkPathOverride>/usr/lib/mono/4.8-api</FrameworkPathOverride>
+    <DisableImplicitNuGetFallbackFolder>true</DisableImplicitNuGetFallbackFolder>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <!-- Lexend (SIL OFL 1.1, see fonts/OFL.txt) -->
+    <EmbeddedResource Include="fonts\Lexend-Medium.ttf" LogicalName="fonts.Lexend-Medium.ttf" />
+    <EmbeddedResource Include="fonts\Lexend-Bold.ttf" LogicalName="fonts.Lexend-Bold.ttf" />
+  </ItemGroup>
+</Project>

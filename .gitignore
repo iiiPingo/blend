@@ -1,0 +1,32 @@
+# build output
+bin/
+obj/
+out/
+release/
+tests/out/
+*.exe
+*.old.exe
+*.zip
+*.7z
+*.dll
+
+# downloaded tools and user data (never committed)
+tools/
+*.glsl
+*.log
+settings.ini
+*.db
+*.csv
+
+# agent notes
+CLAUDE.md
+GEMINI.md
+AGENTS.md
+
+# editors
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+__pycache__/

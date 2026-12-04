@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+
+namespace Blend
+{
+    // records what features ask of the player; never touches libmpv
+    sealed class FakePlayer : IPlayer
+    {
+        public PlayState State { get; } = new PlayState();
+        public event Action StateChanged, FileLoaded, EndOfFile;
+        public readonly List<string> Log = new List<string>();
+        public readonly Dictionary<string, string> Props = new Dictionary<string, string>();
+        public RawFrame Frame;
+        public string LastScreenshotMode;
+        public string SubsAtScreenshot;
+
+        public void Load(string path) { Log.Add("load " + path); State.Path = path; State.Idle = false; FileLoaded?.Invoke(); }
+        public void Command(params string[] args) => Log.Add(string.Join(" ", args));
+        public void Set(string name, string value) { Props[name] = value; Log.Add("set " + name + "=" + value); }
+        public string Get(string name) => Props.TryGetValue(name, out var v) ? v : null;
+        public RawFrame Screenshot(string flags) { LastScreenshotMode = flags; SubsAtScreenshot = Get("sub-visibility"); return Frame; }
+        public void Raise() { StateChanged?.Invoke(); EndOfFile?.Invoke(); }
+        public void Dispose() { }
+    }
+}

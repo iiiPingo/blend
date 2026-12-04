@@ -1,0 +1,17 @@
+using System;
+using System.IO;
+
+namespace Blend
+{
+    // Where Blend keeps its things. BLEND_DATA (tests, trial runs) moves all of it into that folder.
+    static class Paths
+    {
+        public static string Sandbox => Environment.GetEnvironmentVariable("BLEND_DATA") is string d && d.Trim().Length > 0 ? d : null;
+        public static string Dir => Sandbox ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Blend");
+        public static string Tools => Path.Combine(Dir, "tools");
+        public static string Settings => Path.Combine(Dir, "settings.ini");
+        public static string CrashLog => Path.Combine(Dir, "crash.log");
+        public static string LibMpv => Path.Combine(Tools, "libmpv-2.dll");
+        public static string Shaders => Path.Combine(Tools, "anime4k");
+    }
+}

@@ -1,0 +1,92 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace Blend
+{
+    // %APPDATA%\Blend\settings.ini: plain key=value lines, readable and hand-editable
+    sealed class Settings
+    {
+        public string Theme = "dark";                    // theme=dark | oled
+        public string Accent = "";                       // empty = Blend's default
+        public Rectangle Window = Rectangle.Empty;       // window=x,y,w,h (negative w/h = maximized)
+        public int Volume = 100;                         // volume=0..150
+        public bool Muted;                               // muted=1
+        public Anime4KMode Anime4K = Anime4KMode.Off;    // anime4k=off|fast|balanced|hq
+        public bool BlackBars;                           // blackbars=1: remove letterbox / pillarbox on every file
+        public bool RegisteredPlayer;                    // registered=1: shows up in Open with / Default apps
+
+        // a file we couldn't read stays untouched: never overwrite his settings with defaults
+        public bool SaveBlocked { get; private set; }
+
+        public static Settings Load() => Load(Paths.Settings);
+
+        public static Settings Load(string path)
+        {
+            var s = new Settings();
+            try
+            {
+                if (!File.Exists(path)) return s;
+                string[] lines;
+                try { lines = File.ReadAllLines(path, Encoding.UTF8); }
+                catch (Exception ex) { s.SaveBlocked = true; Log.Crash(ex); return s; }
+                foreach (var raw in lines)
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim().ToLowerInvariant(), v = line.Substring(eq + 1).Trim();
+                    switch (k)
+                    {
+                        case "theme": s.Theme = v.Equals("oled", StringComparison.OrdinalIgnoreCase) ? "oled" : "dark"; break;
+                        case "accent": s.Accent = v; break;
+                        case "window":
+                            var p = v.Split(',').Select(x => int.TryParse(x.Trim(), out int n) ? n : int.MinValue).ToArray();
+                            if (p.Length == 4 && p.All(n => n != int.MinValue)) s.Window = new Rectangle(p[0], p[1], p[2], p[3]);
+                            break;
+                        case "volume": if (int.TryParse(v, out int vol)) s.Volume = Math.Max(0, Math.Min(150, vol)); break;
+                        case "muted": s.Muted = v == "1"; break;
+                        case "anime4k": s.Anime4K = Blend.Anime4K.Parse(v); break;
+                        case "blackbars": s.BlackBars = v == "1"; break;
+                        case "registered": s.RegisteredPlayer = v == "1"; break;
+                    }
+                }
+            }
+            catch (Exception ex) { s.SaveBlocked = true; Log.Crash(ex); }
+            return s;
+        }
+
+        static readonly object saveGate = new object();
+
+        public void Save() => Save(Paths.Settings);
+
+        public void Save(string path)
+        {
+            if (SaveBlocked) return;
+            lock (saveGate)
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    var sb = new StringBuilder();
+                    sb.AppendLine("# Blend settings (safe to edit while Blend is closed)");
+                    sb.AppendLine("theme=" + Theme);
+                    sb.AppendLine("accent=" + Accent);
+                    if (!Window.IsEmpty) sb.AppendLine("window=" + Window.X + "," + Window.Y + "," + Window.Width + "," + Window.Height);
+                    sb.AppendLine("volume=" + Math.Max(0, Math.Min(150, Volume)));
+                    sb.AppendLine("muted=" + (Muted ? "1" : "0"));
+                    sb.AppendLine("anime4k=" + Blend.Anime4K.Name(Anime4K));
+                    sb.AppendLine("blackbars=" + (BlackBars ? "1" : "0"));
+                    sb.AppendLine("registered=" + (RegisteredPlayer ? "1" : "0"));
+                    string tmp = path + ".tmp";
+                    File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+                    if (File.Exists(path)) File.Replace(tmp, path, null);
+                    else File.Move(tmp, path);
+                }
+                catch (Exception ex) { Log.Crash(ex); }
+        }
+    }
+}
