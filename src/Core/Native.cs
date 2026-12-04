@@ -29,6 +29,43 @@ namespace Blend
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
 
+        // ---------------------------------------------------------------- window chrome and input
+        public const int WM_NCCALCSIZE = 0x0083, WM_WINDOWPOSCHANGED = 0x0047, WM_NCHITTEST = 0x0084, WM_NCLBUTTONDOWN = 0x00A1, WM_MOUSEACTIVATE = 0x0021, WM_PARENTNOTIFY = 0x0210;
+        public const int HTTRANSPARENT = -1, HTCLIENT = 1, HTCAPTION = 2, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, MA_NOACTIVATE = 3;
+        public const uint GW_HWNDNEXT = 2, GW_CHILD = 5;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool EnableWindow(IntPtr h, bool enable);
+        [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point p);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+        public static System.Drawing.Point LParamPoint(IntPtr l) { long v = (long)l; return new System.Drawing.Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF)); }
+
+        // thickness of the (invisible) resize frame: SM_CXSIZEFRAME / SM_CYSIZEFRAME plus SM_CXPADDEDBORDER
+        public static int FrameX => GetSystemMetrics(32) + GetSystemMetrics(92);
+        public static int FrameY => GetSystemMetrics(33) + GetSystemMetrics(92);
+
+        // recompute the frame after switching fullscreen (SWP_NOMOVE | NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED)
+        public static void FrameChanged(IntPtr h) => SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
+
+        // start moving (HTCAPTION) or resizing the window the way its own title bar would
+        public static void StartSizeMove(IntPtr window, int hit)
+        {
+            ReleaseCapture();
+            var p = System.Windows.Forms.Cursor.Position;
+            SendMessage(window, WM_NCLBUTTONDOWN, (IntPtr)hit, (IntPtr)((p.Y << 16) | (p.X & 0xFFFF)));
+        }
+
         // the running Blend's main window (marked with a window property), or Zero
         public static IntPtr FindMain()
         {

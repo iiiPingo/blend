@@ -2,66 +2,140 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace Blend
 {
-    // The control bar: one custom-drawn control with hit areas (Pour-style), so every button is crisp and anti-aliased.
-    // Stage 1 Steps 1-3: play/pause, seek, time, volume to 150%, Anime4K pill, Hold to compare, Remove black bars,
-    // Copy frame, Settings. Step 4 grows this into the floating auto-hiding bar.
+    // The floating control bar: one custom-drawn control with hit areas (Pour-style), so every button is crisp and
+    // anti-aliased. Seek bar with chapter marks on top, buttons under it. In a narrow window (mini-player) the less
+    // used buttons step aside, and the More menu offers them instead.
     sealed class BottomBar : Control
     {
+        public const int BarHeight = 78, MaxWidth = 1120;
+
         readonly float s;
         readonly Font fText, fSmall, fIcon, fIconBig;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+        readonly HintWindow hint;
         string hover, pressed;
+        int hoverX = -1;
 
         // what the bar shows (set by the window, then Invalidate)
-        public double Position, Duration, Volume = 100;
-        public bool Paused = true, Muted, HasFile;
+        public double Position, Duration, Volume = 100, Speed = 1;
+        public bool Paused = true, Muted, HasFile, Fullscreen;
         public Anime4KMode Anime4K;
         public bool Comparing, BlackBars, BlackBarsBusy;
         public List<double> Chapters = new List<double>();
 
-        public event Action PlayPause, MuteToggle, BlackBarsToggle, CopyFrame, OpenSettings, OpenFile, CompareDown, CompareUp;
+        public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
         public event Action<double> Seek;              // 0..1
         public event Action<int> VolumeChange;         // 0..150
-        public event Action<Rectangle> Anime4KMenu, CopyMenu;   // anchor in client coords
+        public event Action<Rectangle> Anime4KMenu, CopyMenu, AudioMenu, SubsMenu, SpeedMenu, MoreMenu;   // anchor in client coords
+        public event Action<string> Pressed;           // any press (closes an open popup)
 
         public BottomBar(float scale)
         {
             s = scale;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Height = S(68);
+            Height = S(BarHeight);
             fText = Theme.Ui(9.5f);
             fSmall = Theme.UiSemi(9f);
             fIcon = Theme.Icons(12f);
             fIconBig = Theme.Icons(14f);
+            hint = new HintWindow(scale);
         }
 
         int S(float v) => (int)Math.Round(v * s);
 
+        public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare";
+
         // ---------------------------------------------------------------- layout (also used by the tests)
-        public Rectangle SeekRect => new Rectangle(S(16), S(4), Math.Max(S(40), Width - S(32)), S(16));
+        public Rectangle SeekRect => new Rectangle(S(16), S(8), Math.Max(S(40), Width - S(32)), S(18));
         public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
+        public bool Shows(string key) { DoLayout(); return hits.ContainsKey(key); }
+
+        // what gives way first when the window gets narrow
+        static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "bars", "speed", "mute", "anime4k", "skip", "audio", "subs" };
+
+        sealed class Slot { public string Key; public int W, Gap; }
+        bool shortTime, shortSkip;
 
         void DoLayout()
         {
+            var drop = new HashSet<string>();
+            List<Slot> left = null, right = null;
+            bool Fits()
+            {
+                shortTime = drop.Contains("duration");
+                shortSkip = drop.Contains("skiptext");
+                left = LeftSide(drop);
+                right = RightSide(drop);
+                return S(20) + left.Sum(x => x.W + x.Gap) + right.Sum(x => x.W + x.Gap) + S(8) <= Width;
+            }
+            int next = 0;
+            while (!Fits() && next < DropOrder.Length) drop.Add(DropOrder[next++]);
+            // a wide item leaving can free room again: bring back whatever still fits, most wanted first
+            for (int i = next - 2; i >= 0; i--)
+            {
+                drop.Remove(DropOrder[i]);
+                if (!Fits()) drop.Add(DropOrder[i]);
+            }
+            Fits();
             hits.Clear();
-            int y = S(24), h = S(36), x = S(10);
-            hits["play"] = new Rectangle(x, y, h, h); x += h + S(4);
-            hits["mute"] = new Rectangle(x, y, h, h); x += h;
-            hits["volume"] = new Rectangle(x + S(4), y, S(96), h); x += S(104);
-            hits["time"] = new Rectangle(x + S(8), y, S(150), h);
+            int y = S(32), h = S(36), px = S(10);
+            foreach (var sl in left) { hits[sl.Key] = Place(sl.Key, px, y, sl.W, h); px += sl.W + sl.Gap; }
             int r = Width - S(10);
-            r -= h; hits["settings"] = new Rectangle(r, y, h, h); r -= S(4);
-            r -= h; hits["copy"] = new Rectangle(r, y, h, h); r -= S(4);
-            r -= h; hits["bars"] = new Rectangle(r, y, h, h); r -= S(4);
-            r -= h; hits["compare"] = new Rectangle(r, y, h, h); r -= S(6);
-            int pillW = S(126);
-            r -= pillW; hits["anime4k"] = new Rectangle(r, y + S(4), pillW, h - S(8));
-            if (!HasFile) hits["open"] = new Rectangle(hits["time"].Right + S(4), y + S(4), S(96), h - S(8));
+            foreach (var sl in right) { r -= sl.W; hits[sl.Key] = Place(sl.Key, r, y, sl.W, h); r -= sl.Gap; }
             hits["seek"] = SeekRect;
+        }
+
+        Rectangle Place(string key, int x, int y, int w, int h) =>
+            key == "anime4k" || key == "open" || (key == "skip" && !shortSkip) ? new Rectangle(x, y + S(4), w, h - S(8)) : new Rectangle(x, y, w, h);
+
+        List<Slot> LeftSide(HashSet<string> drop)
+        {
+            var l = new List<Slot>();
+            void Add(string k, int w, int gap) => l.Add(new Slot { Key = k, W = w, Gap = gap });
+            Add("play", S(36), S(4));
+            if (HasFile && !drop.Contains("skip")) Add("skip", shortSkip ? S(36) : S(92), S(4));
+            if (!drop.Contains("mute")) Add("mute", S(36), 0);
+            if (!drop.Contains("volume")) Add("volume", S(100), S(2));
+            if (HasFile) Add("time", TimeWidth(), 0);
+            else Add("open", S(104), 0);
+            return l;
+        }
+
+        List<Slot> RightSide(HashSet<string> drop)
+        {
+            var r = new List<Slot>();
+            void Add(string k, int w, int gap) { if (!drop.Contains(k)) r.Add(new Slot { Key = k, W = w, Gap = gap }); }
+            Add("full", S(36), S(2));
+            Add("more", S(36), S(2));
+            Add("speed", S(44), S(2));
+            Add("subs", S(36), S(2));
+            Add("audio", S(36), S(8));
+            Add("copy", S(36), S(2));
+            Add("bars", S(36), S(2));
+            if (!drop.Contains("anime4k")) { Add("compare", S(36), S(4)); Add("anime4k", PillWidth(), 0); }
+            return r;
+        }
+
+        // wide enough for the longest label beside "Anime4K", so the pill never changes size or overlaps itself
+        int PillWidth()
+        {
+            int Measure(string t, Font f) => TextRenderer.MeasureText(t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            int widest = new[] { "Off", "Fast", "Balanced", "HQ", "Original" }.Max(t => Measure(t, fSmall));
+            return Math.Max(S(126), S(24) + Measure("Anime4K", fText) + S(10) + widest + S(14));
+        }
+
+        int TimeWidth()
+        {
+            // measured with every digit as 0, so the buttons never shuffle while the clock runs
+            string end = Time(Duration);
+            string widest = new string((shortTime ? end : end + " / " + end).Select(c => char.IsDigit(c) ? '0' : c).ToArray());
+            return TextRenderer.MeasureText(widest, fText, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(18);
         }
 
         public static string Time(double sec)
@@ -71,6 +145,8 @@ namespace Blend
             return t.TotalHours >= 1 ? ((int)t.TotalHours) + ":" + t.Minutes.ToString("00") + ":" + t.Seconds.ToString("00") : t.Minutes + ":" + t.Seconds.ToString("00");
         }
 
+        public static string SpeedText(double v) => v.ToString("0.##", CultureInfo.InvariantCulture) + "x";
+
         // ---------------------------------------------------------------- painting
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -78,14 +154,12 @@ namespace Blend
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Bar);
-            if (Theme.Hairline != Color.Empty)
-                using (var p = new Pen(Theme.Hairline)) { g.SmoothingMode = SmoothingMode.None; g.DrawLine(p, 0, 0, Width, 0); g.SmoothingMode = SmoothingMode.AntiAlias; }
 
-            // seek bar: thin track, accent fill, chapter ticks, knob on hover/drag
+            // seek bar: thin track, accent fill, chapter marks, knob on hover / drag
             var sr = SeekRect;
             float frac = Duration > 0 ? (float)Math.Max(0, Math.Min(1, Position / Duration)) : 0;
-            bool seekHot = hover == "seek" || pressed == "seek";
-            float th = seekHot ? S(5) : S(3);
+            bool seekHot = HasFile && (hover == "seek" || pressed == "seek");
+            float th = seekHot ? S(6) : S(4);
             var track = new RectangleF(sr.X, sr.Y + (sr.Height - th) / 2f, sr.Width, th);
             Theme.Fill(g, track, Theme.Track, th / 2);
             if (frac > 0) Theme.Fill(g, new RectangleF(track.X, track.Y, Math.Max(th, track.Width * frac), th), Theme.Accent, th / 2);
@@ -94,29 +168,50 @@ namespace Blend
                     if (c > 0.5 && c < Duration - 0.5)
                     {
                         float cx = track.X + track.Width * (float)(c / Duration);
-                        using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, cx - S(1), track.Y, S(2), track.Height);
+                        using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, cx - S(1.5f), track.Y - 1, Math.Max(2, S(3)), track.Height + 2);
+                        using (var b = new SolidBrush(Theme.Sub)) g.FillRectangle(b, cx - 0.5f, track.Bottom + S(2), Math.Max(1, S(1)), S(3));
                     }
-            if (seekHot && HasFile) Theme.Disc(g, new PointF(track.X + track.Width * frac, track.Y + th / 2), S(7), Theme.Text);
+            if (seekHot) Theme.Disc(g, new PointF(track.X + track.Width * frac, track.Y + th / 2), S(7), Theme.Text);
 
             Button(g, "play", Paused ? Theme.GPlay : Theme.GPause, fIconBig, false);
-            Button(g, "mute", Muted || Volume <= 0 ? Theme.GMute : Theme.GVolume, fIcon, false);
+            if (hits.TryGetValue("skip", out var skip))
+            {
+                if (shortSkip) Button(g, "skip", Theme.GSkip, fIcon, false);
+                else
+                {
+                    Theme.Fill(g, skip, pressed == "skip" ? Theme.CardHover : hover == "skip" ? Theme.CardHi : Theme.Card, skip.Height / 2f);
+                    Outline(g, skip, Theme.Hairline);
+                    TextRenderer.DrawText(g, "Skip intro", fSmall, skip, Theme.Text, Ux.C);
+                }
+            }
+            if (hits.ContainsKey("mute")) Button(g, "mute", Muted || Volume <= 0 ? Theme.GMute : Theme.GVolume, fIcon, false);
 
-            // volume slider: 0..150, a tick at 100%
-            var vr = hits["volume"];
-            var vt = new RectangleF(vr.X + S(4), vr.Y + vr.Height / 2f - S(1.5f), vr.Width - S(8), S(3));
-            Theme.Fill(g, vt, Theme.Track, S(1.5f));
-            float vf = (float)Math.Max(0, Math.Min(1, Volume / 150.0));
-            Color vc = Volume > 100 ? Theme.Mix(Theme.Accent, Theme.Red, 0.35f) : Theme.Accent;
-            if (!Muted && vf > 0) Theme.Fill(g, new RectangleF(vt.X, vt.Y, Math.Max(S(3), vt.Width * vf), vt.Height), vc, S(1.5f));
-            float tick = vt.X + vt.Width * (100f / 150f);
-            using (var b = new SolidBrush(Theme.Sub)) g.FillRectangle(b, tick - 0.5f, vt.Y - S(3), 1, vt.Height + S(6));
-            if (hover == "volume" || pressed == "volume") Theme.Disc(g, new PointF(vt.X + vt.Width * vf, vt.Y + vt.Height / 2), S(6), Theme.Text);
+            // volume slider: 0..150, a mark at 100%
+            if (hits.TryGetValue("volume", out var vr))
+            {
+                var vt = new RectangleF(vr.X + S(4), vr.Y + vr.Height / 2f - S(1.5f), vr.Width - S(8), S(3));
+                Theme.Fill(g, vt, Theme.Track, S(1.5f));
+                float vf = (float)Math.Max(0, Math.Min(1, Volume / 150.0));
+                float tick = vt.X + vt.Width * (100f / 150f);
+                if (!Muted && vf > 0)
+                {
+                    Theme.Fill(g, new RectangleF(vt.X, vt.Y, Math.Max(S(3), vt.Width * Math.Min(vf, 100f / 150f)), vt.Height), Theme.Accent, S(1.5f));
+                    // past 100% is boost, in a warning colour
+                    if (Volume > 100) Theme.Fill(g, new RectangleF(tick, vt.Y, vt.X + vt.Width * vf - tick, vt.Height), Theme.Red, 0);
+                }
+                using (var b = new SolidBrush(Theme.Sub)) g.FillRectangle(b, tick - 0.5f, vt.Y - S(3), 1, vt.Height + S(6));
+                if (hover == "volume" || pressed == "volume") Theme.Disc(g, new PointF(vt.X + vt.Width * vf, vt.Y + vt.Height / 2), S(6), Theme.Text);
+            }
 
-            var tr = hits["time"];
-            string time = HasFile ? Time(Position) + " / " + Time(Duration) : "No video";
-            TextRenderer.DrawText(g, time, fText, tr, HasFile ? Theme.Text : Theme.Dim, Ux.L);
-            if (hover == "volume" || pressed == "volume")
-                TextRenderer.DrawText(g, (int)Math.Round(Volume) + "%", fSmall, tr, Theme.Sub, Ux.R);
+            // clock; over the seek bar it shows the time under the mouse, over the volume the percentage
+            if (hits.TryGetValue("time", out var tr))
+            {
+                string clock = shortTime ? Time(Position) : Time(Position) + " / " + Time(Duration);
+                Color cc = Theme.Text;
+                if ((hover == "seek" || pressed == "seek") && Duration > 0 && hoverX >= 0) { clock = Time(Duration * Fraction(hoverX)); cc = Theme.Accent; }
+                else if (hover == "volume" || pressed == "volume" || hover == "mute") { clock = "Volume " + (int)Math.Round(Volume) + "%"; cc = Theme.Sub; }
+                TextRenderer.DrawText(g, clock, fText, new Rectangle(tr.X + S(8), tr.Y, tr.Width - S(8), tr.Height), cc, Ux.L);
+            }
 
             if (hits.TryGetValue("open", out var or))
             {
@@ -125,21 +220,39 @@ namespace Blend
             }
 
             // Anime4K pill: "Anime4K  Off / Fast / Balanced / HQ"
-            var ar = hits["anime4k"];
             bool aOn = Anime4K != Anime4KMode.Off;
-            Theme.Fill(g, ar, hover == "anime4k" ? Theme.CardHi : Theme.Card, ar.Height / 2f);
-            Theme.Stroke(g, new RectangleF(ar.X + 0.5f, ar.Y + 0.5f, ar.Width - 1, ar.Height - 1), aOn && !Comparing ? Theme.Accent : Theme.Hairline, ar.Height / 2f, Math.Max(1, s));
-            Theme.Disc(g, new PointF(ar.X + S(14), ar.Y + ar.Height / 2f), S(3.5f), aOn ? (Comparing ? Theme.Sub : Theme.Accent) : Theme.Dim);
-            var lab = new Rectangle(ar.X + S(24), ar.Y, ar.Width - S(30), ar.Height);
-            TextRenderer.DrawText(g, "Anime4K", fText, lab, Theme.Sub, Ux.L);
-            TextRenderer.DrawText(g, Comparing ? "Original" : Blend.Anime4K.Label(Anime4K), fSmall, lab, aOn ? Theme.Text : Theme.Dim, Ux.R);
+            if (hits.TryGetValue("anime4k", out var ar))
+            {
+                Theme.Fill(g, ar, hover == "anime4k" ? Theme.CardHi : Theme.Card, ar.Height / 2f);
+                Outline(g, ar, aOn && !Comparing ? Theme.Accent : Theme.Hairline);
+                Theme.Disc(g, new PointF(ar.X + S(14), ar.Y + ar.Height / 2f), S(3.5f), aOn ? (Comparing ? Theme.Sub : Theme.Accent) : Theme.Dim);
+                var lab = new Rectangle(ar.X + S(24), ar.Y, ar.Width - S(34), ar.Height);
+                TextRenderer.DrawText(g, "Anime4K", fText, lab, Theme.Sub, Ux.L);
+                TextRenderer.DrawText(g, Comparing ? "Original" : Blend.Anime4K.Label(Anime4K), fSmall, lab, aOn ? Theme.Text : Theme.Dim, Ux.R);
+            }
 
-            Button(g, "compare", Theme.GCompare, fIcon, Comparing, aOn);
-            Button(g, "bars", Theme.GCrop, fIcon, BlackBars);
-            if (BlackBarsBusy) Theme.Disc(g, new PointF(hits["bars"].Right - S(8), hits["bars"].Y + S(8)), S(3), Theme.Accent);
-            Button(g, "copy", Theme.GCamera, fIcon, false);
-            Button(g, "settings", Theme.GSettings, fIcon, false);
+            if (hits.ContainsKey("compare")) Button(g, "compare", Theme.GCompare, fIcon, Comparing, aOn);
+            if (hits.ContainsKey("bars"))
+            {
+                Button(g, "bars", Theme.GCrop, fIcon, BlackBars);
+                if (BlackBarsBusy) Theme.Disc(g, new PointF(hits["bars"].Right - S(8), hits["bars"].Y + S(8)), S(3), Theme.Accent);
+            }
+            if (hits.ContainsKey("copy")) Button(g, "copy", Theme.GCamera, fIcon, false);
+            if (hits.ContainsKey("audio")) Button(g, "audio", Theme.GAudio, fIcon, false, HasFile);
+            if (hits.ContainsKey("subs")) Button(g, "subs", Theme.GSubs, fIcon, false, HasFile);
+            if (hits.TryGetValue("speed", out var spd))
+            {
+                bool changed = Math.Abs(Speed - 1) > 0.001;
+                var inner = Rectangle.Inflate(spd, -S(2), -S(2));
+                if (changed) Theme.Fill(g, inner, Theme.AccentSoft, S(8));
+                else if (hover == "speed" || pressed == "speed") Theme.Fill(g, inner, pressed == "speed" ? Theme.CardHover : Theme.CardHi, S(8));
+                TextRenderer.DrawText(g, SpeedText(Speed), fSmall, inner, changed ? Theme.Accent : hover == "speed" ? Theme.Text : Theme.Sub, Ux.C);
+            }
+            Button(g, "more", Theme.GMore, fIcon, false);
+            Button(g, "full", Fullscreen ? Theme.GExitFull : Theme.GFull, fIcon, false);
         }
+
+        void Outline(Graphics g, Rectangle r, Color c) => Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), c, r.Height / 2f, Math.Max(1, s));
 
         void Button(Graphics g, string key, string glyph, Font f, bool active, bool enabled = true)
         {
@@ -148,7 +261,7 @@ namespace Blend
             if (active) Theme.Fill(g, inner, Theme.AccentSoft, S(8));
             else if (enabled && (hover == key || pressed == key)) Theme.Fill(g, inner, pressed == key ? Theme.CardHover : Theme.CardHi, S(8));
             Color c = !enabled ? Theme.Dim : active ? Theme.Accent : hover == key ? Theme.Text : Theme.Sub;
-            if (key == "play") c = enabled ? Theme.Text : Theme.Dim;
+            if (key == "play") c = Theme.Text;
             Theme.Glyph(g, glyph, f, inner, c);
         }
 
@@ -164,55 +277,60 @@ namespace Blend
         {
             switch (key)
             {
-                case "play": return Paused ? "Play" : "Pause";
+                case "play": return Paused ? "Play (Space)" : "Pause (Space)";
+                case "skip": return "Skip intro: next chapter, or 85 seconds";
                 case "mute": return Muted ? "Unmute" : "Mute";
                 case "anime4k": return "Anime4K upscaling";
                 case "compare": return "Hold to compare with the original";
                 case "bars": return BlackBars ? "Show black bars again" : "Remove black bars";
                 case "copy": return "Copy frame (right-click for more)";
-                case "settings": return "Settings";
+                case "audio": return "Audio";
+                case "subs": return "Subtitles";
+                case "speed": return "Speed";
+                case "more": return "More";
+                case "full": return Fullscreen ? "Leave fullscreen (F)" : "Fullscreen (F)";
                 default: return null;
             }
         }
 
-        readonly ToolTip tip = new ToolTip { InitialDelay = 500, ReshowDelay = 100 };
-        string tipFor;
-
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (pressed == "seek") { SeekAt(e.X); return; }
+            if (pressed == "seek") { hoverX = e.X; SeekAt(e.X); return; }
             if (pressed == "volume") { VolumeAt(e.X); return; }
             string h = HitAt(e.Location);
+            if (h == "seek") { hoverX = e.X; Invalidate(); }
             if (h != hover)
             {
                 hover = h;
                 Cursor = h != null && h != "time" ? Cursors.Hand : Cursors.Default;
                 Invalidate();
-                string t = Tip(h);
-                if (t != tipFor) { tipFor = t; tip.SetToolTip(this, t); }
+                if (h != null && pressed == null) hint.Point(this, hits[h], Tip(h), true); else hint.Cancel();
             }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (pressed == null && hover != null) { hover = null; Invalidate(); }
+            hint.Cancel();
+            if (pressed == null && hover != null) { hover = null; hoverX = -1; Invalidate(); }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            hint.Cancel();
             string h = HitAt(e.Location);
+            Pressed?.Invoke(h);
             if (e.Button == MouseButtons.Right)
             {
                 if (h == "copy") CopyMenu?.Invoke(hits["copy"]);
                 return;
             }
-            if (e.Button != MouseButtons.Left || h == null) return;
+            if (e.Button != MouseButtons.Left || h == null || h == "time") return;
             pressed = h;
             Capture = true;
-            if (h == "seek") SeekAt(e.X);
+            if (h == "seek") { hoverX = e.X; SeekAt(e.X); }
             else if (h == "volume") VolumeAt(e.X);
             else if (h == "compare") CompareDown?.Invoke();
             Invalidate();
@@ -225,18 +343,30 @@ namespace Blend
             pressed = null;
             Capture = false;
             if (was == "compare") CompareUp?.Invoke();
-            if (e.Button == MouseButtons.Left && was != null && was == HitAt(e.Location))
-                switch (was)
-                {
-                    case "play": PlayPause?.Invoke(); break;
-                    case "mute": MuteToggle?.Invoke(); break;
-                    case "anime4k": Anime4KMenu?.Invoke(hits["anime4k"]); break;
-                    case "bars": BlackBarsToggle?.Invoke(); break;
-                    case "copy": CopyFrame?.Invoke(); break;
-                    case "settings": OpenSettings?.Invoke(); break;
-                    case "open": OpenFile?.Invoke(); break;
-                }
+            if (e.Button == MouseButtons.Left && was != null && was == HitAt(e.Location)) Press(was);
             Invalidate();
+        }
+
+        // what a click on a button does (also how the tests press them)
+        public void Press(string key)
+        {
+            if (!Shows(key)) return;
+            var r = hits[key];
+            switch (key)
+            {
+                case "play": PlayPause?.Invoke(); break;
+                case "skip": SkipIntro?.Invoke(); break;
+                case "mute": MuteToggle?.Invoke(); break;
+                case "anime4k": Anime4KMenu?.Invoke(r); break;
+                case "bars": BlackBarsToggle?.Invoke(); break;
+                case "copy": CopyFrame?.Invoke(); break;
+                case "audio": AudioMenu?.Invoke(r); break;
+                case "subs": SubsMenu?.Invoke(r); break;
+                case "speed": SpeedMenu?.Invoke(r); break;
+                case "more": MoreMenu?.Invoke(r); break;
+                case "full": FullscreenToggle?.Invoke(); break;
+                case "open": OpenFile?.Invoke(); break;
+            }
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
@@ -257,11 +387,16 @@ namespace Blend
                 VolumeChange?.Invoke((int)Math.Max(0, Math.Min(150, Math.Round(Volume + 5 * Math.Sign(e.Delta)))));
         }
 
-        void SeekAt(int x)
+        double Fraction(int x)
         {
             var r = SeekRect;
+            return Math.Max(0, Math.Min(1, (x - r.X) / (double)Math.Max(1, r.Width)));
+        }
+
+        void SeekAt(int x)
+        {
             if (!HasFile || Duration <= 0) return;
-            double f = Math.Max(0, Math.Min(1, (x - r.X) / (double)Math.Max(1, r.Width)));
+            double f = Fraction(x);
             Position = f * Duration;
             Seek?.Invoke(f);
             Invalidate();
@@ -269,7 +404,8 @@ namespace Blend
 
         void VolumeAt(int x)
         {
-            var r = hits["volume"];
+            DoLayout();
+            if (!hits.TryGetValue("volume", out var r)) return;
             double f = Math.Max(0, Math.Min(1, (x - r.X - S(4)) / (double)Math.Max(1, r.Width - S(8))));
             int v = (int)Math.Round(f * 150);
             if (Math.Abs(v - 100) <= 3) v = 100;   // a little snap at 100%
@@ -278,9 +414,14 @@ namespace Blend
             Invalidate();
         }
 
+        public void Calm() { hint.Cancel(); if (pressed == null) { hover = null; hoverX = -1; } Invalidate(); }
+
+        // offscreen pictures: draw as if the mouse were on a button (x for the seek bar)
+        public void HoverForTest(string key, int x = -1) { hover = key; hoverX = x; Invalidate(); }
+
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { tip.Dispose(); fText.Dispose(); fSmall.Dispose(); fIcon.Dispose(); fIconBig.Dispose(); }
+            if (disposing) { hint.Dispose(); fText.Dispose(); fSmall.Dispose(); fIcon.Dispose(); fIconBig.Dispose(); }
             base.Dispose(disposing);
         }
     }

@@ -1,67 +1,161 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Blend
 {
-    // Blend's mark, drawn in code from the concept: a play triangle split by an S-shaped wave.
-    // The tile follows the accent colour, so the window icon and the in-app logo always match.
+    // The three drawings of the liquid-swirl play triangle (see logo/options-sheet.svg)
+    enum LogoStyle { Wave, TwoPour, Swirl }
+
+    // Blend's mark as real vector paths (SVG syntax on a 100 x 100 grid), so the window icon, the in-app logo and
+    // the .svg files all come from the same numbers. The tile follows the accent colour.
     static class Logo
     {
+        public const LogoStyle Current = LogoStyle.Wave;
+        public const float TileRadius = 24;      // on the 100 grid
+
         public static readonly Color Cream = Color.FromArgb(242, 240, 232);
 
         public static Color TileA => Theme.Mix(Theme.Accent, Color.FromArgb(18, 22, 30), 0.62f);
         public static Color TileB => Theme.Mix(Theme.Accent, Color.FromArgb(12, 14, 19), 0.88f);
+        public static Color Tint => Theme.Mix(Theme.Accent, Color.White, 0.18f);
 
-        // the glyph inside unit square r (the concept's proportions)
-        public static void DrawGlyph(Graphics g, RectangleF r, Color c)
+        public sealed class Part
+        {
+            public readonly string Data;
+            public readonly bool Tinted;          // drawn in the accent instead of cream
+            public Part(string data, bool tinted = false) { Data = data; Tinted = tinted; }
+        }
+
+        // the soft-cornered play triangle: top corner, tip and bottom corner
+        const string TopCorner = "L 33 30 C 33 26 34.7 25 38.2 26.95 ";
+        const string Tip = "L 72.9 46.55 C 77 48.85 77 51.15 72.9 53.45 ";
+        const string BottomCorner = "L 38.2 73.05 C 34.7 75 33 74 33 70 ";
+
+        static readonly Dictionary<LogoStyle, Part[]> parts = new Dictionary<LogoStyle, Part[]>
+        {
+            // A: the triangle split by one S-shaped pour
+            { LogoStyle.Wave, new[]
+            {
+                new Part("M 33 56.5 " + TopCorner + "L 61.5 40.1 C 60.5 42 59.5 45.5 57 50 C 50 62.5 42.3 43.5 33 56.5 Z"),
+                new Part("M 33 63.8 C 42 51.5 52 73.5 62 55.5 C 65 50 68 47 71 45.47 " + Tip + BottomCorner + "Z"),
+            } },
+            // B: two liquids meeting along the same S, with one bubble crossing over
+            { LogoStyle.TwoPour, new[]
+            {
+                new Part("M 33 60 " + TopCorner + "L 66 42.65 C 63.5 45 62 47.4 59 53 C 51 68 42 47 33 60 Z"),
+                new Part("M 33 60 C 42 47 51 68 59 53 C 62 47.4 63.5 45 66 42.65 " + Tip + BottomCorner + "Z", true),
+                new Part("M 41.5 63.2 C 43.3 63.2 44.7 64.6 44.7 66.4 C 44.7 68.2 43.3 69.6 41.5 69.6 C 39.7 69.6 38.3 68.2 38.3 66.4 C 38.3 64.6 39.7 63.2 41.5 63.2 Z"),
+            } },
+            // C: one shape with a curl poured into it
+            { LogoStyle.Swirl, new[]
+            {
+                new Part("M 33 54 " + TopCorner + Tip + BottomCorner + "L 33 62.5 C 39.5 49 54.5 45.5 54.5 54 C 54.5 59.5 48.5 59.5 48.5 55.5 "
+                    + "C 48.5 53.3 44.4 53.3 44 55.5 C 43.5 65 60 66.5 62.5 53 C 65 38 40 37 33 54 Z"),
+            } },
+        };
+
+        public static Part[] Parts(LogoStyle style) => parts[style];
+
+        public static string Label(LogoStyle style) => style == LogoStyle.Wave ? "A  Split wave" : style == LogoStyle.TwoPour ? "B  Two pour" : "C  Swirl";
+
+        // M, L, C and Z with absolute numbers, mapped from the 100 grid onto box
+        public static GraphicsPath Parse(string data, RectangleF box)
+        {
+            var path = new GraphicsPath(FillMode.Winding);
+            var t = data.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            int i = 0;
+            PointF at = PointF.Empty;
+            float Num() => float.Parse(t[i++], CultureInfo.InvariantCulture);
+            PointF Pt() { float x = Num(), y = Num(); return new PointF(box.X + x / 100f * box.Width, box.Y + y / 100f * box.Height); }
+            while (i < t.Length)
+            {
+                string cmd = t[i++];
+                if (cmd == "M") { at = Pt(); path.StartFigure(); }
+                else if (cmd == "L") { var p = Pt(); path.AddLine(at, p); at = p; }
+                else if (cmd == "C") { var a = Pt(); var b = Pt(); var p = Pt(); path.AddBezier(at, a, b, p); at = p; }
+                else if (cmd == "Z") path.CloseFigure();
+                else throw new FormatException("logo path command " + cmd);
+            }
+            return path;
+        }
+
+        // the glyph inside the square r
+        public static void DrawGlyph(Graphics g, RectangleF r, Color c, LogoStyle style = Current) => DrawGlyph(g, r, c, Color.FromArgb(c.A * MonoTint / 255, c), style);
+
+        public const int MonoTint = 140;          // in one colour, the tinted part is the same colour, fainter
+
+        static void DrawGlyph(Graphics g, RectangleF r, Color main, Color tinted, LogoStyle style)
         {
             var old = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            PointF P(float x, float y) => new PointF(r.X + x * r.Width, r.Y + y * r.Height);
-            using (var tri = new GraphicsPath())
-            {
-                // soft-cornered triangle pointing right
-                tri.AddLines(new[] { P(0.32f, 0.27f), P(0.32f, 0.24f), P(0.35f, 0.25f), P(0.75f, 0.485f), P(0.77f, 0.5f), P(0.75f, 0.515f), P(0.35f, 0.75f), P(0.32f, 0.76f), P(0.32f, 0.73f) });
-                tri.CloseFigure();
-                using (var wave = new GraphicsPath())
-                using (var pen = new Pen(Color.Black, Math.Max(1f, r.Width * 0.065f)) { StartCap = LineCap.Flat, EndCap = LineCap.Flat })
-                using (var region = new Region(tri))
-                {
-                    wave.AddBezier(P(0.26f, 0.64f), P(0.38f, 0.42f), P(0.46f, 0.72f), P(0.56f, 0.47f));
-                    wave.AddBezier(P(0.56f, 0.47f), P(0.59f, 0.41f), P(0.62f, 0.38f), P(0.66f, 0.36f));
-                    wave.Widen(pen);
-                    region.Exclude(wave);
-                    using (var b = new SolidBrush(c)) g.FillRegion(b, region);
-                }
-            }
+            foreach (var p in Parts(style))
+                using (var path = Parse(p.Data, r))
+                using (var b = new SolidBrush(p.Tinted ? tinted : main))
+                    g.FillPath(b, path);
             g.SmoothingMode = old;
         }
 
+        // tiny sizes get a slightly larger glyph so it still reads
+        static float Grow(float size) => size < 40 ? 0.08f : 0;
+
         // the full logo: rounded tile in the accent's deep shade, cream glyph
-        public static void Draw(Graphics g, RectangleF r)
+        public static void Draw(Graphics g, RectangleF r, LogoStyle style = Current)
         {
             var old = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var path = Theme.Round(r, r.Width * 0.24f))
+            using (var path = Theme.Round(r, r.Width * TileRadius / 100f))
             using (var b = new LinearGradientBrush(new PointF(r.X, r.Y), new PointF(r.Right, r.Bottom), TileA, TileB))
                 g.FillPath(b, path);
             var inner = r;
-            if (r.Width < 40) inner.Inflate(r.Width * 0.08f, r.Height * 0.08f);   // a little bigger at tiny sizes so it reads
-            DrawGlyph(g, inner, Cream);
+            inner.Inflate(r.Width * Grow(r.Width), r.Height * Grow(r.Width));
+            DrawGlyph(g, inner, Cream, Tint, style);
             g.SmoothingMode = old;
         }
 
+        // the same logo as an SVG fragment on the 100 grid; size picks the tiny-size tweak, id keeps gradients apart
+        public static string SvgBody(LogoStyle style, float size, string id)
+        {
+            var b = new StringBuilder();
+            b.Append("<linearGradient id=\"").Append(id).Append("\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"").Append(Theme.Hex(TileA))
+             .Append("\"/><stop offset=\"1\" stop-color=\"").Append(Theme.Hex(TileB)).Append("\"/></linearGradient>");
+            b.Append("<rect width=\"100\" height=\"100\" rx=\"").Append(N(TileRadius)).Append("\" fill=\"url(#").Append(id).Append(")\"/>");
+            float k = 1 + 2 * Grow(size), shift = -100 * Grow(size);
+            b.Append("<g transform=\"translate(").Append(N(shift)).Append(' ').Append(N(shift)).Append(") scale(").Append(N(k)).Append(")\">");
+            foreach (var p in Parts(style)) b.Append("<path fill=\"").Append(Theme.Hex(p.Tinted ? Tint : Cream)).Append("\" d=\"").Append(p.Data).Append("\"/>");
+            return b.Append("</g>").ToString();
+        }
+
+        public static string Svg(LogoStyle style) =>
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\" width=\"512\" height=\"512\">" + SvgBody(style, 512, "tile") + "</svg>\n";
+
+        static string N(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+
         // supersampled bitmap of the logo
-        public static Bitmap Render(int size)
+        public static Bitmap Render(int size, LogoStyle style = Current)
         {
             int big = size * 4;
             using (var hi = new Bitmap(big, big, PixelFormat.Format32bppArgb))
             {
-                using (var g = Graphics.FromImage(hi)) { g.Clear(Color.Transparent); Draw(g, new RectangleF(0, 0, big, big)); }
+                using (var g = Graphics.FromImage(hi))
+                {
+                    g.Clear(Color.Transparent);
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    var r = new RectangleF(0, 0, big, big);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var path = Theme.Round(r, big * TileRadius / 100f))
+                    using (var b = new LinearGradientBrush(new PointF(0, 0), new PointF(big, big), TileA, TileB))
+                        g.FillPath(b, path);
+                    var inner = r;
+                    inner.Inflate(big * Grow(size), big * Grow(size));
+                    DrawGlyph(g, inner, Cream, Tint, style);
+                }
                 var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
                 using (var g = Graphics.FromImage(bmp))
                 {

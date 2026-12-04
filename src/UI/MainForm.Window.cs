@@ -1,0 +1,343 @@
+using System;
+using System.Drawing;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace Blend
+{
+    // The window itself: no Windows title bar (Blend's top bar replaces it) while keeping the real resize edges,
+    // snapping and animations, plus fullscreen, the pinned mini-player, and the two floating bars.
+    sealed partial class MainForm
+    {
+        bool fullscreen, miniMode, beforeFullMax, beforeMiniMax, overlaysReady, modal, positionChanged;
+        Rectangle beforeFull, beforeMini;
+        Point lastMouse;
+        bool cursorHidden;
+        static Cursor blank;
+
+        Size NormalMinimum => new Size(S(560), S(360));
+        Size MiniMinimum => new Size(S(340), S(200));
+
+        void PlaceWindow()
+        {
+            var r = st.Window;
+            bool max = r.Width < 0 || r.Height < 0;
+            r = new Rectangle(r.X, r.Y, Math.Abs(r.Width), Math.Abs(r.Height));
+            if (r.Width >= MinimumSize.Width && r.Height >= MinimumSize.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r)))
+            {
+                StartPosition = FormStartPosition.Manual;
+                Bounds = r;
+                if (max) WindowState = FormWindowState.Maximized;
+            }
+            else
+            {
+                StartPosition = FormStartPosition.CenterScreen;
+                Size = new Size(S(1100), S(680));
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.ApplyTitleBar(Handle);
+            Native.SetProp(Handle, Native.MainProp, (IntPtr)1);
+            Native.FrameChanged(Handle);   // drop the Windows title bar right away
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            overlaysReady = true;
+            if (st.KeepOnTop) SetPin(true, st.Mini);
+            LayoutOverlays();
+            autoHide.Activity(Now);
+            UpdateBars(Now);
+            ticker.Start();
+            StartAsync();
+        }
+
+        // WinForms sizes a window from its client area; ours has frame on the sides and bottom only
+        protected override Size SizeFromClientSize(Size clientSize) =>
+            fullscreen ? clientSize : new Size(clientSize.Width + 2 * Native.FrameX, clientSize.Height + Native.FrameY);
+
+        // After minimize or maximize, WinForms re-applies the old size with a title bar's height added (it doesn't ask
+        // SizeFromClientSize there), so the window would grow every time. Windows has already put it back correctly.
+        protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+        {
+            if (positionChanged && WindowState == FormWindowState.Normal && (specified & BoundsSpecified.Size) != 0 && Native.GetWindowRect(Handle, out var now))
+            {
+                width = now.Right - now.Left;
+                height = now.Bottom - now.Top;
+            }
+            base.SetBoundsCore(x, y, width, height, specified);
+        }
+
+        // ---------------------------------------------------------------- window messages
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
+            {
+                if (fullscreen) { m.Result = IntPtr.Zero; return; }        // the client area is the whole window
+                var before = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
+                base.WndProc(ref m);                                       // Windows' frame on every side...
+                var after = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
+                // ...then give the title bar's space back to the video (maximized windows hang over the screen by a frame)
+                after.Top = before.Top + (Native.IsZoomed(Handle) ? Native.FrameY : 0);
+                Marshal.StructureToPtr(after, m.LParam, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == Native.WM_WINDOWPOSCHANGED)
+            {
+                bool was = positionChanged;
+                positionChanged = true;
+                try { base.WndProc(ref m); } finally { positionChanged = was; }
+                return;
+            }
+            if (m.Msg == Native.WM_NCHITTEST)
+            {
+                base.WndProc(ref m);
+                if ((int)m.Result == Native.HTCLIENT && !fullscreen && !Native.IsZoomed(Handle))
+                {
+                    var p = PointToClient(Native.LParamPoint(m.LParam));
+                    if (p.Y >= 0 && p.Y < S(6))
+                        m.Result = (IntPtr)(p.X < S(8) ? Native.HTTOPLEFT : p.X >= ClientSize.Width - S(8) ? Native.HTTOPRIGHT : Native.HTTOP);
+                }
+                return;
+            }
+            if (m.Msg == Native.WM_COPYDATA)
+            {
+                string path = Native.ReadOpen(m.LParam);
+                if (path != null)
+                {
+                    m.Result = (IntPtr)1;
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (Native.IsIconic(Handle)) Native.ShowWindow(Handle, 9);   // SW_RESTORE
+                        Activate();
+                        Open(path);
+                    }));
+                    return;
+                }
+            }
+            else if (m.Msg == Native.WM_EXIT && Native.WM_EXIT != 0)
+            {
+                BeginInvoke((Action)Close);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            bars?.Refit(video.Width, video.Height);
+            if (top == null) return;
+            bool max = WindowState == FormWindowState.Maximized;
+            if (top.Maximized != max) { top.Maximized = max; top.Invalidate(); }
+            LayoutOverlays();
+        }
+
+        protected override void OnMove(EventArgs e) { base.OnMove(e); LayoutOverlays(); }
+
+        // ---------------------------------------------------------------- fullscreen, maximize
+        void ToggleFullscreen()
+        {
+            PopupMenu.CloseCurrent();
+            if (!fullscreen)
+            {
+                var screen = Screen.FromControl(this).Bounds;
+                beforeFullMax = WindowState == FormWindowState.Maximized;
+                if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                beforeFull = Bounds;
+                fullscreen = true;
+                MaximumSize = Size.Empty;
+                Theme.WindowEdge(Handle, true);
+                Native.FrameChanged(Handle);
+                Bounds = screen;
+            }
+            else
+            {
+                if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                fullscreen = false;
+                Theme.WindowEdge(Handle, false);
+                Native.FrameChanged(Handle);
+                Bounds = beforeFull;
+                if (beforeFullMax) WindowState = FormWindowState.Maximized;
+            }
+            bar.Fullscreen = top.Fullscreen = fullscreen;
+            bar.Calm(); top.Calm();
+            LayoutOverlays();
+            autoHide.Activity(Now);
+        }
+
+        void ToggleMaximize()
+        {
+            if (fullscreen) { ToggleFullscreen(); return; }
+            WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+        }
+
+        // ---------------------------------------------------------------- Pin: keep on top, or the small mini-player
+        void SetPin(bool pinned, bool mini)
+        {
+            mini &= pinned;
+            if (fullscreen && mini != miniMode) ToggleFullscreen();
+            if (mini && !miniMode)
+            {
+                beforeMiniMax = WindowState == FormWindowState.Maximized;
+                if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                beforeMini = Bounds;
+                miniMode = true;
+                MinimumSize = MiniMinimum;
+                Bounds = MiniTarget(beforeMini);
+            }
+            else if (!mini && miniMode)
+            {
+                if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                st.MiniWindow = Bounds;
+                miniMode = false;
+                MinimumSize = NormalMinimum;
+                Bounds = beforeMini;
+                if (beforeMiniMax) WindowState = FormWindowState.Maximized;
+            }
+            TopMost = pinned;
+            st.KeepOnTop = pinned;
+            st.Mini = mini;
+            top.Pinned = pinned;
+            top.Mini = miniMode;
+            top.Calm();
+            LayoutOverlays();
+            autoHide.Activity(Now);
+            SaveSoon();
+        }
+
+        // where the mini-player goes: where it was last, else the bottom right of the screen Blend is on
+        Rectangle MiniTarget(Rectangle from)
+        {
+            var r = st.MiniWindow;
+            if (r.Width >= MiniMinimum.Width && r.Height >= MiniMinimum.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r))) return r;
+            var wa = Screen.FromRectangle(from).WorkingArea;
+            int w = Math.Min(S(480), wa.Width / 2), h = Math.Max(MiniMinimum.Height, w * 9 / 16);
+            return new Rectangle(wa.Right - w - S(12), wa.Bottom - h - S(12), w, h);
+        }
+
+        // the full-size window is what gets remembered, never fullscreen or the mini-player
+        void SaveWindow()
+        {
+            var normal = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            bool max = WindowState == FormWindowState.Maximized;
+            if (fullscreen) { normal = beforeFull; max = beforeFullMax; }
+            if (miniMode) { st.MiniWindow = normal; normal = beforeMini; max = beforeMiniMax; }
+            st.Window = max ? new Rectangle(normal.X, normal.Y, -normal.Width, -normal.Height) : normal;
+        }
+
+        // ---------------------------------------------------------------- the floating bars
+        // where the bars sit over a client area (screen or picture coordinates; also used by the tests)
+        public static void OverlayLayout(Rectangle area, float s, out Rectangle topRect, out Rectangle bottomRect)
+        {
+            int S_(float v) => (int)Math.Round(v * s);
+            topRect = new Rectangle(area.X, area.Y, area.Width, S_(TopBar.BarHeight));
+            int margin = area.Width < S_(600) ? S_(8) : S_(14);
+            int w = Math.Min(area.Width - 2 * margin, S_(BottomBar.MaxWidth)), h = S_(BottomBar.BarHeight);
+            bottomRect = new Rectangle(area.X + (area.Width - w) / 2, area.Bottom - h - margin, w, h);
+        }
+
+        void LayoutOverlays()
+        {
+            if (!overlaysReady || closing || WindowState == FormWindowState.Minimized) return;
+            OverlayLayout(RectangleToScreen(ClientRectangle), s, out var t, out var b);
+            if (topWin.Bounds != t) topWin.Bounds = t;
+            if (barWin.Bounds != b) barWin.Bounds = b;
+        }
+
+        void UpdateBars(long now)
+        {
+            if (!overlaysReady || closing) return;
+            var mouse = Cursor.Position;
+            bool over = OverBlend(mouse);
+            if (mouse != lastMouse)
+            {
+                lastMouse = mouse;
+                if (over) autoHide.Activity(now); else autoHide.Left(now);
+            }
+            bool playing = player != null && player.State.Playing;
+            bool onBar = (barWin.Wanted && barWin.Bounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)) && over;
+            bool hold = setupShowing || !playing || onBar || bar.Dragging || PopupMenu.IsOpen;
+            bool show = autoHide.Visible(now, hold) && !modal && WindowState != FormWindowState.Minimized;
+            SetBars(show, show && !setupShowing);
+            // the pointer leaves with the bars, only over the video of the focused window
+            HideCursor(!show && playing && over && Form.ActiveForm == this);
+        }
+
+        void SetBars(bool topOn, bool bottomOn, bool instant = false)
+        {
+            if (!topOn && topWin.Wanted) top.Calm();
+            if (!bottomOn && barWin.Wanted) bar.Calm();
+            topWin.SetShown(this, topOn, instant);
+            barWin.SetShown(this, bottomOn, instant);
+        }
+
+        // is the mouse on Blend itself (not on another window lying over it)
+        bool OverBlend(Point screen)
+        {
+            if (!Bounds.Contains(screen)) return false;
+            IntPtr root = Native.GetAncestor(Native.WindowFromPoint(screen), 2 /* GA_ROOT */);
+            return root == Handle || (topWin.IsHandleCreated && root == topWin.Handle) || (barWin.IsHandleCreated && root == barWin.Handle);
+        }
+
+        void HideCursor(bool hide)
+        {
+            if (hide == cursorHidden) return;
+            cursorHidden = hide;
+            if (hide && blank == null)
+                using (var bmp = new Bitmap(32, 32)) blank = new Cursor(bmp.GetHicon());
+            video.Cursor = hide ? blank : Cursors.Default;
+        }
+
+        // run a dialog with the bars out of its way
+        T WithDialog<T>(Func<T> show)
+        {
+            PopupMenu.CloseCurrent();
+            gestures.Cancel();
+            modal = true;
+            if (overlaysReady) SetBars(false, false, true);
+            HideCursor(false);
+            try { return show(); }
+            finally { modal = false; autoHide.Activity(Now); }
+        }
+
+        // ---------------------------------------------------------------- settings
+        void ShowSettings()
+        {
+            using (var f = new SettingsForm(s, st, FileAssoc.IsRegistered, on =>
+            {
+                if (on) { FileAssoc.Register(Application.ExecutablePath); FileAssoc.OpenDefaultApps(); }
+                else FileAssoc.Unregister(Application.ExecutablePath);
+                st.RegisteredPlayer = on;
+                st.Save();
+            }, ApplySettings))
+            {
+                if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;   // a small corner window is no anchor
+                f.TopMost = TopMost;
+                WithDialog(() => f.ShowDialog(this));
+            }
+        }
+
+        // theme, accent, hold-for-2x or languages changed: apply live
+        void ApplySettings()
+        {
+            BackColor = Theme.Bg;
+            Theme.ApplyTitleBar(Handle);
+            if (fullscreen) Theme.WindowEdge(Handle, true);
+            setup.BackColor = Theme.Bg;
+            setup.Invalidate();
+            topWin.Retheme();
+            barWin.Retheme();
+            var icon = Logo.MakeIcon(S(32));
+            if (icon != null) Icon = icon;
+            gestures.HoldEnabled = st.Hold2x;
+            if (player != null) Languages.Apply(player, st.AudioLang, st.SubLang);
+        }
+    }
+}

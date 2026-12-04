@@ -1,0 +1,199 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace Blend
+{
+    // A bar floating over the video. mpv owns its own surface, so the bars are small owned windows on top of it:
+    // never activated (keys stay with the main window), gone when hidden so nothing sits over the picture.
+    sealed class OverlayWindow : Form
+    {
+        readonly Control content;
+        readonly bool rounded;
+        readonly double full;
+        readonly Timer fade = new Timer { Interval = 15 };
+        bool wanted;
+
+        public OverlayWindow(Control content, bool rounded, double opacity)
+        {
+            this.content = content;
+            this.rounded = rounded;
+            full = opacity;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Theme.Bar;
+            content.Dock = DockStyle.Fill;
+            Controls.Add(content);
+            Opacity = 0.01;
+            fade.Tick += (o, e) => Step();
+        }
+
+        public bool Wanted => wanted;
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80 | 0x08000000;   // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyEdge();
+        }
+
+        public void ApplyEdge()
+        {
+            if (!IsHandleCreated) return;
+            if (rounded) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+        }
+
+        public void Retheme()
+        {
+            BackColor = Theme.Bar;
+            ApplyEdge();
+            content.Invalidate();
+        }
+
+        public void SetShown(Form owner, bool show, bool instant = false)
+        {
+            if (show == wanted && !instant) return;
+            wanted = show;
+            if (show && !Visible)
+            {
+                Opacity = instant ? full : 0.01;
+                if (Owner == null) Show(owner); else Visible = true;
+            }
+            if (instant)
+            {
+                fade.Stop();
+                if (show) Opacity = full; else Hide();
+            }
+            else fade.Start();
+        }
+
+        void Step()
+        {
+            double next = Opacity + (wanted ? 0.2 : -0.12);   // quick in, softer out
+            if (wanted && next >= full) { Opacity = full; fade.Stop(); }
+            else if (!wanted && next <= 0.02) { fade.Stop(); Hide(); }
+            else Opacity = next;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_MOUSEACTIVATE)
+            {
+                m.Result = (IntPtr)Native.MA_NOACTIVATE;
+                // a click on a bar still brings Blend forward, without the bar itself taking focus
+                var o = Owner;
+                if (o != null && Form.ActiveForm == null) o.BeginInvoke((Action)o.Activate);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // Alt+F4 never reaches a window that can't be active; closing comes only from the owner
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+            base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) fade.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    // A small dark label for the button under the mouse (the native tooltip is a light box)
+    sealed class HintWindow : Form
+    {
+        readonly float s;
+        readonly Timer delay = new Timer { Interval = 450 };
+        Control target;
+        Rectangle anchor;
+        string text;
+        bool above;
+
+        public HintWindow(float scale)
+        {
+            s = scale;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            TopMost = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            delay.Tick += (o, e) => { delay.Stop(); Log.Safe(Pop); };
+        }
+
+        int S(float v) => (int)Math.Round(v * s);
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80 | 0x08000000 | 0x20;   // tool window, never active, clicks pass through
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+        }
+
+        // show text beside a client rectangle of a control after a short rest; null text hides it
+        public void Point(Control c, Rectangle clientRect, string message, bool showAbove)
+        {
+            Cancel();
+            if (c == null || string.IsNullOrEmpty(message)) return;
+            target = c; anchor = clientRect; text = message; above = showAbove;
+            delay.Start();
+        }
+
+        public void Cancel()
+        {
+            delay.Stop();
+            if (Visible) Hide();
+        }
+
+        void Pop()
+        {
+            if (target == null || target.IsDisposed || !target.Visible) return;
+            using (var f = Theme.Ui(9f))
+                Size = new Size(TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20), S(28));
+            var r = target.RectangleToScreen(anchor);
+            var wa = Screen.FromRectangle(r).WorkingArea;
+            int x = Math.Max(wa.Left + S(4), Math.Min(wa.Right - Width - S(4), r.X + (r.Width - Width) / 2));
+            Location = new System.Drawing.Point(x, above ? r.Top - Height - S(8) : r.Bottom + S(6));
+            Show();
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.MenuBack);
+            using (var f = Theme.Ui(9f)) TextRenderer.DrawText(e.Graphics, text ?? "", f, ClientRectangle, Theme.Text, Ux.C);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) delay.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+}

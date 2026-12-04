@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -9,25 +11,41 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // Blend's window. Step 1-3 chrome: a dark-titled window, the video, and the control bar under it
-    // (Step 4 turns these into the auto-hiding top bar and floating bottom bar).
-    sealed class MainForm : Form
+    // Blend's window: the video fills it, Blend's own top and bottom bars float over it and hide while you watch.
+    // This part runs the player; MainForm.Window.cs does the window itself, MainForm.Menus.cs the popups.
+    sealed partial class MainForm : Form
     {
         readonly Settings st;
         readonly float s;
         readonly VideoHost video = new VideoHost { Dock = DockStyle.Fill };
         readonly BottomBar bar;
+        readonly TopBar top;
+        readonly OverlayWindow barWin, topWin;
         readonly SetupView setup;
         readonly Toast toast;
         readonly ToolInstaller tools = new ToolInstaller(Paths.Tools);
         readonly System.Windows.Forms.Timer setupAnim = new System.Windows.Forms.Timer { Interval = 30 };
+        readonly System.Windows.Forms.Timer ticker = new System.Windows.Forms.Timer { Interval = 50 };
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        readonly AutoHide autoHide = new AutoHide();
+        readonly VideoGestures gestures = new VideoGestures();
+        readonly SpeedBoost boost = new SpeedBoost();
         CancellationTokenSource setupCts;
         IPlayer player;
         Anime4KController anime;
         BlackBars bars;
         Smtc smtc;
-        string pendingFile;
-        bool closing;
+        string pendingFile, shownPath;
+        List<string> pendingSubs = new List<string>();
+        bool closing, setupShowing, assTrack, swallowPress;
+        long saveDue = -1;
+
+        // tests: a stand-in player (no downloads, no libmpv, no media controls) and a stand-in clipboard
+        public Func<IntPtr, IPlayer> PlayerFactory = null;
+        public Func<Bitmap, bool> ClipboardSink = FrameCopy.ToClipboard;
+
+        long Now => clock.ElapsedMilliseconds;
+        int S(float v) => (int)Math.Round(v * s);
 
         public MainForm(Settings settings, string file)
         {
@@ -39,50 +57,29 @@ namespace Blend
             AutoScaleMode = AutoScaleMode.None;
             KeyPreview = true;
             AllowDrop = true;
-            MinimumSize = new Size((int)(560 * s), (int)(360 * s));
-            Icon = Logo.MakeIcon(32) ?? Icon;
-            bar = new BottomBar(s) { Dock = DockStyle.Bottom, Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars };
+            MinimumSize = NormalMinimum;
+            Icon = Logo.MakeIcon(S(32)) ?? Icon;
+            bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars };
+            top = new TopBar(s);
+            barWin = new OverlayWindow(bar, true, 0.96);
+            topWin = new OverlayWindow(top, false, 0.94);
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };
             toast = new Toast(s);
             Controls.Add(video);
             Controls.Add(setup);
-            Controls.Add(bar);
             PlaceWindow();
             WireBar();
-            video.VideoMouseDown += b => BeginInvoke((Action)(() => { if (!closing) { Activate(); bar.Focus(); } }));
+            WireTop();
+            WireVideo();
+            foreach (Control c in new Control[] { bar, top })
+            {
+                c.AllowDrop = true;
+                c.DragEnter += (o, e) => OnDragEnter(e);
+                c.DragDrop += (o, e) => OnDragDrop(e);
+            }
             setup.Retry += () => StartAsync();
             setupAnim.Tick += (o, e) => setup.Invalidate();
-        }
-
-        void PlaceWindow()
-        {
-            var r = st.Window;
-            bool max = r.Width < 0 || r.Height < 0;
-            r = new Rectangle(r.X, r.Y, Math.Abs(r.Width), Math.Abs(r.Height));
-            if (r.Width >= MinimumSize.Width && r.Height >= MinimumSize.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r)))
-            {
-                StartPosition = FormStartPosition.Manual;
-                Bounds = r;
-                if (max) WindowState = FormWindowState.Maximized;
-            }
-            else
-            {
-                StartPosition = FormStartPosition.CenterScreen;
-                Size = new Size((int)(1100 * s), (int)(680 * s));
-            }
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            Theme.ApplyTitleBar(Handle);
-            Native.SetProp(Handle, Native.MainProp, (IntPtr)1);
-        }
-
-        protected override void OnShown(EventArgs e)
-        {
-            base.OnShown(e);
-            StartAsync();
+            ticker.Tick += (o, e) => Log.Safe(Tick);
         }
 
         // ---------------------------------------------------------------- start: tools, then the player
@@ -90,16 +87,17 @@ namespace Blend
         {
             try
             {
-                if (!tools.PlayerReady)
+                if (PlayerFactory == null && !tools.PlayerReady)
                 {
-                    setup.Visible = true; setup.BringToFront(); setupAnim.Start();
+                    ShowSetup(true); setupAnim.Start();
                     setupCts?.Cancel();
                     setupCts = new CancellationTokenSource();
                     var ui = SynchronizationContext.Current;
                     await tools.EnsurePlayerAsync(p => ui.Post(_ => { if (!closing) setup.Show(p); }, null), setupCts.Token);
                 }
                 setupAnim.Stop();
-                setup.Visible = false;
+                if (closing) return;
+                ShowSetup(false);
                 if (player == null) StartPlayer();
             }
             catch (OperationCanceledException) { }
@@ -111,6 +109,13 @@ namespace Blend
             }
         }
 
+        void ShowSetup(bool on)
+        {
+            setupShowing = on;
+            setup.Visible = on;
+            if (on) setup.BringToFront();
+        }
+
         static string Short(Exception ex)
         {
             var e = ex is AggregateException a && a.InnerException != null ? a.InnerException : ex;
@@ -120,16 +125,22 @@ namespace Blend
 
         void StartPlayer()
         {
-            var mpv = MpvPlayer.Create(video.Handle, st.Volume, SynchronizationContext.Current, out string error);
-            if (mpv == null)
+            if (PlayerFactory != null) player = PlayerFactory(video.Handle);
+            else
             {
-                setup.Visible = true; setup.BringToFront();
-                setup.Fail("The player couldn't start: " + error + ". Blend will download it again on Retry.");
-                try { if (File.Exists(Paths.LibMpv) && error != null && !error.Contains("64-bit")) File.Delete(Paths.LibMpv); } catch { }
-                return;
+                var mpv = MpvPlayer.Create(video.Handle, st.Volume, SynchronizationContext.Current, out string error);
+                if (mpv == null)
+                {
+                    ShowSetup(true);
+                    setup.Fail("The player couldn't start: " + error + ". Blend will download it again on Retry.");
+                    try { if (File.Exists(Paths.LibMpv) && error != null && !error.Contains("64-bit")) File.Delete(Paths.LibMpv); } catch { }
+                    return;
+                }
+                player = mpv;
             }
-            player = mpv;
             if (st.Muted) player.Set("mute", "yes");
+            Subtitles.Apply(player, st.Subs);
+            Languages.Apply(player, st.AudioLang, st.SubLang);
             anime = new Anime4KController(player, tools.ShaderDir, st.Anime4K);
             anime.Changed += () => { bar.Anime4K = anime.Mode; bar.Comparing = anime.Comparing; bar.Invalidate(); };
             anime.Apply();
@@ -138,9 +149,8 @@ namespace Blend
             if (st.BlackBars) _ = bars.SetAsync(true, video.Width, video.Height);   // remembered: applies when a file loads
             player.StateChanged += OnState;
             player.FileLoaded += OnFileLoaded;
-            player.EndOfFile += () => { /* keep-open: stays on the last frame; next file comes with Step 4's playlist */ };
-            smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
-            if (pendingFile != null) { Open(pendingFile); pendingFile = null; }
+            if (PlayerFactory == null) smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
+            if (pendingFile != null) { var f = pendingFile; pendingFile = null; Open(f); }
         }
 
         // ---------------------------------------------------------------- player state -> UI
@@ -150,27 +160,39 @@ namespace Blend
             var ps = player.State;
             lock (ps)
             {
+                if (ps.Path != shownPath) { shownPath = ps.Path; EndBoost(); autoHide.Activity(Now); }
+                string name = ps.HasFile ? ps.Title ?? Path.GetFileName(ps.Path) : null;
                 bar.HasFile = ps.HasFile;
                 bar.Paused = ps.Paused || ps.Eof;
                 bar.Position = ps.Position;
                 bar.Duration = ps.Duration;
                 bar.Volume = ps.Volume;
                 bar.Muted = ps.Muted;
+                bar.Speed = ps.Speed;
                 bar.Chapters = ps.Chapters.ToList();
-                Text = ps.HasFile ? (ps.Title ?? Path.GetFileName(ps.Path)) + " - Blend" : "Blend";
+                Text = name != null ? name + " - Blend" : "Blend";
+                if (top.Title != name) { top.Title = name; top.Invalidate(); }
                 KeepAwake.Set(ps.Playing);
                 smtc?.SetStatus(Smtc.StatusFor(ps));
                 smtc?.SetTitle(ps.HasFile ? ps.Title ?? Path.GetFileNameWithoutExtension(ps.Path) : null);
             }
+            // switching between a plain and a styled subtitle track changes where the text may sit
+            bool ass = Subtitles.AssSelected(ps);
+            if (ass != assTrack) { assTrack = ass; Subtitles.Apply(player, st.Subs); }
             bar.Invalidate();
         }
 
         async void OnFileLoaded()
         {
+            if (closing || player == null) return;
+            var subs = pendingSubs;
+            pendingSubs = new List<string>();
+            if (subs.Count > 0) AddSubtitles(subs);
             if (bars != null && bars.On)
             {
                 // video size arrives just after file-loaded; give it a moment
                 await Task.Delay(400);
+                if (closing || player == null) return;
                 string msg = await bars.ApplyForCurrentAsync(video.Width, video.Height);
                 if (msg != null) ShowToast(msg);
             }
@@ -203,13 +225,31 @@ namespace Blend
         {
             if (string.IsNullOrEmpty(path)) return;
             if (player == null) { pendingFile = path; return; }
-            if (FolderList.IsSubtitle(path))
-            {
-                if (player.State.HasFile) { player.Command("sub-add", path, "select"); ShowToast("Subtitles added"); }
-                return;
-            }
+            if (FolderList.IsSubtitle(path)) { AddSubtitles(new[] { path }); return; }
+            EndBoost();
+            // per-video tweaks start fresh
+            player.Set("audio-delay", "0");
+            player.Set("sub-delay", "0");
+            player.Set("video-rotate", "0");
             player.Load(path);
             player.Set("pause", "no");
+        }
+
+        // a drop or a pick of several files: the video first, its subtitles once it has loaded
+        public void OpenFiles(IList<string> files)
+        {
+            var vid = files.FirstOrDefault(FolderList.IsVideo) ?? files.FirstOrDefault(f => !FolderList.IsSubtitle(f));
+            var subs = files.Where(FolderList.IsSubtitle).ToList();
+            if (vid != null) { pendingSubs = subs; Open(vid); }
+            else if (subs.Count > 0) AddSubtitles(subs);
+        }
+
+        void AddSubtitles(IList<string> files)
+        {
+            if (player == null || !player.State.HasFile) { ShowToast("Open a video first"); return; }
+            for (int i = 0; i < files.Count; i++) player.Command("sub-add", files[i], i == files.Count - 1 ? "select" : "auto");
+            player.Set("sub-visibility", "yes");
+            ShowToast("Subtitles added");
         }
 
         void OpenPicker()
@@ -219,7 +259,16 @@ namespace Blend
                 Title = "Open a video",
                 Filter = "Videos|" + string.Join(";", FolderList.VideoExts.Select(x => "*" + x)) + "|All files|*.*",
             })
-                if (d.ShowDialog(this) == DialogResult.OK) Open(d.FileName);
+                if (WithDialog(() => d.ShowDialog(this)) == DialogResult.OK) Open(d.FileName);
+        }
+
+        void PickSubtitle()
+        {
+            using (var d = new OpenFileDialog { Title = "Load subtitles", Filter = "Subtitles|*.srt;*.ass;*.ssa;*.vtt;*.sub|All files|*.*", Multiselect = true })
+            {
+                try { var p = player?.State.Path; if (p != null) d.InitialDirectory = Path.GetDirectoryName(p); } catch { }
+                if (WithDialog(() => d.ShowDialog(this)) == DialogResult.OK) AddSubtitles(d.FileNames);
+            }
         }
 
         protected override void OnDragEnter(DragEventArgs e)
@@ -231,42 +280,10 @@ namespace Blend
         protected override void OnDragDrop(DragEventArgs e)
         {
             base.OnDragDrop(e);
-            if (!(e.Data.GetData(DataFormats.FileDrop) is string[] files) || files.Length == 0) return;
-            var vid = files.FirstOrDefault(FolderList.IsVideo) ?? files.FirstOrDefault(f => !FolderList.IsSubtitle(f));
-            if (vid != null) Open(vid);
-            foreach (var sub in files.Where(FolderList.IsSubtitle)) Open(sub);
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0) OpenFiles(files);
         }
 
-        // ---------------------------------------------------------------- bar actions
-        void WireBar()
-        {
-            bar.PlayPause += TogglePause;
-            bar.MuteToggle += () => player?.Set("mute", bar.Muted ? "no" : "yes");
-            bar.VolumeChange += v => { player?.Set("volume", v.ToString(CultureInfo.InvariantCulture)); if (bar.Muted && v > 0) player?.Set("mute", "no"); };
-            bar.Seek += f => { if (player != null && player.State.Duration > 0) player.Command("seek", (f * 100).ToString("0.###", CultureInfo.InvariantCulture), "absolute-percent+keyframes"); };
-            bar.OpenFile += OpenPicker;
-            bar.OpenSettings += ShowSettings;
-            bar.Anime4KMenu += anchor =>
-            {
-                if (PopupMenu.ShouldSwallowTrigger(bar, "anime4k")) return;
-                var items = Anime4K.All.Select(m => new PopupItem { Text = Anime4K.Label(m), Selected = (anime?.Mode ?? st.Anime4K) == m, Click = () => SetAnime4K(m) });
-                new PopupMenu(s, items, 9, anchor.Width).OpenAt(bar, anchor, "anime4k");
-            };
-            bar.CompareDown += () => anime?.BeginCompare();
-            bar.CompareUp += () => anime?.EndCompare();
-            bar.BlackBarsToggle += ToggleBlackBars;
-            bar.CopyFrame += () => CopyFrame(false);
-            bar.CopyMenu += anchor =>
-            {
-                if (PopupMenu.ShouldSwallowTrigger(bar, "copy")) return;
-                new PopupMenu(s, new[]
-                {
-                    new PopupItem { Text = "Copy frame", Click = () => CopyFrame(false) },
-                    new PopupItem { Text = "Copy frame with subtitles", Click = () => CopyFrame(true) },
-                }).OpenAt(bar, anchor, "copy");
-            };
-        }
-
+        // ---------------------------------------------------------------- playback actions
         void TogglePause()
         {
             if (player == null) return;
@@ -275,11 +292,38 @@ namespace Blend
             player.Command("cycle", "pause");
         }
 
+        void SeekBy(int seconds)
+        {
+            if (player?.State.HasFile != true) return;
+            player.Command("seek", seconds.ToString(CultureInfo.InvariantCulture), "relative+exact");
+            autoHide.Activity(Now);
+        }
+
+        void Jump(int dir)
+        {
+            if (player?.State.HasFile != true) return;
+            ShowToast(Navigation.Jump(player, dir));
+            autoHide.Activity(Now);
+        }
+
+        void FrameStep(int dir)
+        {
+            if (player?.State.HasFile != true) return;
+            player.Command(dir > 0 ? "frame-step" : "frame-back-step");
+        }
+
+        void NudgeVolume(int by)
+        {
+            if (player == null) return;
+            player.Command("add", "volume", by.ToString(CultureInfo.InvariantCulture));
+            autoHide.Activity(Now);
+        }
+
         void SetAnime4K(Anime4KMode m)
         {
             st.Anime4K = m;
             if (anime == null) { bar.Anime4K = m; bar.Invalidate(); return; }
-            if (m != Anime4KMode.Off && !tools.ShadersReady) { ShowToast("Anime4K shaders are missing, restart Blend to get them"); return; }
+            if (m != Anime4KMode.Off && PlayerFactory == null && !tools.ShadersReady) { ShowToast("Anime4K shaders are missing, restart Blend to get them"); return; }
             anime.SetMode(m);
         }
 
@@ -305,7 +349,7 @@ namespace Blend
                 using (var bmp = await Task.Run(() => FrameCopy.Capture(p, withSubs, up)))
                 {
                     if (closing) return;
-                    if (bmp != null && FrameCopy.ToClipboard(bmp))
+                    if (bmp != null && ClipboardSink(bmp))
                         ShowToast(withSubs ? "Frame copied with subtitles" : up ? "Upscaled frame copied" : "Frame copied");
                     else ShowToast("Couldn't copy this frame");
                 }
@@ -314,92 +358,170 @@ namespace Blend
             finally { copying = false; }
         }
 
-        void ShowSettings()
+        void StartBoost()
         {
-            using (var f = new SettingsForm(s, FileAssoc.IsRegistered, on =>
+            if (boost.Begin(player)) ShowToast("2x speed");
+        }
+
+        void EndBoost() => boost.End();
+
+        // ---------------------------------------------------------------- wiring
+        void WireBar()
+        {
+            bar.PlayPause += TogglePause;
+            bar.SkipIntro += () => Jump(+1);
+            bar.MuteToggle += () => player?.Set("mute", bar.Muted ? "no" : "yes");
+            bar.VolumeChange += v => { player?.Set("volume", v.ToString(CultureInfo.InvariantCulture)); if (bar.Muted && v > 0) player?.Set("mute", "no"); };
+            bar.Seek += f => { if (player != null && player.State.Duration > 0) player.Command("seek", (f * 100).ToString("0.###", CultureInfo.InvariantCulture), "absolute-percent+keyframes"); };
+            bar.OpenFile += OpenPicker;
+            bar.Anime4KMenu += a => OpenMenu("anime4k", a, go => Anime4KPage(go, null), 160);
+            bar.CompareDown += () => anime?.BeginCompare();
+            bar.CompareUp += () => anime?.EndCompare();
+            bar.BlackBarsToggle += ToggleBlackBars;
+            bar.CopyFrame += () => CopyFrame(false);
+            bar.CopyMenu += a => OpenMenu("copy", a, go => CopyPage(), 200);
+            bar.AudioMenu += a => OpenMenu("audio", a, go => AudioPage(go, null), 280);
+            bar.SubsMenu += a => OpenMenu("subs", a, go => SubsPage(go, null), 290);
+            bar.SpeedMenu += a => OpenMenu("speed", a, go => SpeedPage(go, null), 160);
+            bar.MoreMenu += a => OpenMenu("more", a, go => MorePage(go), 290);
+            bar.FullscreenToggle += ToggleFullscreen;
+            bar.Pressed += key => PopupMenu.CloseUnless(bar, key);
+        }
+
+        void WireTop()
+        {
+            top.PinToggle += () => { if (PopupMenu.ShouldSwallowTrigger(top, "pin")) return; SetPin(!st.KeepOnTop, !st.KeepOnTop); };
+            top.PinMenu += OpenPinMenu;
+            top.OpenSettings += ShowSettings;
+            top.Minimize += () => WindowState = FormWindowState.Minimized;
+            top.MaximizeToggle += ToggleMaximize;
+            top.CloseWindow += Close;
+            top.SizeMove += hit => { if (!fullscreen) { top.Calm(); Native.StartSizeMove(Handle, hit); } };
+            top.Pressed += key => PopupMenu.CloseUnless(top, key);
+        }
+
+        void WireVideo()
+        {
+            gestures.HoldEnabled = st.Hold2x;
+            gestures.DragSlack = SystemInformation.DragSize;
+            gestures.CanDrag = () => miniMode && !fullscreen;
+            gestures.Click = TogglePause;
+            gestures.DoubleClick = ToggleFullscreen;
+            gestures.BoostStart = StartBoost;
+            gestures.BoostEnd = EndBoost;
+            gestures.Drag = () => Native.StartSizeMove(Handle, Native.HTCAPTION);
+            video.TopGrip = p => !fullscreen && !Native.IsZoomed(Handle) && p.Y < S(6);
+            video.MouseDown += (o, e) => VideoDown(e.Button, e.Location, e.Clicks);
+            video.MouseMove += (o, e) => gestures.Move(Now, e.Location);
+            video.MouseUp += (o, e) => VideoUp(e.Button);
+            // capture taken away mid-press (a dialog, another window): never stay stuck at 2x
+            video.MouseCaptureChanged += (o, e) => { if (!closing && IsHandleCreated) BeginInvoke((Action)(() => { if (!video.Capture) gestures.Cancel(); })); };
+        }
+
+        void VideoDown(MouseButtons button, Point p, int clicks)
+        {
+            if (setupShowing) return;
+            if (PopupMenu.IsOpen || PopupMenu.JustClosed())
             {
-                if (on) { FileAssoc.Register(Application.ExecutablePath); FileAssoc.OpenDefaultApps(); }
-                else FileAssoc.Unregister(Application.ExecutablePath);
-                st.RegisteredPlayer = on;
-                st.Save();
-            }))
-                f.ShowDialog(this);
+                // that click was to dismiss the popup, nothing more
+                PopupMenu.CloseCurrent();
+                swallowPress = true;
+                return;
+            }
+            swallowPress = false;
+            if (button == MouseButtons.Left) gestures.LeftDown(Now, p, clicks);
+            else if (button == MouseButtons.XButton1 || button == MouseButtons.XButton2) gestures.SideDown();
+        }
+
+        void VideoUp(MouseButtons button)
+        {
+            if (swallowPress) { swallowPress = false; return; }
+            if (button == MouseButtons.Left) gestures.LeftUp(Now);
+            else if (button == MouseButtons.XButton1 || button == MouseButtons.XButton2) gestures.SideUp();
         }
 
         public void ShowToast(string msg)
         {
-            if (closing || !IsHandleCreated) return;
-            var r = video.RectangleToScreen(video.ClientRectangle);
-            if (setup.Visible) r = setup.RectangleToScreen(setup.ClientRectangle);
+            if (closing || !IsHandleCreated || !Visible) return;
+            var r = RectangleToScreen(ClientRectangle);
+            if (!setupShowing && barWin.Wanted) r.Height = Math.Max(S(60), barWin.Top - r.Top + S(14));
             toast.Pop(this, r, msg);
         }
 
-        // ---------------------------------------------------------------- keys (the full set arrives with Step 4)
+        // ---------------------------------------------------------------- keys (only while Blend is focused)
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (player != null && !setup.Visible)
-            {
-                switch (keyData)
-                {
-                    case Keys.Space: TogglePause(); return true;
-                    case Keys.Control | Keys.C: CopyFrame(false); return true;
-                    case Keys.Control | Keys.O: OpenPicker(); return true;
-                    case Keys.Left: player.Command("seek", "-5"); return true;
-                    case Keys.Right: player.Command("seek", "5"); return true;
-                    case Keys.Up: player.Command("add", "volume", "5"); return true;
-                    case Keys.Down: player.Command("add", "volume", "-5"); return true;
-                }
-            }
+            if (HandleKey(keyData)) return true;
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        // ---------------------------------------------------------------- window messages
-        protected override void WndProc(ref Message m)
+        public bool HandleKey(Keys keyData)
         {
-            if (m.Msg == Native.WM_COPYDATA)
+            switch (keyData)
             {
-                string path = Native.ReadOpen(m.LParam);
-                if (path != null)
-                {
-                    m.Result = (IntPtr)1;
-                    BeginInvoke((Action)(() =>
-                    {
-                        if (Native.IsIconic(Handle)) Native.ShowWindow(Handle, 9);   // SW_RESTORE
-                        Activate();
-                        Open(path);
-                    }));
-                    return;
-                }
+                case Keys.F: ToggleFullscreen(); return true;
+                case Keys.Escape: if (fullscreen) { ToggleFullscreen(); return true; } return false;
             }
-            else if (m.Msg == Native.WM_EXIT && Native.WM_EXIT != 0)
+            if (player == null || setupShowing) return false;
+            switch (keyData)
             {
-                BeginInvoke((Action)Close);
-                return;
+                case Keys.Space: TogglePause(); return true;
+                case Keys.Control | Keys.C: CopyFrame(false); return true;
+                case Keys.Control | Keys.O: OpenPicker(); return true;
+                case Keys.Left: SeekBy(-5); return true;
+                case Keys.Right: SeekBy(5); return true;
+                case Keys.Shift | Keys.Left: case Keys.J: SeekBy(-30); return true;
+                case Keys.Shift | Keys.Right: case Keys.L: SeekBy(30); return true;
+                case Keys.PageDown: case Keys.Tab: Jump(+1); return true;
+                case Keys.PageUp: case Keys.Shift | Keys.Tab: Jump(-1); return true;
+                case Keys.OemPeriod: FrameStep(+1); return true;
+                case Keys.Oemcomma: FrameStep(-1); return true;
+                case Keys.Up: NudgeVolume(5); return true;
+                case Keys.Down: NudgeVolume(-5); return true;
+                default: return false;
             }
-            base.WndProc(ref m);
         }
 
-        protected override void OnResize(EventArgs e)
+        // ---------------------------------------------------------------- the heartbeat: gestures, bars, cursor
+        void Tick()
         {
-            base.OnResize(e);
-            bars?.Refit(video.Width, video.Height);
+            if (closing) return;
+            long now = Now;
+            gestures.Tick(now);
+            video.PassThrough();
+            UpdateBars(now);
+            if (saveDue >= 0 && now >= saveDue) { saveDue = -1; st.Save(); }
+        }
+
+        void SaveSoon() => saveDue = Now + 600;
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            gestures.Cancel();
+            anime?.EndCompare();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
+            if (e.Cancel) return;
+            gestures.Cancel();
+            EndBoost();
             closing = true;
+            ticker.Stop();
             setupCts?.Cancel();
+            PopupMenu.CloseCurrent();
             try
             {
-                st.Window = WindowState == FormWindowState.Normal ? Bounds
-                    : new Rectangle(RestoreBounds.X, RestoreBounds.Y, WindowState == FormWindowState.Maximized ? -RestoreBounds.Width : RestoreBounds.Width,
-                                    WindowState == FormWindowState.Maximized ? -RestoreBounds.Height : RestoreBounds.Height);
+                SaveWindow();
                 if (player != null) { st.Volume = (int)Math.Round(player.State.Volume); st.Muted = player.State.Muted; }
                 if (anime != null) st.Anime4K = anime.Mode;
                 st.Save();
             }
             catch (Exception ex) { Log.Crash(ex); }
+            topWin.SetShown(this, false, true);
+            barWin.SetShown(this, false, true);
             KeepAwake.Set(false);
             Log.Safe(() => smtc?.Dispose());
             Log.Safe(() => player?.Dispose());
@@ -409,8 +531,23 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { setupAnim.Dispose(); toast.Dispose(); }
+            if (disposing) { setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); topWin.Dispose(); barWin.Dispose(); }
             base.Dispose(disposing);
         }
+
+        // what the window tests look at
+        public BottomBar BarForTest => bar;
+        public TopBar TopForTest => top;
+        public VideoHost VideoForTest => video;
+        public OverlayWindow BarWindowForTest => barWin;
+        public OverlayWindow TopWindowForTest => topWin;
+        public bool FullscreenForTest => fullscreen;
+        public bool MiniForTest => miniMode;
+        public void VideoDownForTest(MouseButtons b, int clicks) => VideoDown(b, new Point(10, 80), clicks);
+        public void VideoUpForTest(MouseButtons b) => VideoUp(b);
+        public void ToggleFullscreenForTest() => ToggleFullscreen();
+        public void ToggleMaximizeForTest() => ToggleMaximize();
+        public void SetPinForTest(bool pinned, bool mini) => SetPin(pinned, mini);
+        public void ApplySettingsForTest() => ApplySettings();
     }
 }

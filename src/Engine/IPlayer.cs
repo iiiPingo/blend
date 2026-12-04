@@ -23,11 +23,21 @@ namespace Blend
     {
         public string Path, Title;
         public bool Paused = true, Idle = true, Eof, Muted;
-        public double Position, Duration, Volume = 100;
+        public double Position, Duration, Volume = 100, Speed = 1;
         public int VideoW, VideoH;
         public readonly List<double> Chapters = new List<double>();
+        public readonly List<MediaTrack> Tracks = new List<MediaTrack>();
         public bool HasFile => !Idle && !string.IsNullOrEmpty(Path);
         public bool Playing => HasFile && !Paused && !Eof;
+    }
+
+    // one entry of mpv's track-list
+    sealed class MediaTrack
+    {
+        public int Id;
+        public string Type, Title, Lang, Codec;     // Type: video | audio | sub
+        public bool Selected, External, Default, Forced;
+        public bool IsAss => Codec != null && (Codec.Equals("ass", System.StringComparison.OrdinalIgnoreCase) || Codec.Equals("ssa", System.StringComparison.OrdinalIgnoreCase));
     }
 
     // one frame as mpv hands it over: bgr0, top-down

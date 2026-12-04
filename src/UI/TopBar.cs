@@ -1,0 +1,196 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace Blend
+{
+    // Blend's own title bar, floating over the top of the video: logo, file name, Pin (mini-player / keep on top),
+    // Settings and the window buttons. Empty space drags the window, a double click maximizes.
+    sealed class TopBar : Control
+    {
+        readonly float s;
+        readonly Font fTitle, fIcon, fChrome;
+        readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+        readonly HintWindow hint;
+        string hover, pressed;
+
+        public string Title;                        // null = no video
+        public bool Pinned, Mini, Maximized, Fullscreen;
+
+        public event Action PinToggle, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
+        public event Action<Rectangle> PinMenu;
+        public event Action<int> SizeMove;          // a WM_NCHITTEST code: caption drag or a top resize edge
+        public event Action<string> Pressed;        // any press (closes an open popup)
+
+        public TopBar(float scale)
+        {
+            s = scale;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Height = S(BarHeight);
+            fTitle = Theme.UiSemi(9.5f);
+            fIcon = Theme.Icons(12f);
+            fChrome = Theme.Icons(7.5f);
+            hint = new HintWindow(scale);
+        }
+
+        public const int BarHeight = 44;
+        int S(float v) => (int)Math.Round(v * s);
+
+        public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
+
+        void DoLayout()
+        {
+            hits.Clear();
+            int w = S(46), r = Width;
+            r -= w; hits["close"] = new Rectangle(r, 0, w, Height);
+            if (!Mini) { r -= w; hits["max"] = new Rectangle(r, 0, w, Height); }
+            r -= w; hits["min"] = new Rectangle(r, 0, w, Height);
+            int b = S(36), y = (Height - b) / 2;
+            r -= S(8) + b; hits["settings"] = new Rectangle(r, y, b, b);
+            r -= S(2) + b; hits["pin"] = new Rectangle(r, y, b, b);
+        }
+
+        public Rectangle TitleRect { get { DoLayout(); int x = S(44); return new Rectangle(x, 0, Math.Max(0, hits["pin"].X - S(8) - x), Height); } }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            DoLayout();
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.Bar);
+            if (Theme.Hairline != Color.Empty)
+            {
+                g.SmoothingMode = SmoothingMode.None;
+                using (var p = new Pen(Theme.Hairline)) g.DrawLine(p, 0, Height - 1, Width, Height - 1);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+            }
+            int logo = S(22);
+            Logo.Draw(g, new RectangleF(S(12), (Height - logo) / 2f, logo, logo));
+            TextRenderer.DrawText(g, Title ?? "Blend", fTitle, TitleRect, Title == null ? Theme.Sub : Theme.Text, Ux.L);
+
+            // Pin: Pour / Pulp's button. Off = dim icon, on = accent fill with a dark icon
+            var pr = hits["pin"];
+            var box = Rectangle.Inflate(pr, -S(3), -S(3));
+            if (Pinned) Theme.Fill(g, box, hover == "pin" ? Theme.AccentHover : Theme.Accent, S(8));
+            else if (hover == "pin" || pressed == "pin") Theme.Fill(g, box, pressed == "pin" ? Theme.CardHover : Theme.CardHi, S(8));
+            float ib = S(16);
+            Theme.DrawOnTopIcon(g, new RectangleF(pr.X + (pr.Width - ib) / 2f, pr.Y + (pr.Height - ib) / 2f, ib, ib), Pinned ? Theme.Ink : hover == "pin" ? Theme.Text : Theme.Sub, s);
+
+            var sr = hits["settings"];
+            if (hover == "settings" || pressed == "settings") Theme.Fill(g, Rectangle.Inflate(sr, -S(3), -S(3)), pressed == "settings" ? Theme.CardHover : Theme.CardHi, S(8));
+            Theme.Glyph(g, Theme.GSettings, fIcon, sr, hover == "settings" ? Theme.Text : Theme.Sub);
+
+            Chrome(g, "min", Theme.GMinimize);
+            if (hits.ContainsKey("max")) Chrome(g, "max", Fullscreen ? Theme.GExitFull : Maximized ? Theme.GRestore : Theme.GMaximize);
+            Chrome(g, "close", Theme.GClose);
+        }
+
+        void Chrome(Graphics g, string key, string glyph)
+        {
+            var r = hits[key];
+            bool hot = hover == key || pressed == key;
+            if (hot)
+                using (var b = new SolidBrush(key == "close" ? Theme.CloseRed : pressed == key ? Theme.CardHover : Theme.CardHi)) g.FillRectangle(b, r);
+            Theme.Glyph(g, glyph, fChrome, r, hot ? (key == "close" ? Color.White : Theme.Text) : Theme.Sub);
+        }
+
+        public string Tip(string key)
+        {
+            switch (key)
+            {
+                case "pin": return Pinned ? (Mini ? "Leave the mini-player" : "Stop keeping on top") : "Mini-player, stays on top (right-click for more)";
+                case "settings": return "Settings";
+                case "min": return "Minimize";
+                case "max": return Fullscreen ? "Leave fullscreen" : Maximized ? "Restore" : "Maximize";
+                case "close": return "Close";
+                default: return null;
+            }
+        }
+
+        string HitAt(Point p)
+        {
+            DoLayout();
+            foreach (var kv in hits) if (kv.Value.Contains(p)) return kv.Key;
+            return null;
+        }
+
+        // the resize code for a point on the top edge, or 0
+        public int EdgeAt(Point p)
+        {
+            if (Maximized || Fullscreen || p.Y >= S(5)) return 0;
+            return p.X < S(8) ? Native.HTTOPLEFT : p.X >= Width - S(8) ? Native.HTTOPRIGHT : Native.HTTOP;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int edge = EdgeAt(e.Location);
+            string h = edge != 0 ? null : HitAt(e.Location);
+            Cursor = edge == Native.HTTOPLEFT ? Cursors.SizeNWSE : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW : edge == Native.HTTOP ? Cursors.SizeNS : h != null ? Cursors.Hand : Cursors.Default;
+            if (h != hover)
+            {
+                hover = h;
+                Invalidate();
+                if (h != null) hint.Point(this, hits[h], Tip(h), false); else hint.Cancel();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hint.Cancel();
+            if (hover != null) { hover = null; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            hint.Cancel();
+            int edge = EdgeAt(e.Location);
+            string h = edge != 0 ? null : HitAt(e.Location);
+            Pressed?.Invoke(h);
+            if (e.Button == MouseButtons.Right) { if (h == "pin") PinMenu?.Invoke(hits["pin"]); return; }
+            if (e.Button != MouseButtons.Left) return;
+            if (edge != 0) { SizeMove?.Invoke(edge); return; }
+            if (h == null)
+            {
+                if (e.Clicks >= 2) { if (!Mini) MaximizeToggle?.Invoke(); }
+                else SizeMove?.Invoke(Native.HTCAPTION);
+                return;
+            }
+            pressed = h;
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            string was = pressed;
+            pressed = null;
+            Invalidate();
+            if (e.Button != MouseButtons.Left || was == null || was != HitAt(e.Location)) return;
+            switch (was)
+            {
+                case "pin": PinToggle?.Invoke(); break;
+                case "settings": OpenSettings?.Invoke(); break;
+                case "min": Minimize?.Invoke(); break;
+                case "max": MaximizeToggle?.Invoke(); break;
+                case "close": CloseWindow?.Invoke(); break;
+            }
+        }
+
+        // the window moved or the bar is going away: no leftover hint or highlight
+        public void Calm() { hint.Cancel(); hover = pressed = null; Invalidate(); }
+
+        // offscreen pictures: draw a button as hovered
+        public void HoverForTest(string key) { hover = key; Invalidate(); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { hint.Dispose(); fTitle.Dispose(); fIcon.Dispose(); fChrome.Dispose(); }
+            base.Dispose(disposing);
+        }
+    }
+}

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -46,6 +47,8 @@ namespace Blend
             { "target-colorspace-hint", "yes" },
             { "screenshot-format", "png" },
             { "sub-auto", "fuzzy" },
+            { "sub-ass-override", "no" },        // styled .ASS typesetting stays as written (Force style on .ASS changes this)
+            { "sub-use-margins", "yes" },        // plain subtitles can sit in the black bars
             { "ytdl", "no" },
         };
 
@@ -82,7 +85,7 @@ namespace Blend
             catch (Exception ex) { Log.Crash(ex); error = ex.Message; return null; }
         }
 
-        enum Prop : ulong { Pause = 1, Position, Duration, Title, Path, Volume, Mute, Eof, Idle, DW, DH, Chapters }
+        enum Prop : ulong { Pause = 1, Position, Duration, Title, Path, Volume, Mute, Eof, Idle, DW, DH, Chapters, Speed, Tracks }
 
         void ObserveAll()
         {
@@ -98,6 +101,11 @@ namespace Blend
             LibMpv.Observe(ctx, (ulong)Prop.DW, "dwidth", LibMpv.FmtInt64);
             LibMpv.Observe(ctx, (ulong)Prop.DH, "dheight", LibMpv.FmtInt64);
             LibMpv.Observe(ctx, (ulong)Prop.Chapters, "chapter-list/count", LibMpv.FmtInt64);
+            LibMpv.Observe(ctx, (ulong)Prop.Speed, "speed", LibMpv.FmtDouble);
+            // no value wanted, just the nudge: the list is read again when tracks appear or the picked one changes
+            LibMpv.Observe(ctx, (ulong)Prop.Tracks, "track-list", LibMpv.FmtNone);
+            LibMpv.Observe(ctx, (ulong)Prop.Tracks, "aid", LibMpv.FmtNone);
+            LibMpv.Observe(ctx, (ulong)Prop.Tracks, "sid", LibMpv.FmtNone);
         }
 
         void EventLoop()
@@ -131,6 +139,11 @@ namespace Blend
             IntPtr v = Marshal.ReadIntPtr(data, IntPtr.Size * 2);
             bool has = format != LibMpv.FmtNone && v != IntPtr.Zero;
             var s = State;
+            // lists are read before taking the lock: asking mpv while holding it could stall the window thread
+            List<double> chapters = null;
+            List<MediaTrack> tracks = null;
+            if (id == Prop.Chapters) chapters = ReadChapters(has ? Marshal.ReadInt64(v) : 0);
+            else if (id == Prop.Tracks) tracks = ReadTracks(n => LibMpv.GetProperty(ctx, n));
             lock (s)
                 switch (id)
                 {
@@ -145,16 +158,40 @@ namespace Blend
                     case Prop.Idle: s.Idle = has && Marshal.ReadInt32(v) != 0; break;
                     case Prop.DW: s.VideoW = has ? (int)Marshal.ReadInt64(v) : 0; break;
                     case Prop.DH: s.VideoH = has ? (int)Marshal.ReadInt64(v) : 0; break;
-                    case Prop.Chapters:
-                        s.Chapters.Clear();
-                        long n = has ? Marshal.ReadInt64(v) : 0;
-                        for (int i = 0; i < n && i < 500; i++)
-                            if (double.TryParse(LibMpv.GetProperty(ctx, "chapter-list/" + i + "/time"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t)) s.Chapters.Add(t);
-                        break;
+                    case Prop.Chapters: s.Chapters.Clear(); s.Chapters.AddRange(chapters); break;
+                    case Prop.Speed: if (has) s.Speed = Dbl(v); break;
+                    case Prop.Tracks: s.Tracks.Clear(); s.Tracks.AddRange(tracks); break;
                 }
             // one post at a time: the UI reads the newest state when it runs
             if (Interlocked.Exchange(ref statePosted, 1) == 0)
                 Post(() => { Interlocked.Exchange(ref statePosted, 0); StateChanged?.Invoke(); });
+        }
+
+        List<double> ReadChapters(long count)
+        {
+            var list = new List<double>();
+            for (int i = 0; i < count && i < 500; i++)
+                if (double.TryParse(LibMpv.GetProperty(ctx, "chapter-list/" + i + "/time"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t)) list.Add(t);
+            return list;
+        }
+
+        // mpv's track-list through plain property reads (pure over the reader, tested)
+        public static List<MediaTrack> ReadTracks(Func<string, string> get)
+        {
+            var list = new List<MediaTrack>();
+            if (!int.TryParse(get("track-list/count"), out int count)) return list;
+            for (int i = 0; i < count && i < 200; i++)
+            {
+                string k = "track-list/" + i + "/";
+                if (!int.TryParse(get(k + "id"), out int id)) continue;
+                list.Add(new MediaTrack
+                {
+                    Id = id, Type = get(k + "type"), Title = get(k + "title"), Lang = get(k + "lang"), Codec = get(k + "codec"),
+                    Selected = get(k + "selected") == "yes", External = get(k + "external") == "yes",
+                    Default = get(k + "default") == "yes", Forced = get(k + "forced") == "yes",
+                });
+            }
+            return list;
         }
 
         static double Dbl(IntPtr p) => BitConverter.Int64BitsToDouble(Marshal.ReadInt64(p));

@@ -1,0 +1,181 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace Blend
+{
+    // Offscreen pictures for looking over UI changes. The video is a painted stand-in; the bars and popups are the
+    // real controls, placed with the same layout the window uses.
+    static partial class Test
+    {
+        const float Dpi = 1.25f;
+
+        static void Render(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            foreach (var mode in new[] { ThemeMode.Dark, ThemeMode.Oled })
+            {
+                Theme.SetMode(mode);
+                string t = Theme.ModeName(mode);
+                var chapters = new List<double> { 0, 90, 600, 1300 };
+
+                using (var bar = new BottomBar(Dpi) { HasFile = true, Paused = false, Position = 754, Duration = 1440, Volume = 120, Anime4K = Anime4KMode.HQ, Chapters = chapters })
+                using (var top = new TopBar(Dpi) { Title = "[Group] Frieren - 12 (BD 1080p).mkv" })
+                {
+                    top.HoverForTest("settings");
+                    Scene(dir, t + "-player.png", new Size(1400, 788), top, bar);
+                    top.HoverForTest(null);
+                    top.Pinned = true;
+                    bar.Anime4K = Anime4KMode.Balanced; bar.Comparing = true; bar.BlackBars = true; bar.Paused = true; bar.Speed = 1.5; bar.Volume = 100;
+                    bar.HoverForTest("seek", 520);
+                    Scene(dir, t + "-player-compare.png", new Size(1100, 620), top, bar);
+                    bar.HoverForTest(null);
+                    bar.Comparing = false; bar.Speed = 1; top.Mini = true; bar.BlackBars = false;
+                    Scene(dir, t + "-mini.png", new Size(480, 270), top, bar);
+                    Scene(dir, t + "-mini-smallest.png", new Size(340, 200), top, bar);
+                }
+                using (var bar = new BottomBar(Dpi))
+                using (var top = new TopBar(Dpi))
+                    Scene(dir, t + "-empty.png", new Size(900, 540), top, bar, blank: true);
+
+                var sv = new SetupView(Dpi) { Size = new Size(700, 420) };
+                sv.Show(new SetupProgress { Text = "Getting the player engine", Fraction = 0.42, Bytes = 13 * 1048576, Total = 31 * 1048576 });
+                Snap(sv, dir, t + "-setup.png");
+                var sf = new SetupView(Dpi) { Size = new Size(700, 420) };
+                sf.Fail("Couldn't download what Blend needs (The remote name could not be resolved). Check your connection and try again.");
+                Snap(sf, dir, t + "-setup-error.png");
+                var toast = new Toast(Dpi);
+                toast.Prepare("Upscaled frame copied");
+                Snap(toast, dir, t + "-toast.png");
+                var st = new Settings { SubLang = "eng,en", AudioLang = "jpn,ja" };
+                bool reg = mode == ThemeMode.Oled;
+                Snap(new SettingsForm(Dpi, st, () => reg, on => { }, () => { }), dir, t + "-settings.png");
+
+                if (OnHiddenDesktop) Popups(dir, t);
+                else Say("popup pictures skipped: run through DeskRun.exe");
+            }
+            Say("rendered into " + dir);
+        }
+
+        // the popups come from a real window with a stand-in player (hidden desktop only)
+        static void Popups(string dir, string t)
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            KeepAwake.SetOverride = flags => 0;
+            var fake = new FakePlayer();
+            var st = new Settings { Window = new Rectangle(60, 40, 1200, 720) };
+            using (var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => true })
+            {
+                f.Show(); Pump(150);
+                fake.State.Path = @"C:\v\a.mkv"; fake.State.Idle = false; fake.State.Duration = 1440;
+                fake.State.Tracks.Add(new MediaTrack { Id = 1, Type = "audio", Lang = "jpn", Codec = "flac", Selected = true });
+                fake.State.Tracks.Add(new MediaTrack { Id = 2, Type = "audio", Lang = "eng", Codec = "aac" });
+                fake.State.Tracks.Add(new MediaTrack { Id = 1, Type = "sub", Lang = "eng", Title = "Full subtitles", Codec = "ass", Selected = true });
+                fake.State.Tracks.Add(new MediaTrack { Id = 2, Type = "sub", Lang = "eng", Title = "Signs & Songs", Codec = "ass" });
+                fake.State.Tracks.Add(new MediaTrack { Id = 3, Type = "sub", Lang = "ara", Codec = "subrip", External = true });
+                fake.Raise(); Pump(50);
+                fake.Props["sub-delay"] = "0.2"; fake.Props["audio-delay"] = "0";
+                MainForm.PageTurn none = (rows, keep) => { };
+                void Popup(string name, List<PopupItem> rows, int width, int hover = -1)
+                {
+                    var m = new PopupMenu(Dpi, rows, 20, (int)(width * Dpi));
+                    m.HoverIndexForTest = hover;
+                    Snap(m, dir, t + "-popup-" + name + ".png");
+                }
+                Popup("audio", f.AudioPage(none, null), 280);
+                Popup("subs", f.SubsPage(none, null), 290, 2);
+                st.Subs.Box = true; st.Subs.Color = "#FFE96B"; st.Subs.Position = 124;
+                Popup("style", f.StylePage(none, () => { }), 290);
+                Popup("fonts", f.FontPage(none, () => { }).Take(12).ToList(), 290);
+                Popup("speed", f.SpeedPage(none, null), 160);
+                Popup("more", f.MorePage(none), 290, 4);
+                Popup("pin", f.PinPage(), 220);
+                f.Close(); Pump(60);
+            }
+            KeepAwake.SetOverride = null;
+        }
+
+        static void Scene(string dir, string name, Size logical, TopBar top, BottomBar bar, bool blank = false)
+        {
+            var area = new Rectangle(0, 0, (int)(logical.Width * Dpi), (int)(logical.Height * Dpi));
+            MainForm.OverlayLayout(area, Dpi, out var tr, out var br);
+            top.Size = tr.Size; bar.Size = br.Size;
+            using (var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Black);
+                    if (!blank) Picture(g, area);
+                    Layer(g, top, tr, 0.94f, 0);
+                    Layer(g, bar, br, 0.96f, 8 * Dpi);
+                }
+                bmp.Save(Path.Combine(dir, name), ImageFormat.Png);
+            }
+        }
+
+        // a stand-in frame: a dusk sky, hills and a subtitle line, letterboxed
+        static void Picture(Graphics g, Rectangle area)
+        {
+            var r = new RectangleF(0, area.Height * 0.09f, area.Width, area.Height * 0.82f);
+            using (var b = new LinearGradientBrush(r, Color.FromArgb(70, 96, 150), Color.FromArgb(236, 160, 128), 90f)) g.FillRectangle(b, r);
+            using (var b = new SolidBrush(Color.FromArgb(255, 226, 190))) g.FillEllipse(b, r.Width * 0.68f, r.Y + r.Height * 0.2f, r.Height * 0.22f, r.Height * 0.22f);
+            using (var b = new SolidBrush(Color.FromArgb(52, 62, 86)))
+                g.FillClosedCurve(b, new[] { new PointF(0, r.Bottom), new PointF(0, r.Y + r.Height * 0.66f), new PointF(r.Width * 0.28f, r.Y + r.Height * 0.52f), new PointF(r.Width * 0.55f, r.Y + r.Height * 0.74f), new PointF(r.Width * 0.82f, r.Y + r.Height * 0.6f), new PointF(r.Width, r.Y + r.Height * 0.72f), new PointF(r.Width, r.Bottom) }, FillMode.Winding, 0.3f);
+        }
+
+        // a bar as the window composites it: its own opacity, rounded when it floats
+        static void Layer(Graphics g, Control c, Rectangle at, float opacity, float radius)
+        {
+            var h = c.Handle;
+            using (var bmp = new Bitmap(at.Width, at.Height))
+            {
+                c.DrawToBitmap(bmp, new Rectangle(0, 0, at.Width, at.Height));
+                using (var ia = new ImageAttributes())
+                using (var tex = new Bitmap(at.Width, at.Height, PixelFormat.Format32bppArgb))
+                {
+                    ia.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
+                    using (var tg = Graphics.FromImage(tex)) tg.DrawImage(bmp, new Rectangle(0, 0, at.Width, at.Height), 0, 0, at.Width, at.Height, GraphicsUnit.Pixel, ia);
+                    if (radius <= 0) { g.DrawImageUnscaled(tex, at.Location); return; }
+                    using (var path = Theme.Round(at, radius))
+                    using (var brush = new TextureBrush(tex))
+                    {
+                        brush.TranslateTransform(at.X, at.Y);
+                        g.FillPath(brush, path);
+                        using (var pen = new Pen(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border)) g.DrawPath(pen, path);
+                    }
+                }
+            }
+        }
+
+        // every child needs a handle or DrawToBitmap skips it (nothing is shown)
+        static void Handles(Control c) { var h = c.Handle; foreach (Control k in c.Controls) Handles(k); }
+
+        // DrawToBitmap without ever showing a window; for a window only its inside is kept
+        static void Snap(Control c, string dir, string name)
+        {
+            using (c)
+            {
+                if (c is Form f) { f.ShowInTaskbar = false; f.Opacity = 0; }
+                Handles(c);
+                using (var bmp = new Bitmap(Math.Max(1, c.Width), Math.Max(1, c.Height)))
+                {
+                    c.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                    var inside = new Rectangle(0, 0, bmp.Width, bmp.Height);
+                    if (c is Form w && w.FormBorderStyle != FormBorderStyle.None)
+                    {
+                        var o = w.PointToScreen(Point.Empty);
+                        inside = Rectangle.Intersect(inside, new Rectangle(o.X - w.Left, o.Y - w.Top, w.ClientSize.Width, w.ClientSize.Height));
+                    }
+                    using (var cut = bmp.Clone(inside, PixelFormat.Format32bppArgb)) cut.Save(Path.Combine(dir, name), ImageFormat.Png);
+                }
+            }
+        }
+    }
+}

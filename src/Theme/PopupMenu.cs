@@ -7,46 +7,86 @@ using System.Drawing.Text;
 using System.Linq;
 using System.Windows.Forms;
 
-// Copied from Minibar (DimmingUi.cs PopupMenu): rounded custom-drawn popup instead of a boxy ContextMenuStrip.
+// Grew from Minibar (DimmingUi.cs PopupMenu): rounded custom-drawn popup instead of a boxy ContextMenuStrip.
 namespace Blend
 {
+    enum PopupKind { Item, Link, Back, Header, Separator, Note, Toggle, Stepper, Slider, Swatches }
+
     sealed class PopupItem
     {
+        public PopupKind Kind = PopupKind.Item;
         public string Text;
+        public string Detail;                 // dim text on the right (codec, current value)
         public bool Selected;
+        public bool KeepOpen;                 // picking it leaves the popup up
         public Action Click;
+
+        public Func<bool> On;                 // Toggle
+        public Func<string> Value;            // Stepper / Slider: the value as shown
+        public Action Minus, Plus, Reset;     // Stepper
+        public Func<bool> CanReset;
+        public string MinusText, PlusText;
+        public double Min, Max, Step = 1;     // Slider
+        public Func<double> Number;
+        public Action<double> SetNumber;
+        public Color[] Colors;                // Swatches
+        public Func<Color> Picked;
+        public Action<Color> Pick;
+
+        public bool Focusable => Kind != PopupKind.Header && Kind != PopupKind.Separator && Kind != PopupKind.Note;
+
+        public static PopupItem Header(string text) => new PopupItem { Kind = PopupKind.Header, Text = text };
+        public static PopupItem Line() => new PopupItem { Kind = PopupKind.Separator };
+        public static PopupItem Note(string text) => new PopupItem { Kind = PopupKind.Note, Text = text };
+        public static PopupItem Back(string title, Action back) => new PopupItem { Kind = PopupKind.Back, Text = title, Click = back };
+        public static PopupItem Link(string text, string detail, Action open) => new PopupItem { Kind = PopupKind.Link, Text = text, Detail = detail, Click = open };
+        public static PopupItem Switch(string text, Func<bool> on, Action flip) => new PopupItem { Kind = PopupKind.Toggle, Text = text, On = on, Click = flip };
+        public static PopupItem Stepper(string text, Func<string> value, string minusText, string plusText, Action minus, Action plus, Action reset, Func<bool> canReset) =>
+            new PopupItem { Kind = PopupKind.Stepper, Text = text, Value = value, MinusText = minusText, PlusText = plusText, Minus = minus, Plus = plus, Reset = reset, CanReset = canReset };
+        public static PopupItem Slider(string text, double min, double max, double step, Func<double> get, Action<double> set, Func<string> value) =>
+            new PopupItem { Kind = PopupKind.Slider, Text = text, Min = min, Max = max, Step = step, Number = get, SetNumber = set, Value = value };
+        public static PopupItem Swatches(string text, Color[] colors, Func<Color> picked, Action<Color> pick) =>
+            new PopupItem { Kind = PopupKind.Swatches, Text = text, Colors = colors, Picked = picked, Pick = pick };
     }
 
-    // Modern rounded popup dropdown replacing boxy ContextMenuStrip: matches Dark/OLED/Light themes,
-    // embedded Lexend font, pill hover rows, hand-drawn accent checkmark, SmoothScroller, keyboard + 100ms fade.
+    // Custom-drawn popup: rounded, embedded Lexend, pill hover rows, hand-drawn accent checkmark, SmoothScroller,
+    // keyboard and a 100 ms fade. Besides plain rows it holds toggles, steppers, sliders and colour swatches, and
+    // SetItems swaps pages in place (Subtitles -> Style -> Font) without the popup jumping around.
     sealed class PopupMenu : Form
     {
         static PopupMenu current;
         static Control lastClosedOwner;
         static string lastClosedTrigger;
-        static long lastClosedMs = long.MinValue / 2;
+        static long lastClosedMs = long.MinValue / 2, anyClosedMs = long.MinValue / 2;
         static readonly Stopwatch popupClock = Stopwatch.StartNew();
 
         readonly float s;
-        readonly List<PopupItem> items;
-        readonly Font fItem, fSel;
+        List<PopupItem> items = new List<PopupItem>();
+        readonly Font fItem, fSel, fSmall, fIcon;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
+        readonly int maxHeight, minWidth;
         Control ownerCtrl;
         string triggerId;
-        int hover = -1, keyIdx = -1;
+        Rectangle anchor;                      // screen rect the popup hangs from
+        bool opensAbove;
+
+        /// <summary>Open upward whenever there is room, as the player's bottom bar needs.</summary>
+        public bool PreferAbove;
+        int hover = -1, keyIdx = -1, dragRow = -1;
+        string hotPart;                        // "minus" / "plus" / "reset" / "c3" inside the hovered row
         bool closing, allowDeactivateClose = true;
 
         int S(float v) => (int)Math.Round(v * s);
         int Pad => S(6);
-        int RowH => S(32);
-        int ContentH => Pad * 2 + items.Count * RowH;
+        int ContentH => Pad * 2 + items.Sum(RowHeight);
         bool Scrollable => ContentH > Height;
 
         public PopupMenu(float scale, IEnumerable<PopupItem> entries, int maxVisibleRows = 9, int minWidthPx = 0)
         {
             s = scale;
-            items = entries != null ? new List<PopupItem>(entries) : new List<PopupItem>();
+            maxHeight = Pad * 2 + maxVisibleRows * S(32);
+            minWidth = minWidthPx;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -57,23 +97,8 @@ namespace Blend
 
             fItem = Theme.Ui(9.5f);
             fSel = Theme.UiSemi(9.5f);
-
-            int maxTw = S(64);
-            using (var g = CreateGraphics())
-            {
-                foreach (var it in items)
-                {
-                    int w = TextRenderer.MeasureText(g, it.Text ?? "", it.Selected ? fSel : fItem,
-                        new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-                    if (w > maxTw) maxTw = w;
-                }
-            }
-
-            int shownRows = Math.Max(1, Math.Min(items.Count, maxVisibleRows));
-            int h = Pad * 2 + shownRows * RowH;
-            bool needScroll = items.Count > maxVisibleRows;
-            int wPx = Math.Max(minWidthPx, maxTw + S(52) + (needScroll ? S(10) : 0));
-            ClientSize = new Size(wPx, h);
+            fSmall = Theme.Ui(8.5f);
+            fIcon = Theme.Icons(8f);
 
             sc = new SmoothScroller(this, () => ContentH - Height) { S = v => S(v) };
             fade.Tick += (o, e) =>
@@ -82,19 +107,88 @@ namespace Blend
                 if (next >= 1.0) { next = 1.0; fade.Stop(); }
                 Opacity = next;
             };
-
-            keyIdx = items.FindIndex(x => x.Selected);
-            if (keyIdx >= 0 && needScroll)
-            {
-                int targetScroll = keyIdx * RowH - (h - RowH) / 2 + Pad;
-                sc.JumpTo(targetScroll);
-            }
             BackColor = Theme.Bg;
+            Load_(entries, true);
         }
+
+        // swap the rows (a sub page, or back). keepScroll: the same page rebuilt
+        public void SetItems(IEnumerable<PopupItem> entries, bool keepScroll = false)
+        {
+            int at = sc.Value;
+            Load_(entries, !keepScroll);
+            if (keepScroll) sc.JumpTo(at);
+            Place();
+            Invalidate();
+        }
+
+        void Load_(IEnumerable<PopupItem> entries, bool toSelection)
+        {
+            items = entries != null ? entries.Where(x => x != null).ToList() : new List<PopupItem>();
+            hover = dragRow = -1;
+            hotPart = null;
+            int widest = S(64);
+            foreach (var it in items)
+            {
+                if (it.Kind == PopupKind.Note || it.Kind == PopupKind.Separator) continue;
+                int w = Measure(it.Text, it.Selected ? fSel : fItem);
+                if (!string.IsNullOrEmpty(it.Detail)) w += Measure(it.Detail, fSmall) + S(18);
+                if (it.Kind == PopupKind.Toggle) w += S(40);
+                if (w > widest) widest = w;
+            }
+            int width = Math.Max(minWidth, widest + S(60));
+            int content = Pad * 2 + items.Sum(i => RowHeight(i, width));
+            ClientSize = new Size(width, Math.Max(Pad * 2 + S(32), Math.Min(content, maxHeight)));
+            keyIdx = items.FindIndex(x => x.Selected && x.Focusable);
+            sc.JumpTo(0);
+            if (toSelection && keyIdx >= 0 && content > Height) sc.JumpTo(RowTop(keyIdx) - (Height - RowHeight(items[keyIdx])) / 2);
+        }
+
+        int Measure(string text, Font f) => TextRenderer.MeasureText(text ?? "", f, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+
+        int RowHeight(PopupItem it) => RowHeight(it, Width);
+
+        int RowHeight(PopupItem it, int width)
+        {
+            switch (it.Kind)
+            {
+                case PopupKind.Header: return S(28);
+                case PopupKind.Back: return S(34);
+                case PopupKind.Separator: return S(11);
+                case PopupKind.Toggle: return S(34);
+                case PopupKind.Stepper: return S(66);
+                case PopupKind.Slider: return S(48);
+                case PopupKind.Swatches: return S(58);
+                case PopupKind.Note:
+                    return TextRenderer.MeasureText(it.Text ?? "", fSmall, new Size(Math.Max(S(80), width - Pad * 2 - S(24)), int.MaxValue),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + S(8);
+                default: return S(32);
+            }
+        }
+
+        int RowTop(int idx)
+        {
+            int y = Pad;
+            for (int i = 0; i < idx; i++) y += RowHeight(items[i]);
+            return y;
+        }
+
+        // the row's rectangle on screen right now
+        Rectangle RowRect(int idx) => new Rectangle(Pad, RowTop(idx) - sc.Value, Width - Pad * 2 - (Scrollable ? S(8) : 0), RowHeight(items[idx]));
+
+        // ---------------------------------------------------------------- open / close
+        public static bool IsOpen => current != null && !current.closing && !current.IsDisposed;
+        public static PopupMenu Current => IsOpen ? current : null;
+        public static bool JustClosed(int ms = 280) => popupClock.ElapsedMilliseconds - anyClosedMs < ms;
 
         public static void CloseCurrent()
         {
             if (current != null && !current.IsDisposed) current.CloseMenu();
+        }
+
+        // a press somewhere on a bar: close the popup unless this is its own button (the click then toggles it)
+        public static void CloseUnless(Control owner, string trigger)
+        {
+            if (IsOpen && (current.ownerCtrl != owner || current.triggerId != trigger)) current.CloseMenu();
         }
 
         public static bool ShouldSwallowTrigger(Control owner, string trigger, long? nowMs = null, int windowMs = 280)
@@ -130,6 +224,7 @@ namespace Blend
         public int HoverIndexForTest { get => hover; set { hover = value; Invalidate(); } }
         public int KeyIndexForTest => keyIdx;
         public int ScrollValueForTest => sc.Value;
+        public Rectangle RowRectForTest(int idx) => RowRect(idx);
 
         public void DisableAutoCloseForTest() { allowDeactivateClose = false; }
 
@@ -167,22 +262,31 @@ namespace Blend
             triggerId = trigger;
             lastClosedOwner = null;
             lastClosedTrigger = null;
-            var screenAnchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
-            var wa = Screen.FromRectangle(screenAnchor).WorkingArea;
+            anchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
+            var wa = Screen.FromRectangle(anchor).WorkingArea;
             int gap = S(5);
-            int x = Math.Max(wa.Left + gap, Math.Min(screenAnchor.Left, wa.Right - Width - gap));
-            int y = screenAnchor.Bottom + gap;
-            if (y + Height > wa.Bottom - gap && screenAnchor.Top - gap - Height >= wa.Top + gap)
-                y = screenAnchor.Top - gap - Height;
-            else if (y + Height > wa.Bottom - gap)
-                y = Math.Max(wa.Top + gap, wa.Bottom - Height - gap);
-
-            Location = new Point(x, y);
+            opensAbove = PreferAbove && anchor.Top - gap - Height >= wa.Top + gap
+                || anchor.Bottom + gap + Height > wa.Bottom - gap || anchor.Top > wa.Top + wa.Height / 2;
+            Place();
+            // owned by the window it came from (the main window for the floating bars), so closing hands focus back there
+            var form = owner?.FindForm();
+            if (form != null) Owner = form is OverlayWindow ? form.Owner : form;
             Opacity = 0;
             Show();
             Activate();
             Focus();
             fade.Start();
+        }
+
+        void Place()
+        {
+            if (anchor.IsEmpty) return;
+            var wa = Screen.FromRectangle(anchor).WorkingArea;
+            int gap = S(5);
+            int x = Math.Max(wa.Left + gap, Math.Min(anchor.Left, wa.Right - Width - gap));
+            int y = opensAbove ? anchor.Top - gap - Height : anchor.Bottom + gap;
+            y = Math.Max(wa.Top + gap, Math.Min(y, wa.Bottom - Height - gap));
+            Location = new Point(x, y);
         }
 
         public void ShowForTest(int hoverIndex = -1)
@@ -199,6 +303,7 @@ namespace Blend
             if (closing || IsDisposed) return;
             closing = true;
             if (current == this) current = null;
+            anyClosedMs = popupClock.ElapsedMilliseconds;
             if (ownerCtrl != null && !string.IsNullOrEmpty(triggerId))
             {
                 lastClosedOwner = ownerCtrl;
@@ -216,18 +321,52 @@ namespace Blend
                 BeginInvoke((Action)(() => CloseMenu()));
         }
 
+        // ---------------------------------------------------------------- actions
         int ItemAt(Point p)
         {
             if (Scrollable && p.X >= Width - S(12)) return -1;
             if (p.X < Pad || p.X >= Width - Pad) return -1;
-            int idx = (p.Y + sc.Value - Pad) / RowH;
-            return idx >= 0 && idx < items.Count ? idx : -1;
+            int y = Pad - sc.Value;
+            for (int i = 0; i < items.Count; i++)
+            {
+                int h = RowHeight(items[i]);
+                if (p.Y >= y && p.Y < y + h) return items[i].Focusable ? i : -1;
+                y += h;
+            }
+            return -1;
+        }
+
+        Rectangle MinusRect(Rectangle r) => new Rectangle(r.X + S(10), r.Y + S(30), (r.Width - S(28)) / 2, S(28));
+        Rectangle PlusRect(Rectangle r) { var m = MinusRect(r); return new Rectangle(m.Right + S(8), m.Y, m.Width, m.Height); }
+        Rectangle ResetRect(Rectangle r) => new Rectangle(r.Right - S(60), r.Y + S(3), S(50), S(22));
+        Rectangle TrackRect(Rectangle r) => new Rectangle(r.X + S(10), r.Y + S(28), r.Width - S(20), S(16));
+        Rectangle SwatchRect(Rectangle r, int i, int count)
+        {
+            int d = S(22), gap = count > 1 ? Math.Min(S(12), (r.Width - S(20) - count * d) / (count - 1)) : 0;
+            return new Rectangle(r.X + S(10) + i * (d + gap), r.Y + S(28), d, d);
+        }
+
+        string PartAt(int idx, Point p)
+        {
+            if (idx < 0) return null;
+            var it = items[idx];
+            var r = RowRect(idx);
+            if (it.Kind == PopupKind.Stepper)
+            {
+                if (MinusRect(r).Contains(p)) return "minus";
+                if (PlusRect(r).Contains(p)) return "plus";
+                if (it.Reset != null && (it.CanReset?.Invoke() ?? true) && ResetRect(r).Contains(p)) return "reset";
+            }
+            if (it.Kind == PopupKind.Swatches)
+                for (int i = 0; i < it.Colors.Length; i++)
+                    if (Rectangle.Inflate(SwatchRect(r, i, it.Colors.Length), S(4), S(4)).Contains(p)) return "c" + i;
+            return null;
         }
 
         void EnsureVisible(int idx)
         {
             if (idx < 0 || idx >= items.Count) return;
-            int top = Pad + idx * RowH, bot = top + RowH;
+            int top = RowTop(idx), bot = top + RowHeight(items[idx]);
             if (top - sc.Value < Pad) sc.JumpTo(top - Pad);
             else if (bot - sc.Value > Height - Pad) sc.JumpTo(bot - (Height - Pad));
         }
@@ -235,11 +374,55 @@ namespace Blend
         void ActivateItem(int idx)
         {
             if (idx < 0 || idx >= items.Count) return;
-            var act = items[idx].Click;
-            CloseMenu();
-            act?.Invoke();
+            var it = items[idx];
+            var act = it.Click;
+            switch (it.Kind)
+            {
+                case PopupKind.Item:
+                    if (!it.KeepOpen) CloseMenu();
+                    act?.Invoke();
+                    break;
+                case PopupKind.Link:
+                case PopupKind.Back:
+                case PopupKind.Toggle:
+                    act?.Invoke();
+                    break;
+            }
+            if (!closing && !IsDisposed) Invalidate();
         }
 
+        // run a row's action (the tests press rows this way)
+        public void ActivateForTest(int idx) => ActivateItem(idx);
+
+        void Adjust(PopupItem it, int dir)
+        {
+            if (it.Kind == PopupKind.Stepper) (dir < 0 ? it.Minus : it.Plus)?.Invoke();
+            else if (it.Kind == PopupKind.Slider) SetSlider(it, it.Number() + dir * it.Step);
+            else if (it.Kind == PopupKind.Swatches)
+            {
+                int i = Array.FindIndex(it.Colors, c => c.ToArgb() == it.Picked().ToArgb());
+                it.Pick(it.Colors[Math.Max(0, Math.Min(it.Colors.Length - 1, i + dir))]);
+            }
+            Invalidate();
+        }
+
+        void SetSlider(PopupItem it, double v)
+        {
+            v = Math.Round(v / it.Step) * it.Step;
+            v = Math.Max(it.Min, Math.Min(it.Max, v));
+            if (Math.Abs(v - it.Number()) > 1e-9) it.SetNumber(v);
+            Invalidate();
+        }
+
+        void DragSlider(int x)
+        {
+            var it = items[dragRow];
+            var t = TrackRect(RowRect(dragRow));
+            double f = Math.Max(0, Math.Min(1, (x - t.X - S(6)) / (double)Math.Max(1, t.Width - S(12))));
+            SetSlider(it, it.Min + f * (it.Max - it.Min));
+        }
+
+        // ---------------------------------------------------------------- painting
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
@@ -251,31 +434,12 @@ namespace Blend
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, rad);
 
-            int rowW = Width - Pad * 2 - (Scrollable ? S(8) : 0);
             int active = hover >= 0 ? hover : keyIdx;
-            int y = Pad - sc.Value;
             for (int i = 0; i < items.Count; i++)
             {
-                var rr = new Rectangle(Pad, y, rowW, RowH);
-                if (rr.Bottom >= 0 && rr.Top <= Height)
-                {
-                    var it = items[i];
-                    if (i == active)
-                        Theme.Fill(g, rr, Theme.MenuHi, S(6));
-                    else if (it.Selected)
-                        Theme.Fill(g, rr, Color.FromArgb(20, Theme.Accent), S(6));
-
-                    if (it.Selected)
-                    {
-                        float cx = rr.X + S(13), cy = rr.Y + rr.Height / 2f;
-                        using (var pen = new Pen(Theme.Accent, Math.Max(1.6f, s * 1.6f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-                            g.DrawLines(pen, new[] { new PointF(cx - S(4.2f), cy + S(0.4f)), new PointF(cx - S(1.2f), cy + S(3.3f)), new PointF(cx + S(4.4f), cy - S(3.0f)) });
-                    }
-
-                    var tr = Rectangle.FromLTRB(rr.X + S(27), rr.Y, rr.Right - S(10), rr.Bottom);
-                    TextRenderer.DrawText(g, it.Text ?? "", it.Selected ? fSel : fItem, tr, it.Selected ? Theme.Accent : Theme.Text, Ux.L);
-                }
-                y += RowH;
+                var rr = RowRect(i);
+                if (rr.Bottom < 0 || rr.Top > Height) continue;
+                DrawRow(g, items[i], rr, i == active, i == hover);
             }
 
             if (Scrollable)
@@ -289,18 +453,149 @@ namespace Blend
             Theme.Stroke(g, surface, border, rad, Math.Max(1, s));
         }
 
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); sc.MouseDown(e); }
+        void DrawRow(Graphics g, PopupItem it, Rectangle rr, bool active, bool hovered)
+        {
+            // the check mark gets a column only on pages that have a picked row
+            var text = Rectangle.FromLTRB(rr.X + (it.Kind == PopupKind.Back || items.Any(x => x.Selected) ? S(27) : S(10)), rr.Y, rr.Right - S(10), rr.Bottom);
+            var head = new Rectangle(rr.X + S(10), rr.Y + S(2), rr.Width - S(20), S(24));
+            switch (it.Kind)
+            {
+                case PopupKind.Header:
+                    TextRenderer.DrawText(g, it.Text ?? "", fSel, new Rectangle(rr.X + S(10), rr.Y, rr.Width - S(20), rr.Height), Theme.Dim, Ux.L);
+                    return;
+                case PopupKind.Separator:
+                    g.SmoothingMode = SmoothingMode.None;
+                    using (var pen = new Pen(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border)) g.DrawLine(pen, rr.X + S(8), rr.Y + rr.Height / 2, rr.Right - S(8), rr.Y + rr.Height / 2);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    return;
+                case PopupKind.Note:
+                    TextRenderer.DrawText(g, it.Text ?? "", fSmall, new Rectangle(rr.X + S(10), rr.Y + S(2), rr.Width - S(20), rr.Height), Theme.Dim,
+                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                    return;
+                case PopupKind.Back:
+                    if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));
+                    Theme.Glyph(g, Theme.GBack, fIcon, new Rectangle(rr.X + S(4), rr.Y, S(20), rr.Height), Theme.Sub);
+                    TextRenderer.DrawText(g, it.Text ?? "", fSel, text, Theme.Text, Ux.L);
+                    return;
+                case PopupKind.Toggle:
+                    if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));
+                    TextRenderer.DrawText(g, it.Text ?? "", fItem, new Rectangle(rr.X + S(10), rr.Y, rr.Width - S(60), rr.Height), Theme.Text, Ux.L);
+                    Pill(g, new RectangleF(rr.Right - S(46), rr.Y + (rr.Height - S(18)) / 2f, S(36), S(18)), it.On());
+                    return;
+                case PopupKind.Stepper:
+                    {
+                        if (active && !hovered) Theme.Stroke(g, rr, Theme.MenuHi, S(8), Math.Max(1, s));
+                        TextRenderer.DrawText(g, it.Text ?? "", fItem, head, Theme.Text, Ux.L);
+                        bool canReset = it.Reset != null && (it.CanReset?.Invoke() ?? true);
+                        var val = new Rectangle(head.X, head.Y, head.Width - (it.Reset != null ? S(56) : 0), head.Height);
+                        TextRenderer.DrawText(g, it.Value?.Invoke() ?? "", fSel, val, canReset ? Theme.Accent : Theme.Sub, Ux.R);
+                        if (it.Reset != null)
+                        {
+                            var rs = ResetRect(rr);
+                            if (hovered && hotPart == "reset") Theme.Fill(g, rs, Theme.MenuHi, rs.Height / 2f);
+                            TextRenderer.DrawText(g, "Reset", fSmall, rs, canReset ? Theme.Sub : Theme.Dim, Ux.C);
+                        }
+                        StepButton(g, MinusRect(rr), it.MinusText, hovered && hotPart == "minus");
+                        StepButton(g, PlusRect(rr), it.PlusText, hovered && hotPart == "plus");
+                        return;
+                    }
+                case PopupKind.Slider:
+                    {
+                        if (active) Theme.Fill(g, rr, Theme.MenuHi, S(8));
+                        TextRenderer.DrawText(g, it.Text ?? "", fItem, head, Theme.Text, Ux.L);
+                        TextRenderer.DrawText(g, it.Value?.Invoke() ?? "", fSel, head, Theme.Sub, Ux.R);
+                        var t = TrackRect(rr);
+                        var line = new RectangleF(t.X + S(6), t.Y + t.Height / 2f - S(2), t.Width - S(12), S(4));
+                        float f = (float)Math.Max(0, Math.Min(1, (it.Number() - it.Min) / Math.Max(1e-9, it.Max - it.Min)));
+                        Theme.Fill(g, line, Theme.Track, line.Height / 2);
+                        if (f > 0) Theme.Fill(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * f), line.Height), Theme.Accent, line.Height / 2);
+                        Theme.Disc(g, new PointF(line.X + line.Width * f, line.Y + line.Height / 2), S(6), Theme.Text);
+                        return;
+                    }
+                case PopupKind.Swatches:
+                    {
+                        if (active && !hovered) Theme.Stroke(g, rr, Theme.MenuHi, S(8), Math.Max(1, s));
+                        TextRenderer.DrawText(g, it.Text ?? "", fItem, head, Theme.Text, Ux.L);
+                        int picked = it.Picked().ToArgb();
+                        for (int c = 0; c < it.Colors.Length; c++)
+                        {
+                            var sw = SwatchRect(rr, c, it.Colors.Length);
+                            var mid = new PointF(sw.X + sw.Width / 2f, sw.Y + sw.Height / 2f);
+                            bool sel = it.Colors[c].ToArgb() == picked;
+                            if (sel) Theme.Disc(g, mid, sw.Width / 2f + S(3), Theme.Accent);
+                            if (sel) Theme.Disc(g, mid, sw.Width / 2f + S(1), Theme.MenuBack);
+                            Theme.Disc(g, mid, sw.Width / 2f - (sel ? S(1) : hovered && hotPart == "c" + c ? 0 : S(2)), it.Colors[c]);
+                        }
+                        return;
+                    }
+            }
+            if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));
+            else if (it.Selected) Theme.Fill(g, rr, Color.FromArgb(20, Theme.Accent), S(6));
+            if (it.Selected)
+            {
+                float cx = rr.X + S(13), cy = rr.Y + rr.Height / 2f;
+                using (var pen = new Pen(Theme.Accent, Math.Max(1.6f, s * 1.6f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                    g.DrawLines(pen, new[] { new PointF(cx - S(4.2f), cy + S(0.4f)), new PointF(cx - S(1.2f), cy + S(3.3f)), new PointF(cx + S(4.4f), cy - S(3.0f)) });
+            }
+            if (it.Kind == PopupKind.Link)
+            {
+                Theme.Glyph(g, Theme.GChevron, fIcon, new Rectangle(rr.Right - S(22), rr.Y, S(18), rr.Height), Theme.Dim);
+                text.Width -= S(16);
+            }
+            if (!string.IsNullOrEmpty(it.Detail))
+            {
+                int dw = Math.Min(text.Width / 2 + S(30), Measure(it.Detail, fSmall) + S(2));
+                TextRenderer.DrawText(g, it.Detail, fSmall, new Rectangle(text.Right - dw, text.Y, dw, text.Height), Theme.Dim, Ux.R);
+                text.Width -= dw + S(8);
+            }
+            TextRenderer.DrawText(g, it.Text ?? "", it.Selected ? fSel : fItem, text, it.Selected ? Theme.Accent : Theme.Text, Ux.L);
+        }
+
+        void StepButton(Graphics g, Rectangle r, string text, bool hot)
+        {
+            Theme.Fill(g, r, hot ? Theme.CardHover : Theme.Card, S(8));
+            if (Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, S(8), Math.Max(1, s));
+            TextRenderer.DrawText(g, text ?? "", fSel, r, Theme.Text, Ux.C);
+        }
+
+        void Pill(Graphics g, RectangleF pill, bool on)
+        {
+            if (on) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
+            else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
+            float d = on ? S(12) : S(10);
+            float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
+            using (var b = new SolidBrush(on ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+        }
+
+        // ---------------------------------------------------------------- input
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Focus();
+            if (sc.MouseDown(e)) return;
+            int idx = ItemAt(e.Location);
+            if (e.Button == MouseButtons.Left && idx >= 0 && items[idx].Kind == PopupKind.Slider)
+            {
+                dragRow = keyIdx = idx;
+                Capture = true;
+                DragSlider(e.X);
+            }
+        }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (dragRow >= 0) { DragSlider(e.X); return; }
             if (sc.MouseMove(e)) { if (hover != -1) { hover = -1; Invalidate(); } Cursor = Cursors.Default; return; }
             int h = ItemAt(e.Location);
-            if (h != hover)
+            string part = PartAt(h, e.Location);
+            if (h != hover || part != hotPart)
             {
                 hover = h;
+                hotPart = part;
                 if (h >= 0) keyIdx = h;
-                Cursor = h >= 0 ? Cursors.Hand : Cursors.Default;
+                bool clickable = h >= 0 && (part != null || (items[h].Kind != PopupKind.Stepper && items[h].Kind != PopupKind.Swatches));
+                Cursor = clickable ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }
@@ -308,32 +603,60 @@ namespace Blend
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (dragRow >= 0) { dragRow = -1; Capture = false; return; }
             if (sc.MouseUp(e)) return;
             if (e.Button != MouseButtons.Left) return;
             int idx = ItemAt(e.Location);
-            if (idx >= 0) ActivateItem(idx);
+            if (idx < 0) return;
+            var it = items[idx];
+            if (it.Kind == PopupKind.Stepper || it.Kind == PopupKind.Swatches)
+            {
+                string part = PartAt(idx, e.Location);
+                if (part == "minus") it.Minus?.Invoke();
+                else if (part == "plus") it.Plus?.Invoke();
+                else if (part == "reset") it.Reset?.Invoke();
+                else if (part != null) it.Pick(it.Colors[int.Parse(part.Substring(1))]);
+                Invalidate();
+                return;
+            }
+            ActivateItem(idx);
         }
 
-        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); sc.CaptureLost(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != -1) { hover = -1; Cursor = Cursors.Default; Invalidate(); } }
+        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); sc.CaptureLost(); if (!Capture) dragRow = -1; }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != -1) { hover = -1; hotPart = null; Cursor = Cursors.Default; Invalidate(); } }
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(64)); }
 
         protected override bool IsInputKey(Keys k) =>
-            k == Keys.Up || k == Keys.Down || k == Keys.Home || k == Keys.End || base.IsInputKey(k);
+            k == Keys.Up || k == Keys.Down || k == Keys.Left || k == Keys.Right || k == Keys.Home || k == Keys.End || base.IsInputKey(k);
+
+        void MoveKey(int from, int dir)
+        {
+            for (int i = from; i >= 0 && i < items.Count; i += dir)
+                if (items[i].Focusable) { hover = -1; keyIdx = i; EnsureVisible(i); Invalidate(); return; }
+        }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (e.KeyCode == Keys.Escape) { CloseMenu(); e.Handled = true; return; }
+            var back = items.FirstOrDefault(x => x.Kind == PopupKind.Back);
+            if (e.KeyCode == Keys.Escape) { if (back != null) back.Click?.Invoke(); else CloseMenu(); e.Handled = true; return; }
             if (items.Count == 0) return;
-            if (e.KeyCode == Keys.Down) { hover = -1; keyIdx = keyIdx < 0 ? 0 : Math.Min(items.Count - 1, keyIdx + 1); EnsureVisible(keyIdx); Invalidate(); e.Handled = true; }
-            else if (e.KeyCode == Keys.Up) { hover = -1; keyIdx = keyIdx <= 0 ? 0 : keyIdx - 1; EnsureVisible(keyIdx); Invalidate(); e.Handled = true; }
-            else if (e.KeyCode == Keys.Home) { hover = -1; keyIdx = 0; EnsureVisible(keyIdx); Invalidate(); e.Handled = true; }
-            else if (e.KeyCode == Keys.End) { hover = -1; keyIdx = items.Count - 1; EnsureVisible(keyIdx); Invalidate(); e.Handled = true; }
+            int sel = hover >= 0 ? hover : keyIdx;
+            if (e.KeyCode == Keys.Down) { MoveKey(keyIdx < 0 ? 0 : keyIdx + 1, 1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up) { MoveKey(keyIdx <= 0 ? 0 : keyIdx - 1, keyIdx <= 0 ? 1 : -1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Home) { MoveKey(0, 1); e.Handled = true; }
+            else if (e.KeyCode == Keys.End) { MoveKey(items.Count - 1, -1); e.Handled = true; }
+            else if ((e.KeyCode == Keys.Left || e.KeyCode == Keys.Right) && sel >= 0)
+            {
+                var it = items[sel];
+                if (it.Kind == PopupKind.Stepper || it.Kind == PopupKind.Slider || it.Kind == PopupKind.Swatches) Adjust(it, e.KeyCode == Keys.Left ? -1 : 1);
+                else if (e.KeyCode == Keys.Left) back?.Click?.Invoke();
+                else if (it.Kind == PopupKind.Link) ActivateItem(sel);
+                e.Handled = true;
+            }
             else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
             {
-                int idx = hover >= 0 ? hover : keyIdx;
-                if (idx >= 0) ActivateItem(idx);
+                if (sel >= 0) ActivateItem(sel);
                 e.Handled = true;
             }
         }
@@ -347,6 +670,8 @@ namespace Blend
                 sc.Dispose();
                 fItem.Dispose();
                 fSel.Dispose();
+                fSmall.Dispose();
+                fIcon.Dispose();
             }
             base.Dispose(disposing);
         }

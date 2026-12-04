@@ -28,6 +28,7 @@ namespace Blend
         public static Color MenuBack => P.MenuBack;
         public static Color MenuHi => P.MenuHi;
         public static Color Video => Color.Black;     // behind the picture, both themes
+        public static readonly Color CloseRed = Color.FromArgb(196, 43, 28);   // the close button under the mouse
         public static readonly Color Ink = Color.FromArgb(22, 22, 22);   // text on an accent fill
 
         // Blend's own accent is the blue from the family presets; the logo follows whatever is picked
@@ -109,6 +110,20 @@ namespace Blend
             catch { }
         }
 
+        // the main window's edge: square with no border in fullscreen, Windows 11 rounding otherwise
+        public static void WindowEdge(IntPtr h, bool fullscreen)
+        {
+            if (h == IntPtr.Zero) return;
+            try
+            {
+                int corner = fullscreen ? 1 : 0;   // DWMWCP_DONOTROUND : DWMWCP_DEFAULT
+                Dwm(h, 33, ref corner, 4);
+                int border = fullscreen ? unchecked((int)0xFFFFFFFE) : Mode == ThemeMode.Oled ? ColorRef(Hairline) : ColorRef(Border);
+                Dwm(h, 34, ref border, 4);
+            }
+            catch { }
+        }
+
         [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")] static extern int Dwm(IntPtr h, int attr, ref int value, int size);
 
         // ---------------------------------------------------------------- fonts
@@ -122,6 +137,20 @@ namespace Blend
         // Segoe Fluent Icons glyphs
         public const string GPlay = "", GPause = "", GVolume = "", GMute = "", GCamera = "",
             GSettings = "", GCrop = "", GCompare = "", GOpen = "", GRefresh = "", GCheck = "";
+
+        public const string GMinimize = "", GMaximize = "", GRestore = "", GClose = "",
+            GFull = "", GExitFull = "", GAudio = "", GSubs = "", GMore = "", GSkip = "",
+            GBack = "", GChevron = "";
+
+        // Keep on top / mini-player: the same two-window mark Pour and Pulp draw (16-unit grid)
+        public static void DrawOnTopIcon(Graphics g, RectangleF box, Color c, float scale)
+        {
+            float u = Math.Min(box.Width, box.Height) / 16f;
+            float x = box.X + (box.Width - 16 * u) / 2, y = box.Y + (box.Height - 16 * u) / 2;
+            float w = Math.Max(1f, 1.4f * scale);
+            Stroke(g, new RectangleF(x + 5.5f * u, y + 1.5f * u, 9 * u, 9 * u), c, 2 * u, w);
+            Fill(g, new RectangleF(x + 1.5f * u, y + 5.5f * u, 9 * u, 9 * u), c, 2 * u);
+        }
 
         static bool FontExists(string name)
         {
