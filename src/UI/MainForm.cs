@@ -44,7 +44,7 @@ namespace Blend
         readonly AniSkipService aniSkip;
         DiscordRpc discordRpc;
         CancellationTokenSource setupCts, probeCts, thumbCts, seekThumbCts, aniSkipCts;
-        string onlineSkipsPath;
+        string onlineSkipsPath, aniSkipStartedPath, seekThumbsStartedPath;
         List<SkipSegment> onlineSkips = new List<SkipSegment>();
         IPlayer player;
         Anime4KController anime;
@@ -262,10 +262,21 @@ namespace Blend
             // switching between a plain and a styled subtitle track changes where the text may sit
             bool ass = Subtitles.AssSelected(ps);
             if (ass != assTrack) { assTrack = ass; Subtitles.Apply(player, st.Subs); }
-            bar.ActiveSkip = ps.HasFile ? ChapterSkip.At(Segments(), ps.Position)?.Kind : null;
+            var segs = ps.HasFile ? Segments() : new List<SkipSegment>();
+            bar.SkipMarkers = segs;
+            bar.ActiveSkip = ps.HasFile ? ChapterSkip.At(segs, ps.Position)?.Kind : null;
             bar.Invalidate();
             SyncEmptyView();
             TryApplyPendingResume();
+            if (fileLoadedForCurrent && ps.HasFile && !string.IsNullOrEmpty(ps.Path))
+            {
+                if (st.SeekPreview && ps.Duration >= SeekThumbCache.MinDuration &&
+                    !string.Equals(seekThumbsStartedPath, ps.Path, StringComparison.OrdinalIgnoreCase) && seekThumbCts == null)
+                    StartSeekThumbs(ps.Path, ps.Duration);
+                if (st.AniSkip && ps.Duration >= 60 &&
+                    !string.Equals(aniSkipStartedPath, ps.Path, StringComparison.OrdinalIgnoreCase) && aniSkipCts == null)
+                    StartAniSkipLookup(ps.Path, ps.Duration);
+            }
             if (discordRpc != null)
             {
                 string dp, dt; bool dh, dpa; double dpos;
@@ -447,6 +458,7 @@ namespace Blend
             aniSkipCts = null;
             if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
             onlineSkipsPath = null;
+            aniSkipStartedPath = null;
             onlineSkips = new List<SkipSegment>();
         }
 
@@ -454,8 +466,10 @@ namespace Blend
         {
             CancelAniSkip();
             if (closing || PlayerFactory != null || !st.AniSkip || string.IsNullOrEmpty(path) || duration < 60) return;
-            // Chapters stay first: use AniSkip only when the file has no OP/ED chapters
-            if (ChapterSegments().Count > 0) return;
+            aniSkipStartedPath = path;
+            // Chapters stay first: skip lookup only when the file already has BOTH OP and ED chapters
+            var ch = ChapterSegments();
+            if (ch.Any(x => x.Kind == SkipKind.Intro) && ch.Any(x => x.Kind == SkipKind.Outro)) return;
             var cts = new CancellationTokenSource();
             aniSkipCts = cts;
             try
@@ -478,6 +492,7 @@ namespace Blend
             var c = seekThumbCts;
             seekThumbCts = null;
             if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
+            seekThumbsStartedPath = null;
             seekThumbs?.Reset();
         }
 
@@ -485,6 +500,7 @@ namespace Blend
         {
             CancelSeekThumbs();
             if (closing || PlayerFactory != null || !st.SeekPreview || string.IsNullOrEmpty(path) || duration < SeekThumbCache.MinDuration) return;
+            seekThumbsStartedPath = path;
             var cts = new CancellationTokenSource();
             seekThumbCts = cts;
             try
@@ -738,9 +754,8 @@ namespace Blend
         List<SkipSegment> Segments()
         {
             var ch = ChapterSegments();
-            if (ch.Count > 0) return ch;
             if (st.AniSkip && player != null && string.Equals(onlineSkipsPath, player.State.Path, StringComparison.OrdinalIgnoreCase) && onlineSkips.Count > 0)
-                return onlineSkips;
+                return AniSkipService.MergeSegments(ch, onlineSkips);
             return ch;
         }
 

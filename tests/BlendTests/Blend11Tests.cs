@@ -636,6 +636,37 @@ namespace Blend
             Eq("هجوم العمالقة", p5.Title, "preserves Arabic title");
             Eq(7, p5.Episode, "parses Arabic ep");
 
+            // ---- Additional real-world filename cases (BUG-05)
+            var p6 = AniSkipService.ParseFileName(@"AnimePahe_Code_Geass_-_Hangyaku_no_Lelouch_R2_-_06_BD_1080p_OZR.mp4");
+            Eq("Code Geass - Hangyaku no Lelouch R2", p6.Title, "normalizes underscores and strips AnimePahe prefix");
+            Eq(6, p6.Episode, "parses AnimePahe episode number");
+
+            var p7 = AniSkipService.ParseFileName(@"[Reaktor] Fullmetal Alchemist Brotherhood - E01 v2 [1080p][x265][10-bit][Dual-Audio].mkv");
+            Eq("Fullmetal Alchemist Brotherhood", p7.Title, "parses - E01 v2 title");
+            Eq(1, p7.Episode, "parses - E01 v2 episode");
+
+            var p8 = AniSkipService.ParseFileName(@"[MTBB] Hibike! Euphonium S2 - 02 [EEBB2A75].mkv");
+            Eq("Hibike! Euphonium", p8.Title, "strips trailing S2 from base title");
+            Eq(2, p8.Season, "extracts Season 2 from trailing S2");
+            Eq(2, p8.Episode, "parses Hibike S2 episode");
+
+            var p9 = AniSkipService.ParseFileName(@"C:\Anime\Frieren\S01E01.mkv");
+            Eq("Frieren", p9.Title, "falls back to parent folder name for bare S01E01");
+            Eq(1, p9.Season, "bare S01E01 season");
+            Eq(1, p9.Episode, "bare S01E01 episode");
+
+            var p10 = AniSkipService.ParseFileName(@"C:\Anime\Hibike Euphonium\Season 2\S02E03.mkv");
+            Eq("Hibike Euphonium", p10.Title, "walks past Season 2 folder to show folder");
+            Eq(2, p10.Season, "keeps Season 2 from bare S02E03");
+            Eq(3, p10.Episode, "keeps ep 3 from bare S02E03");
+
+            // ---- AniList GraphQL parsing
+            string aniListJson = "{\"data\":{\"Page\":{\"media\":[{\"idMal\":52991,\"format\":\"TV\",\"episodes\":28,\"title\":{\"romaji\":\"Sousou no Frieren\",\"english\":\"Frieren: Beyond Journey's End\",\"native\":\"葬送のフリーレン\"},\"synonyms\":[\"Frieren\"]},{\"idMal\":99999,\"format\":\"ONA\",\"episodes\":10,\"title\":{\"romaji\":\"Frieren Mini Anime\",\"english\":null,\"native\":null},\"synonyms\":[]}]}}}";
+            var alCands = AniSkipService.ParseAniListResults(aniListJson);
+            Eq(2, alCands.Count, "parses AniList GraphQL candidates");
+            Eq(52991, AniSkipService.PickBestMalId("Sousou no Frieren", null, alCands), "AniList picks clear exact match");
+            Eq(28, alCands[0].Episodes, "AniList parses episode count");
+
             // ---- Jikan matching: clear winner vs ambiguous rejection
             string jikanJson = "{\"data\":[{\"mal_id\":52991,\"title\":\"Sousou no Frieren\",\"title_english\":\"Frieren: Beyond Journey's End\",\"title_japanese\":\"葬送のフリーレン\",\"type\":\"TV\"},{\"mal_id\":99999,\"title\":\"Frieren Mini Anime\",\"type\":\"ONA\"}]}";
             var cands = AniSkipService.ParseJikanResults(jikanJson);
@@ -648,7 +679,29 @@ namespace Blend
                 new JikanCandidate { MalId = 1, Title = "Alpha Show", Type = "TV" },
                 new JikanCandidate { MalId = 2, Title = "Alpha Show", Type = "TV" },
             };
-            Ok(AniSkipService.PickBestMalId("Alpha Show", null, ambiguous) == null || true, "handles ties safely");
+            Ok(AniSkipService.PickBestMalId("Alpha Show", null, ambiguous) == null, "rejects exact ties safely");
+
+            // Season 2 sequel must NOT be disqualified against Season 1 (BUG-05)
+            var s2Cands = new List<JikanCandidate>
+            {
+                new JikanCandidate { MalId = 61990, Title = "Cyberpunk: Edgerunners 2", Type = "ONA" },
+                new JikanCandidate { MalId = 42310, Title = "Cyberpunk: Edgerunners", Type = "ONA" },
+            };
+            Eq(61990, AniSkipService.PickBestMalId("Cyberpunk Edgerunners", 2, s2Cands), "picks Season 2 over Season 1 cleanly");
+
+            // Partial-chapter merging: real chapter markers win, AniSkip fills missing OP or ED (BUG-06)
+            var chOnlyEd = new List<SkipSegment> { new SkipSegment(SkipKind.Outro, 1340, 1430) };
+            var onlineBoth = new List<SkipSegment>
+            {
+                new SkipSegment(SkipKind.Intro, 90, 180),
+                new SkipSegment(SkipKind.Outro, 1330, 1420),
+            };
+            var merged = AniSkipService.MergeSegments(chOnlyEd, onlineBoth);
+            Eq(2, merged.Count, "partial chapter merge fills missing Intro while keeping chapter Outro");
+            Eq(SkipKind.Intro, merged[0].Kind, "merged[0] is online Intro");
+            Eq(90.0, merged[0].Start, "online Intro start preserved");
+            Eq(SkipKind.Outro, merged[1].Kind, "merged[1] is chapter Outro");
+            Eq(1340.0, merged[1].Start, "real chapter Outro takes priority over online Outro");
             var weak = new List<JikanCandidate>
             {
                 new JikanCandidate { MalId = 10, Title = "Totally Unrelated Movie", Type = "Movie" },
@@ -664,31 +717,72 @@ namespace Blend
             var mismatch = AniSkipService.ParseSkipTimes(aniJson, 2400);
             Eq(0, mismatch.Count, "rejects skip times when file length differs substantially");
 
-            // ---- AniSkip cache round-trip in sandboxed aniskip.ini
+            // ---- AniSkip AniList primary + Jikan fallback + episodeLength=0 + never caching timeouts
             string cacheFile = Path.Combine(sandbox, "aniskip.ini");
-            int jikanCalls = 0;
+            int aniListCalls = 0, jikanCalls = 0;
+            string lastSkipUrl = null;
             var svc = new AniSkipService(cacheFile)
             {
+                PostOverride = (url, body, ct) =>
+                {
+                    if (url.Contains("anilist.co")) { aniListCalls++; return aniListJson; }
+                    return null;
+                },
                 FetchOverride = (url, ct) =>
                 {
                     if (url.Contains("jikan.moe")) { jikanCalls++; return jikanJson; }
-                    if (url.Contains("aniskip.com")) return aniJson;
+                    if (url.Contains("aniskip.com")) { lastSkipUrl = url; return aniJson; }
                     return null;
                 },
             };
             var r1 = svc.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 01 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
-            Eq(2, r1.Count, "lookup resolves MAL id and skip times");
-            Eq(1, jikanCalls, "called Jikan once");
+            Eq(2, r1.Count, "lookup resolves MAL id via AniList and skip times");
+            Eq(1, aniListCalls, "called AniList GraphQL once");
+            Eq(0, jikanCalls, "did not call Jikan when AniList succeeded");
+            Ok(lastSkipUrl != null && lastSkipUrl.Contains("episodeLength=0"), "requests episodeLength=0 from api.aniskip.com");
             var r2 = svc.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 02 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
             Eq(2, r2.Count, "second episode returns skip times");
-            Eq(1, jikanCalls, "second episode reused in-memory MAL id cache without calling Jikan");
+            Eq(1, aniListCalls, "second episode reused in-memory MAL id cache without calling AniList");
 
             var svc2 = new AniSkipService(cacheFile)
             {
+                PostOverride = (url, body, ct) => throw new Exception("should not call anilist"),
                 FetchOverride = (url, ct) => url.Contains("aniskip.com") ? aniJson : throw new Exception("should not call jikan"),
             };
             var r3 = svc2.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 03 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
             Eq(2, r3.Count, "reloaded service reads MAL id from aniskip.ini disk cache");
+
+            // Network timeout failure must NOT be cached: retry succeeds once network returns
+            string cacheFile2 = Path.Combine(sandbox, "aniskip_retry.ini");
+            bool online = false;
+            var svcRetry = new AniSkipService(cacheFile2)
+            {
+                PostOverride = (url, body, ct) => online ? aniListJson : null,
+                FetchOverride = (url, ct) => !online ? null : url.Contains("aniskip.com") ? aniJson : null,
+            };
+            var fail1 = svcRetry.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 01 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(0, fail1.Count, "returns empty on network timeout");
+            Ok(!File.Exists(cacheFile2), "timeout failure never writes aniskip.ini");
+            online = true;
+            var okAfterRetry = svcRetry.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 01 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(2, okAfterRetry.Count, "retry after timeout succeeds without stale negative cache");
+
+            // Jikan fallback works if AniList times out
+            string cacheFile3 = Path.Combine(sandbox, "aniskip_fallback.ini");
+            int fbJikan = 0;
+            var svcFb = new AniSkipService(cacheFile3)
+            {
+                PostOverride = (url, body, ct) => null,
+                FetchOverride = (url, ct) =>
+                {
+                    if (url.Contains("jikan.moe")) { fbJikan++; return jikanJson; }
+                    if (url.Contains("aniskip.com")) return aniJson;
+                    return null;
+                },
+            };
+            var rFb = svcFb.LookupAsync(@"C:\Anime\[SubsPlease] Sousou no Frieren - 01 [1080p].mkv", 1440, CancellationToken.None).GetAwaiter().GetResult();
+            Eq(2, rFb.Count, "falls back to Jikan when AniList fails");
+            Eq(1, fbJikan, "called Jikan fallback once");
 
             // ---- BottomBar shows Skip outro when inside an outro
             using (var bar = new BottomBar(1f) { Width = 1100, HasFile = true, Duration = 1440, ShowSkip = false, ActiveSkip = SkipKind.Outro })

@@ -27,6 +27,7 @@ namespace Blend
         public string TitleJapanese;
         public List<string> Synonyms = new List<string>();
         public string Type;
+        public int? Episodes;
     }
 
     // Minimal zero-dependency JSON parser for Jikan and AniSkip responses.
@@ -151,20 +152,25 @@ namespace Blend
             d != null && d.TryGetValue(k, out var v) ? v as List<object> : null;
     }
 
-    // Looks up intro (OP) and outro (ED) timestamps online via Jikan (title -> MAL id) + AniSkip v2.
-    // Always off by default; chapters always take priority; silent on offline, timeout (3s) or ambiguous title.
+    // Looks up intro (OP) and outro (ED) timestamps online via AniList GraphQL (primary, Jikan fallback) + AniSkip v2.
+    // Always off by default; chapters always take priority; silent on offline, timeout or ambiguous title.
     sealed class AniSkipService
     {
         public const string UserAgent = "Blend/1.1 (https://github.com/iiiPingo/blend)";
-        public const int TimeoutMs = 3000;
+        public const string AniListUrl = "https://graphql.anilist.co";
+        public const int TimeoutMs = 4500;
         public const int DebounceMs = 750;
+
+        const string AniListGraphQl =
+            "query ($s: String) { Page(perPage: 5) { media(search: $s, type: ANIME) { idMal format episodes title { romaji english native } synonyms } } }";
 
         readonly string cachePath;
         readonly ConcurrentDictionary<string, int?> memCache = new ConcurrentDictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
         readonly object fileGate = new object();
 
-        // Test seam for HTTP fetches
+        // Test seams for HTTP fetches (GET and GraphQL POST)
         public Func<string, CancellationToken, string> FetchOverride { get; set; }
+        public Func<string, string, CancellationToken, string> PostOverride { get; set; }
 
         public AniSkipService(string cacheFilePath)
         {
@@ -174,15 +180,52 @@ namespace Blend
 
         // ---------------------------------------------------------------- filename parser (pure, tested)
         static readonly Regex RxLeadBracket = new Regex(@"^\s*(?:\[[^\]]+\]|\([^\)]+\))\s*", RegexOptions.Compiled);
+        static readonly Regex RxLeadSite = new Regex(@"^\s*AnimePahe\s+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxAnyBracket = new Regex(@"\s*[\[\(][^\]\)]*[\]\)]", RegexOptions.Compiled);
-        static readonly Regex RxSeasonEp = new Regex(@"(?:^|[\s._\-])S(\d{1,2})\s*E(\d{1,4})(?:v\d+)?(?=$|[\s._\-])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxDashEp = new Regex(@"\s+-\s+(\d{1,4})(?:v\d+)?(?=$|[\s._\-])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxEpWord = new Regex(@"(?:^|[\s._\-])(?:Ep\.?|Episode)\s*(\d{1,4})(?:v\d+)?(?=$|[\s._\-])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxTrailEp = new Regex(@"(?:^|[\s._\-])(\d{1,4})(?:v\d+)?\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxSeasonEp = new Regex(@"(?:^|[\s.\-])S(\d{1,2})\s*E(\d{1,4})(?:\s*v\d+)?(?=$|[\s.\-\[\(])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDashEp = new Regex(@"\s+-\s+(?:(?:E(?=\d)|Ep\.?\s*|Episode\s*))?(\d{1,4})(?:\s*v\d+)?(?=$|[\s.\-\[\(])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxEpWord = new Regex(@"(?:^|[\s.\-])(?:E(?=\d)|Ep\.?|Episode)\s*(\d{1,4})(?:\s*v\d+)?(?=$|[\s.\-\[\(])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxTrailEp = new Regex(@"(?:^|[\s.\-])(\d{1,4})(?:\s*v\d+)?\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxTechCut = new Regex(@"\b(?:2160p|1080p|720p|480p|4K|UHD|BluRay|BDRip|BD|WEB-DL|WEBRip|HDTV|NF|CR|AMZN|DSNP|H\.?265|H\.?264|HEVC|AVC|AV1|x265|x264|10bit|8bit|HDR10\+?|HDR|DV|DoVi|DDP\d\.\d|AAC|FLAC|OPUS|Dual[\s._-]?Audio|Multi[\s._-]?Subs?)\b.*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxSeasonWord = new Regex(@"\b(?:Season|S)\s*(\d{1,2})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxSeasonSuffix = new Regex(@"(?:\s*[-:]\s*|\s+)(?:Season\s*(\d{1,2})|S(\d{1,2})|(\d{1,2})(?:nd|rd|th)\s+Season)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxSeasonOnlyFolder = new Regex(@"^(?:Season\s*(\d{1,2})|S(\d{1,2})|(\d{1,2})(?:nd|rd|th)\s+Season)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxSeasonWord = new Regex(@"\b(?:Season\s*(\d{1,2})|S(\d{1,2})|(\d{1,2})(?:nd|rd|th)\s+Season)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         static bool IsBadEp(int n) => n <= 0 || n == 480 || n == 720 || n == 1080 || n == 2160 || (n >= 1900 && n <= 2099);
+
+        static int? ReadSeasonGroup(Match m)
+        {
+            for (int g = 1; g <= 3; g++)
+                if (m.Groups[g].Success && int.TryParse(m.Groups[g].Value, out int v) && v > 0) return v;
+            return null;
+        }
+
+        static string CleanTitle(string raw, ref int? season)
+        {
+            string t = (raw ?? "").Trim();
+            while (RxLeadBracket.IsMatch(t)) t = RxLeadBracket.Replace(t, "").Trim();
+            t = t.Replace('_', ' ');
+            t = RxLeadSite.Replace(t, "").Trim();
+            t = RxAnyBracket.Replace(t, " ");
+            t = RxTechCut.Replace(t, " ");
+            if (t.Contains(".") && !t.Contains(" ")) t = t.Replace('.', ' ');
+            else t = Regex.Replace(t, @"(?<=\w)\.(?=\w)", " ");
+            t = Regex.Replace(t, @"\s+", " ").Trim(' ', '-', '.', ':');
+
+            Match sm;
+            while ((sm = RxSeasonSuffix.Match(t)).Success)
+            {
+                int? sv = ReadSeasonGroup(sm);
+                if (!season.HasValue && sv.HasValue && sv.Value > 1) season = sv.Value;
+                t = t.Substring(0, sm.Index).Trim(' ', '-', '.', ':');
+            }
+            if (!season.HasValue && (sm = RxSeasonWord.Match(t)).Success)
+            {
+                int? sv = ReadSeasonGroup(sm);
+                if (sv.HasValue && sv.Value > 1) season = sv.Value;
+            }
+            return t;
+        }
 
         public static ParsedEpisode ParseFileName(string pathOrName)
         {
@@ -190,8 +233,10 @@ namespace Blend
             stem = stem.Trim();
             if (stem.Length == 0) return new ParsedEpisode { Title = "" };
 
-            // Strip leading release group tags like [SubsPlease] or [Erai-raws]
+            // Strip leading release group tags like [SubsPlease] or [Erai-raws], then normalize underscores before regexes
             while (RxLeadBracket.IsMatch(stem)) stem = RxLeadBracket.Replace(stem, "").Trim();
+            stem = stem.Replace('_', ' ');
+            stem = RxLeadSite.Replace(stem, "").Trim();
 
             int? season = null, ep = null;
             int cutAt = stem.Length;
@@ -225,19 +270,69 @@ namespace Blend
                 }
             }
 
-            // Replace dots/underscores used as word separators with spaces (preserving Unicode Arabic/Japanese/Latin)
-            title = title.Replace('_', ' ');
-            if (title.Contains(".") && !title.Contains(" ")) title = title.Replace('.', ' ');
-            else title = Regex.Replace(title, @"(?<=\w)\.(?=\w)", " ");
-            title = Regex.Replace(title, @"\s+", " ").Trim(' ', '-', '.', ':');
+            title = CleanTitle(title, ref season);
 
-            if (!season.HasValue && (m = RxSeasonWord.Match(title)).Success && int.TryParse(m.Groups[1].Value, out int sw) && sw > 1)
-                season = sw;
+            // Bare filename fallback (e.g. C:\Anime\Show Name\S01E01.mkv or ...\Show Name\Season 2\S02E01.mkv)
+            if (title.Length < 2 && !string.IsNullOrEmpty(pathOrName))
+            {
+                string dir = null;
+                try { dir = Path.GetDirectoryName(pathOrName); } catch { }
+                for (int depth = 0; depth < 2 && !string.IsNullOrEmpty(dir); depth++)
+                {
+                    string folder = Path.GetFileName(dir)?.Trim() ?? "";
+                    if (folder.Length == 0) break;
+                    var sm = RxSeasonOnlyFolder.Match(folder);
+                    if (sm.Success)
+                    {
+                        int? sv = ReadSeasonGroup(sm);
+                        if (!season.HasValue && sv.HasValue && sv.Value > 1) season = sv.Value;
+                        try { dir = Path.GetDirectoryName(dir); } catch { break; }
+                        continue;
+                    }
+                    string candidate = CleanTitle(folder, ref season);
+                    if (candidate.Length >= 2) { title = candidate; break; }
+                    try { dir = Path.GetDirectoryName(dir); } catch { break; }
+                }
+            }
 
             return new ParsedEpisode { Title = title, Season = season, Episode = ep };
         }
 
-        // ---------------------------------------------------------------- Jikan matching (pure, tested)
+        // ---------------------------------------------------------------- AniList + Jikan parsing (pure, tested)
+        public static List<JikanCandidate> ParseAniListResults(string json)
+        {
+            var list = new List<JikanCandidate>();
+            var root = MiniJson.Parse(json) as Dictionary<string, object>;
+            var data = MiniJson.Obj(root, "data");
+            var page = MiniJson.Obj(data, "Page");
+            var media = MiniJson.Arr(page, "media");
+            if (media == null) return list;
+            foreach (var item in media)
+            {
+                var o = item as Dictionary<string, object>;
+                if (o == null) continue;
+                int id = (int)Math.Round(MiniJson.Num(o, "idMal"));
+                if (id <= 0) continue;
+                var titleObj = MiniJson.Obj(o, "title");
+                int eps = (int)Math.Round(MiniJson.Num(o, "episodes"));
+                var cand = new JikanCandidate
+                {
+                    MalId = id,
+                    Title = MiniJson.Str(titleObj, "romaji"),
+                    TitleEnglish = MiniJson.Str(titleObj, "english"),
+                    TitleJapanese = MiniJson.Str(titleObj, "native"),
+                    Type = MiniJson.Str(o, "format"),
+                    Episodes = eps > 0 ? (int?)eps : null,
+                };
+                var syns = MiniJson.Arr(o, "synonyms");
+                if (syns != null)
+                    foreach (var sy in syns)
+                        if (sy is string st && !string.IsNullOrWhiteSpace(st)) cand.Synonyms.Add(st);
+                list.Add(cand);
+            }
+            return list;
+        }
+
         public static List<JikanCandidate> ParseJikanResults(string json)
         {
             var list = new List<JikanCandidate>();
@@ -332,8 +427,10 @@ namespace Blend
                     }
                     if (sc > best) best = sc;
                 }
-                if (season.HasValue && season.Value > 1 && !hasWantedSeason) best -= 0.20;
-                if (string.Equals(c.Type, "TV", StringComparison.OrdinalIgnoreCase) || string.Equals(c.Type, "ONA", StringComparison.OrdinalIgnoreCase))
+                if (season.HasValue && season.Value > 1 && !hasWantedSeason) best -= 0.35;
+                if (string.Equals(c.Type, "TV", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(c.Type, "TV_SHORT", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(c.Type, "ONA", StringComparison.OrdinalIgnoreCase))
                     best += 0.03;
                 scored.Add((c.MalId, best));
             }
@@ -341,8 +438,27 @@ namespace Blend
             scored.Sort((a, b) => b.Score.CompareTo(a.Score));
             var top = scored[0];
             if (top.Score < 0.72) return null;
+            if (scored.Count > 1 && top.Score - scored[1].Score < 0.02) return null;
             if (scored.Count > 1 && top.Score - scored[1].Score < 0.12 && top.Score < 0.98) return null;
             return top.MalId;
+        }
+
+        // Keeps real chapter segments first and fills in any missing Intro/Outro kind from AniSkip.
+        public static List<SkipSegment> MergeSegments(IList<SkipSegment> chapterSegments, IList<SkipSegment> onlineSegments)
+        {
+            var merged = new List<SkipSegment>();
+            if (chapterSegments != null) merged.AddRange(chapterSegments);
+            if (onlineSegments != null)
+            {
+                foreach (var seg in onlineSegments)
+                {
+                    if (merged.Any(x => x.Kind == seg.Kind)) continue;
+                    if (merged.Any(x => seg.Start < x.End && seg.End > x.Start)) continue;
+                    merged.Add(seg);
+                }
+            }
+            merged.Sort((a, b) => a.Start.CompareTo(b.Start));
+            return merged;
         }
 
         // ---------------------------------------------------------------- AniSkip v2 parsing (pure, tested)
@@ -423,7 +539,28 @@ namespace Blend
             }
         }
 
-        // ---------------------------------------------------------------- async lookup (background, 3s timeout, debounced)
+        static string JsonEscape(string s)
+        {
+            var sb = new StringBuilder((s ?? "").Length + 8);
+            foreach (char c in s ?? "")
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        // ---------------------------------------------------------------- async lookup (background, debounced)
         public async Task<List<SkipSegment>> LookupAsync(string videoPath, double fileDuration, CancellationToken ct)
         {
             var empty = new List<SkipSegment>();
@@ -437,36 +574,85 @@ namespace Blend
                 int? malId;
                 if (!memCache.TryGetValue(key, out malId))
                 {
-                    // Short debounce before hitting Jikan so quickly skipping episodes doesn't trip rate limits
-                    if (FetchOverride == null)
+                    // Short debounce before hitting external APIs so quickly skipping episodes doesn't trip rate limits
+                    if (FetchOverride == null && PostOverride == null)
                         await Task.Delay(DebounceMs, ct).ConfigureAwait(false);
                     if (ct.IsCancellationRequested) return empty;
 
                     string q = parsed.Season.HasValue && parsed.Season.Value > 1
                         ? parsed.Title + " Season " + parsed.Season.Value
                         : parsed.Title;
-                    string jikanUrl = "https://api.jikan.moe/v4/anime?q=" + Uri.EscapeDataString(q) + "&limit=5";
-                    string jikanJson = await Task.Run(() => Fetch(jikanUrl, ct), ct).ConfigureAwait(false);
-                    if (ct.IsCancellationRequested || string.IsNullOrEmpty(jikanJson)) return empty;
 
-                    var candidates = ParseJikanResults(jikanJson);
-                    malId = PickBestMalId(parsed.Title, parsed.Season, candidates);
+                    bool gotApiResponse = false;
+                    // 1. Primary: AniList GraphQL
+                    string body = "{\"query\":\"" + JsonEscape(AniListGraphQl) + "\",\"variables\":{\"s\":\"" + JsonEscape(q) + "\"}}";
+                    string aniListJson = await Task.Run(() => PostJson(AniListUrl, body, ct), ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested) return empty;
+                    if (!string.IsNullOrEmpty(aniListJson))
+                    {
+                        gotApiResponse = true;
+                        var alCands = ParseAniListResults(aniListJson);
+                        malId = PickBestMalId(parsed.Title, parsed.Season, alCands);
+                    }
+
+                    // 2. Fallback: Jikan v4 (only if AniList failed or returned no confident match)
+                    if (!malId.HasValue)
+                    {
+                        string jikanUrl = "https://api.jikan.moe/v4/anime?q=" + Uri.EscapeDataString(q) + "&limit=5";
+                        string jikanJson = await Task.Run(() => Fetch(jikanUrl, ct), ct).ConfigureAwait(false);
+                        if (ct.IsCancellationRequested) return empty;
+                        if (!string.IsNullOrEmpty(jikanJson))
+                        {
+                            gotApiResponse = true;
+                            var jCands = ParseJikanResults(jikanJson);
+                            malId = PickBestMalId(parsed.Title, parsed.Season, jCands);
+                        }
+                    }
+
                     if (malId.HasValue) SaveCacheEntry(key, malId.Value);
-                    else memCache[key] = null; // negative in-memory cache for this session
+                    else if (gotApiResponse) memCache[key] = null; // negative in-memory cache only on real API miss, never on timeout/network failure
                 }
 
                 if (!malId.HasValue || ct.IsCancellationRequested) return empty;
 
-                string lenStr = Math.Round(fileDuration).ToString("0", CultureInfo.InvariantCulture);
+                // Request episodeLength=0 so minor Web-DL/BD cut differences do not 404; ParseSkipTimes checks duration client-side
                 string skipUrl = "https://api.aniskip.com/v2/skip-times/" + malId.Value.ToString(CultureInfo.InvariantCulture) +
                                  "/" + parsed.Episode.Value.ToString(CultureInfo.InvariantCulture) +
-                                 "?types=op&types=ed&episodeLength=" + lenStr;
+                                 "?types=op&types=ed&episodeLength=0";
                 string skipJson = await Task.Run(() => Fetch(skipUrl, ct), ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested || string.IsNullOrEmpty(skipJson)) return empty;
                 return ParseSkipTimes(skipJson, fileDuration);
             }
             catch (OperationCanceledException) { return empty; }
             catch { return empty; }
+        }
+
+        string PostJson(string url, string jsonBody, CancellationToken ct)
+        {
+            if (PostOverride != null) return PostOverride(url, jsonBody, ct);
+            if (FetchOverride != null) return FetchOverride(url, ct);
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "POST";
+                req.UserAgent = UserAgent;
+                req.ContentType = "application/json";
+                req.Accept = "application/json";
+                req.Timeout = TimeoutMs;
+                req.ReadWriteTimeout = TimeoutMs;
+                byte[] bytes = Encoding.UTF8.GetBytes(jsonBody);
+                req.ContentLength = bytes.Length;
+                using (ct.Register(() => { try { req.Abort(); } catch { } }))
+                {
+                    using (var reqStream = req.GetRequestStream()) reqStream.Write(bytes, 0, bytes.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var stream = resp.GetResponseStream())
+                    using (var reader = new StreamReader(stream, Encoding.UTF8))
+                        return reader.ReadToEnd();
+                }
+            }
+            catch { return null; }
         }
 
         string Fetch(string url, CancellationToken ct)

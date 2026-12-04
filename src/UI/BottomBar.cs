@@ -32,6 +32,7 @@ namespace Blend
         public bool Comparing, BlackBars, BlackBarsBusy, CropMode, HasEditCrop, SnapKeyframes = true;
         public EditHistory History;                            // Undo and Redo show whether there is a step to take
         public List<double> Chapters = new List<double>();
+        public List<SkipSegment> SkipMarkers = new List<SkipSegment>();
         public double[] Keyframes = new double[0];
         public EditTimeline Timeline = new EditTimeline();
         // what Settings turns on and off
@@ -392,6 +393,20 @@ namespace Blend
                             using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, cx - S(1.5f), track.Y - 1, Math.Max(2, S(3)), track.Height + 2);
                             using (var b = new SolidBrush(Theme.Sub)) g.FillRectangle(b, cx - 0.5f, track.Bottom + S(2), Math.Max(1, S(1)), S(3));
                         }
+                if (Duration > 0 && SkipMarkers != null && SkipMarkers.Count > 0)
+                {
+                    foreach (var seg in SkipMarkers)
+                    {
+                        foreach (double t in new[] { seg.Start, seg.End })
+                        {
+                            if (t <= 0.5 || t >= Duration - 0.5) continue;
+                            if (ChapterTicks && Chapters.Any(c => Math.Abs(c - t) < 1.5)) continue;
+                            float cx = track.X + track.Width * (float)(t / Duration);
+                            using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, cx - S(1.5f), track.Y - 1, Math.Max(2, S(3)), track.Height + 2);
+                            using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, cx - 0.5f, track.Bottom + S(2), Math.Max(1, S(1)), S(3));
+                        }
+                    }
+                }
                 if (seekHot) Theme.Disc(g, new PointF(track.X + track.Width * frac, track.Y + th / 2), S(7), Theme.Text);
             }
         }
