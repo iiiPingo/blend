@@ -554,10 +554,23 @@ namespace Blend
                     }));
                 };
 
+                string ffDir = Path.GetDirectoryName(ffmpeg);
+                string ffprobe = string.IsNullOrEmpty(ffDir) ? null : Path.Combine(ffDir, "ffprobe.exe");
+
+                // a lossless save is checked against the source keyframes; read them now if the editor didn't have them yet
+                if (!FfmpegArgs.RequiresReencode(req))
+                {
+                    req.Keyframes = keyframes;
+                    if (keyframes.Length == 0 && !string.IsNullOrEmpty(ffprobe) && File.Exists(ffprobe))
+                    {
+                        statusText = "Reading keyframes...";
+                        footer.Invalidate();
+                        req.Keyframes = await new MediaProber(() => Task.FromResult(ffprobe)).ProbeKeyframesAsync(sourcePath, ct);
+                    }
+                }
+
                 Func<string, CancellationToken, Task<MediaInfo>> proberFn = probeTemp ?? (async (path, token) =>
                 {
-                    string dir = Path.GetDirectoryName(ffmpeg);
-                    string ffprobe = string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, "ffprobe.exe");
                     if (string.IsNullOrEmpty(ffprobe) || !File.Exists(ffprobe)) return null;
                     var p = new MediaProber(() => Task.FromResult(ffprobe));
                     return await p.ProbeInfoAsync(path, token);

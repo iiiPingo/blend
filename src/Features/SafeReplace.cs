@@ -27,6 +27,7 @@ namespace Blend
     // Safe in-place replacement for editor "Save":
     // 1) Export to a temp file in the same folder with the target container extension.
     // 2) Verify temp file exists, is non-empty, and ffprobe reports duration within 1s of planned length.
+    //    A lossless copy may also run longer by what each part picks up before its start (see DurationRange).
     // 3) Unload the playing video in mpv only after verification passes.
     // 4) Rename the original to a backup name in the same folder (brief lock retries), move the temp file into
     //    place, and roll the backup back if that move fails. Only once the new file is in place is the backup
@@ -36,6 +37,36 @@ namespace Blend
     static class SafeReplace
     {
         public const double DurationToleranceSec = 1.0;
+        public const double SeekPrerollSec = 0.2;       // ffmpeg can seek ~0.13s before -ss, so a start sitting on a keyframe may pull in the group before it
+        public const double PartSlackSec = 0.4;         // each extra stream-copied part adds a few frames of its own
+        public const double MaxLeadInSec = 60;          // per part: a longer keyframe gap more likely means an incomplete keyframe list
+
+        // How much extra footage stream copy can put in front of the kept parts: each one starts on a keyframe, not at its cut.
+        // Zero for re-encodes, for parts that start at the beginning, and when the keyframes aren't known.
+        public static double KeyframeLeadIn(ExportRequest req)
+        {
+            if (req == null || FfmpegArgs.RequiresReencode(req) || req.Segments == null || req.Keyframes == null || req.Keyframes.Count == 0) return 0;
+            double total = 0;
+            foreach (var seg in req.Segments)
+            {
+                if (seg == null || seg.Start <= 0.05) continue;
+                double from = 0;
+                for (int i = 0; i < req.Keyframes.Count && req.Keyframes[i] <= seg.Start - SeekPrerollSec; i++) from = req.Keyframes[i];
+                total += Math.Min(MaxLeadInSec, seg.Start - from);
+            }
+            return total;
+        }
+
+        // Saved lengths that pass verification. Never shorter than planned (minus the tolerance), so truncated files still fail.
+        public static void DurationRange(ExportRequest req, out double min, out double max)
+        {
+            double expected = req.OutputDuration;
+            min = expected - DurationToleranceSec;
+            max = expected + DurationToleranceSec;
+            if (FfmpegArgs.RequiresReencode(req)) return;
+            int parts = req.Segments?.Count ?? 0;
+            max += KeyframeLeadIn(req) + PartSlackSec * Math.Max(0, parts - 1);
+        }
 
         public static SafeReplaceTarget PlanTarget(string sourcePath, ExportRequest req, Func<string, bool> exists = null, string tempToken = null)
         {
@@ -198,7 +229,8 @@ namespace Blend
                 }
 
                 double expected = req.OutputDuration;
-                if (expected > 0 && Math.Abs(probed.Duration - expected) > DurationToleranceSec)
+                DurationRange(req, out double minDur, out double maxDur);
+                if (expected > 0 && (probed.Duration < minDur || probed.Duration > maxDur))
                 {
                     res.Error = "Saved video length (" + probed.Duration.ToString("0.0", CultureInfo.InvariantCulture) +
                         "s) didn't match expected (" + expected.ToString("0.0", CultureInfo.InvariantCulture) + "s). Original file left untouched.";

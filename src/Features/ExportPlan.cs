@@ -39,6 +39,7 @@ namespace Blend
         public bool CopyToClipboard;
         public BitratePlan Budget;                      // TargetSize: a ready-made budget (Copy clip); null = worked out from TargetMb
         public bool ForClip;                            // lossless copy keeps one picture and the audio only, so any source fits in .mp4
+        public IReadOnlyList<double> Keyframes;         // source keyframe times (sorted); Save uses them to check a lossless copy's length
 
         public double OutputDuration => Segments != null && Segments.Count > 0 ? Segments.Sum(s => s.Duration) : Math.Max(0, SourceDuration);
     }

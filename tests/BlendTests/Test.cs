@@ -100,6 +100,7 @@ namespace Blend
                 Run("StageC", StageC_);
                 Run("SpeedCycle", SpeedCycle_);
                 Run("SafeSave", SafeSave_);
+                Run("SafeSaveKeyframes", SafeSaveKeyframes_);
                 Run("LockVideoShape", LockVideoShape_);
                 Run("BugFixesAndUx11", BugFixesAndUx11_);
                 Run("SpeedReset", SpeedReset_);
