@@ -13,7 +13,7 @@ namespace Blend
     // used buttons step aside, and the More menu offers them instead.
     sealed class BottomBar : Control
     {
-        public const int BarHeight = 78, BarHeightEdit = 114, MaxWidth = 1120;
+        public const int BarHeight = 78, MaxWidth = 1120;
 
         readonly float s;
         readonly Font fText, fSmall, fIcon, fIconBig;
@@ -26,20 +26,19 @@ namespace Blend
         public double Position, Duration, Volume = 100, Speed = 1;
         public bool Paused = true, Muted, HasFile, Fullscreen;
         public Anime4KMode Anime4K;
-        public bool Comparing, BlackBars, BlackBarsBusy, EditMode, SnapKeyframes = true;
+        public bool Comparing, BlackBars, BlackBarsBusy, EditMode, CropMode, HasEditCrop, SnapKeyframes = true;
         public List<double> Chapters = new List<double>();
         public double[] Keyframes = new double[0];
         public EditTimeline Timeline = new EditTimeline();
         // what Settings turns on and off
-        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true;
+        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true;
         public int WheelStep = 5;
         public ShortcutMap Shortcuts = new ShortcutMap();      // for the keys in the hover hints
 
-        public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, EditToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
-        public event Action MarkIn, MarkOut, SplitSegment, ToggleKeepSegment, CycleSegment, SnapKeyframesToggle, ResetEdits, OpenExport;
+        public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
         public event Action<double> Seek, TrimIn, TrimOut;     // Seek: 0..1, TrimIn/Out: seconds
         public event Action<int> VolumeChange;                 // 0..150
-        public event Action<Rectangle> Anime4KMenu, CopyMenu, AudioMenu, SubsMenu, SpeedMenu, MoreMenu;   // anchor in client coords
+        public event Action<Rectangle> Anime4KMenu, CopyMenu, AudioMenu, SubsMenu, SpeedMenu, MoreMenu, EditorMenu, QueueMenu;   // anchor in client coords
         public event Action<string> Pressed;                   // any press (closes an open popup)
 
         public BottomBar(float scale)
@@ -55,17 +54,16 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
-        public int DesiredHeight => S(EditMode ? BarHeightEdit : BarHeight);
 
         public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare" || pressed == "in" || pressed == "out";
 
         // ---------------------------------------------------------------- layout (also used by the tests)
-        public Rectangle SeekRect => new Rectangle(S(16), S(8), Math.Max(S(40), Width - S(32)), S(EditMode ? 22 : 18));
+        public Rectangle SeekRect => new Rectangle(S(16), S(8), Math.Max(S(40), Width - S(32)), S(EditMode ? 20 : 18));
         public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
         public bool Shows(string key) { DoLayout(); return hits.ContainsKey(key); }
 
         // what gives way first when the window gets narrow
-        static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "edit", "bars", "speed", "mute", "anime4k", "skip", "audio", "subs" };
+        static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "queue", "edit", "bars", "speed", "mute", "anime4k", "skip", "audio", "subs" };
 
         sealed class Slot { public string Key; public int W, Gap; }
         bool shortTime, shortSkip;
@@ -92,20 +90,13 @@ namespace Blend
             }
             Fits();
             hits.Clear();
-            int y = S(EditMode ? 68 : 32), h = S(36), px = S(10);
+            int y = S(32), h = S(36), px = S(10);
             foreach (var sl in left) { hits[sl.Key] = Place(sl.Key, px, y, sl.W, h); px += sl.W + sl.Gap; }
             int r = Width - S(10);
             foreach (var sl in right) { r -= sl.W; hits[sl.Key] = Place(sl.Key, r, y, sl.W, h); r -= sl.Gap; }
-            hits["seek"] = SeekRect;
-            if (EditMode) LayoutEdit();
-        }
-
-        static readonly string[] EditDropOrder = { "snapkf", "editreset", "seg", "editdone", "keep", "setin", "setout", "split" };
-
-        void LayoutEdit()
-        {
             var sr = SeekRect;
-            if (HasFile && Duration > 0 && Timeline?.Current is EditSegment cur)
+            hits["seek"] = sr;
+            if (EditMode && HasFile && Duration > 0 && Timeline?.Current is EditSegment cur)
             {
                 int hw = S(14);
                 int ix = sr.X + (int)Math.Round(sr.Width * Math.Max(0, Math.Min(1, cur.Start / Duration)));
@@ -113,41 +104,6 @@ namespace Blend
                 hits["in"] = new Rectangle(ix - hw / 2, sr.Y - S(2), hw, sr.Height + S(4));
                 hits["out"] = new Rectangle(ox - hw / 2, sr.Y - S(2), hw, sr.Height + S(4));
             }
-            var drop = new HashSet<string>();
-            List<Slot> BuildLeft()
-            {
-                var l = new List<Slot>();
-                void Add(string k, int w) { if (!drop.Contains(k)) l.Add(new Slot { Key = k, W = w, Gap = S(6) }); }
-                if (!HasFile) return l;
-                var seg = Timeline?.Current;
-                Add("setin", S(74));
-                Add("setout", S(74));
-                Add("split", S(52));
-                Add("keep", S(seg != null && !seg.Keep ? 68 : 56));
-                if (Timeline != null && Timeline.Segments.Count > 1) Add("seg", S(58));
-                Add("snapkf", S(66));
-                Add("editreset", S(54));
-                return l;
-            }
-            List<Slot> BuildRight()
-            {
-                var rr = new List<Slot>();
-                if (HasFile) rr.Add(new Slot { Key = "export", W = S(84), Gap = S(6) });
-                if (!drop.Contains("editdone")) rr.Add(new Slot { Key = "editdone", W = S(58), Gap = S(6) });
-                return rr;
-            }
-            bool Fits(out List<Slot> el, out List<Slot> er)
-            {
-                el = BuildLeft(); er = BuildRight();
-                return S(20) + el.Sum(x => x.W + x.Gap) + er.Sum(x => x.W + x.Gap) <= Width;
-            }
-            int d = 0;
-            List<Slot> left, right;
-            while (!Fits(out left, out right) && d < EditDropOrder.Length) drop.Add(EditDropOrder[d++]);
-            int ey = S(35), eh = S(28), ex = S(14);
-            foreach (var sl in left) { hits[sl.Key] = new Rectangle(ex, ey, sl.W, eh); ex += sl.W + sl.Gap; }
-            int erx = Width - S(14);
-            foreach (var sl in right) { erx -= sl.W; hits[sl.Key] = new Rectangle(erx, ey, sl.W, eh); erx -= sl.Gap; }
         }
 
         Rectangle Place(string key, int x, int y, int w, int h) =>
@@ -173,6 +129,7 @@ namespace Blend
             Add("full", S(36), S(2));
             Add("more", S(36), S(2));
             if (ShowSpeed) Add("speed", S(44), S(2));
+            if (ShowQueue) Add("queue", S(36), S(2));
             Add("subs", S(36), S(2));
             Add("audio", S(36), S(8));
             if (ShowCopy) Add("copy", S(36), S(2));
@@ -230,18 +187,35 @@ namespace Blend
 
             if (EditMode && HasFile && Duration > 0 && Timeline != null && Timeline.Segments.Count > 0)
             {
-                for (int i = 0; i < Timeline.Segments.Count; i++)
+                var chrono = Timeline.Segments.Select((seg, idx) => new { seg, sel = idx == Timeline.Selected }).OrderBy(x => x.seg.Start).ToList();
+                foreach (var item in chrono)
                 {
-                    var seg = Timeline.Segments[i];
+                    var seg = item.seg;
                     float sf = (float)Math.Max(0, Math.Min(1, seg.Start / Duration));
                     float ef = (float)Math.Max(0, Math.Min(1, seg.End / Duration));
-                    float sx = track.X + track.Width * sf, sw = Math.Max(2, track.Width * (ef - sf));
-                    bool sel = i == Timeline.Selected;
-                    Color fill = seg.Keep
-                        ? (sel ? Theme.Accent : Theme.Mix(Theme.Accent, Theme.Track, 0.55f))
-                        : (sel ? Theme.CardHover : Theme.Card);
-                    Theme.Fill(g, new RectangleF(sx, track.Y, sw, track.Height), fill, th / 2);
-                    if (sel) Theme.Stroke(g, new RectangleF(sx, track.Y, sw, track.Height), Theme.Text, th / 2, Math.Max(1, s));
+                    float sx = track.X + track.Width * sf, sw = Math.Max(3, track.Width * (ef - sf));
+                    var segRect = new RectangleF(sx, track.Y, sw, track.Height);
+                    if (seg.Keep)
+                    {
+                        Color fill = item.sel ? Theme.Accent : Theme.Mix(Theme.Accent, Theme.CardHi, 0.25f);
+                        Theme.Fill(g, segRect, fill, th / 2);
+                    }
+                    else
+                    {
+                        using (var path = Theme.Round(segRect, th / 2))
+                        using (var hb = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(95, Theme.Dim), Theme.CardSoft))
+                            g.FillPath(hb, path);
+                    }
+                    if (item.sel) Theme.Stroke(g, segRect, Theme.Text, th / 2, Math.Max(1.5f, 1.5f * s));
+                }
+                // Crisp vertical split dividers between segments
+                for (int i = 0; i < chrono.Count - 1; i++)
+                {
+                    double boundary = chrono[i].seg.End;
+                    if (Math.Abs(chrono[i + 1].seg.Start - boundary) > 0.25) continue;
+                    float bx = track.X + track.Width * (float)(boundary / Duration);
+                    using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, bx - S(1.5f), track.Y - S(2), S(3), track.Height + S(4));
+                    using (var p = new Pen(Theme.Text, Math.Max(1, s))) g.DrawLine(p, bx, track.Y - S(2), bx, track.Bottom + S(2));
                 }
                 if (Keyframes != null && Keyframes.Length > 0)
                 {
@@ -263,7 +237,6 @@ namespace Blend
                     DrawHandle(g, inh, true, hover == "in" || pressed == "in");
                     DrawHandle(g, outh, false, hover == "out" || pressed == "out");
                 }
-                PaintEditStrip(g);
             }
             else
             {
@@ -315,8 +288,8 @@ namespace Blend
                 string clock = shortTime ? Time(Position) : Time(Position) + " / " + Time(Duration);
                 Color cc = Theme.Text;
                 if ((hover == "seek" || pressed == "seek") && Duration > 0 && hoverX >= 0) { clock = Time(Duration * Fraction(hoverX)); cc = Theme.Accent; }
-                else if ((hover == "in" || pressed == "in") && Timeline?.Current != null) { clock = "In " + Time(Timeline.Current.Start); cc = Theme.Accent; }
-                else if ((hover == "out" || pressed == "out") && Timeline?.Current != null) { clock = "Out " + Time(Timeline.Current.End); cc = Theme.Accent; }
+                else if ((hover == "in" || pressed == "in") && Timeline?.Current != null) { clock = "Start " + Time(Timeline.Current.Start); cc = Theme.Accent; }
+                else if ((hover == "out" || pressed == "out") && Timeline?.Current != null) { clock = "End " + Time(Timeline.Current.End); cc = Theme.Accent; }
                 else if (hover == "volume" || pressed == "volume" || hover == "mute") { clock = "Volume " + (int)Math.Round(Volume) + "%"; cc = Theme.Sub; }
                 TextRenderer.DrawText(g, clock, fText, new Rectangle(tr.X + S(8), tr.Y, tr.Width - S(8), tr.Height), cc, Ux.L);
             }
@@ -345,10 +318,16 @@ namespace Blend
                 Button(g, "bars", Theme.GCrop, fIcon, BlackBars);
                 if (BlackBarsBusy) Theme.Disc(g, new PointF(hits["bars"].Right - S(8), hits["bars"].Y + S(8)), S(3), Theme.Accent);
             }
-            if (hits.ContainsKey("edit")) Button(g, "edit", Theme.GCut, fIcon, EditMode, HasFile);
+            if (hits.ContainsKey("edit"))
+            {
+                Button(g, "edit", Theme.GCut, fIcon, EditMode, HasFile);
+                if (HasEditCrop || (EditMode && Timeline != null && Timeline.IsTrimmed))
+                    Theme.Disc(g, new PointF(hits["edit"].Right - S(8), hits["edit"].Y + S(8)), S(3), Theme.Accent);
+            }
             if (hits.ContainsKey("copy")) Button(g, "copy", Theme.GCamera, fIcon, false);
             if (hits.ContainsKey("audio")) Button(g, "audio", Theme.GAudio, fIcon, false, HasFile);
             if (hits.ContainsKey("subs")) Button(g, "subs", Theme.GSubs, fIcon, false, HasFile);
+            if (hits.ContainsKey("queue")) Button(g, "queue", Theme.GQueue, fIcon, false, HasFile);
             if (hits.TryGetValue("speed", out var spd))
             {
                 bool changed = Math.Abs(Speed - 1) > 0.001;
@@ -375,35 +354,6 @@ namespace Blend
                 float nx = x + w / 2f + (isIn ? notch * 0.3f : -notch * 0.3f);
                 g.DrawLine(p, nx, y + S(4), nx, y + h - S(4));
             }
-        }
-
-        void PaintEditStrip(Graphics g)
-        {
-            var cur = Timeline?.Current;
-            void Pill(string key, string text, bool active = false, bool primary = false, bool warn = false)
-            {
-                if (!hits.TryGetValue(key, out var r)) return;
-                bool hot = hover == key || pressed == key;
-                Color bg = primary ? (hot ? Theme.AccentHover : Theme.Accent)
-                    : warn ? (hot ? Color.FromArgb(80, Theme.Red) : Color.FromArgb(48, Theme.Red))
-                    : active ? Theme.AccentSoft
-                    : (pressed == key ? Theme.CardHover : hot ? Theme.CardHi : Theme.Card);
-                Color fg = primary ? Theme.Ink : warn ? Theme.Red : active ? Theme.Accent : Theme.Text;
-                Theme.Fill(g, r, bg, r.Height / 2f);
-                if (!primary) Outline(g, r, active ? Theme.Accent : warn ? Theme.Red : Theme.Hairline);
-                TextRenderer.DrawText(g, text, fSmall, r, fg, Ux.C);
-            }
-            Pill("setin", "[ " + Time(cur?.Start ?? 0));
-            Pill("setout", "] " + Time(cur?.End ?? Duration));
-            Pill("split", "Split");
-            bool kept = cur == null || cur.Keep;
-            Pill("keep", kept ? "Keep" : "Drop", active: kept, warn: !kept);
-            if (Timeline != null && Timeline.Segments.Count > 1)
-                Pill("seg", (Timeline.Selected + 1) + "/" + Timeline.Segments.Count);
-            Pill("snapkf", "Snap KF", active: SnapKeyframes);
-            Pill("editreset", "Reset");
-            Pill("editdone", "Done");
-            Pill("export", "Export...", primary: true);
         }
 
         void Button(Graphics g, string key, string glyph, Font f, bool active, bool enabled = true)
@@ -450,24 +400,16 @@ namespace Blend
                 case "anime4k": return "Anime4K upscaling";
                 case "compare": return "Hold to compare with the original";
                 case "bars": return BlackBars ? "Show black bars again" : "Remove black bars";
-                case "edit": return With(EditMode ? "Close trim & cut timeline" : "Cut, trim, crop & shrink", "edit");
+                case "edit": return "Editor (cut, crop, parts and shrink)";
                 case "copy": return "Copy frame (right-click for more)";
                 case "audio": return "Audio";
                 case "subs": return "Subtitles";
+                case "queue": return "Up next queue";
                 case "speed": return "Speed";
                 case "more": return "More";
                 case "full": return With(Fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen");
-                case "in": return "Drag trim In";
-                case "out": return "Drag trim Out";
-                case "setin": return With("Set In to playhead", "markin");
-                case "setout": return With("Set Out to playhead", "markout");
-                case "split": return With("Split segment at playhead", "split");
-                case "keep": return "Toggle keeping or dropping this segment";
-                case "seg": return "Next segment";
-                case "snapkf": return "Snap cuts to keyframes for clean lossless copy";
-                case "editreset": return "Reset cuts";
-                case "editdone": return "Hide edit bar";
-                case "export": return With("Export or shrink video", "export");
+                case "in": return "Drag start time";
+                case "out": return "Drag end time";
                 default: return null;
             }
         }
@@ -546,22 +488,15 @@ namespace Blend
                 case "mute": MuteToggle?.Invoke(); break;
                 case "anime4k": Anime4KMenu?.Invoke(r); break;
                 case "bars": BlackBarsToggle?.Invoke(); break;
-                case "edit": case "editdone": EditToggle?.Invoke(); break;
+                case "edit": EditorMenu?.Invoke(r); break;
                 case "copy": CopyFrame?.Invoke(); break;
                 case "audio": AudioMenu?.Invoke(r); break;
                 case "subs": SubsMenu?.Invoke(r); break;
+                case "queue": QueueMenu?.Invoke(r); break;
                 case "speed": SpeedMenu?.Invoke(r); break;
                 case "more": MoreMenu?.Invoke(r); break;
                 case "full": FullscreenToggle?.Invoke(); break;
                 case "open": OpenFile?.Invoke(); break;
-                case "setin": MarkIn?.Invoke(); break;
-                case "setout": MarkOut?.Invoke(); break;
-                case "split": SplitSegment?.Invoke(); break;
-                case "keep": ToggleKeepSegment?.Invoke(); break;
-                case "seg": CycleSegment?.Invoke(); break;
-                case "snapkf": SnapKeyframesToggle?.Invoke(); break;
-                case "editreset": ResetEdits?.Invoke(); break;
-                case "export": OpenExport?.Invoke(); break;
             }
         }
 

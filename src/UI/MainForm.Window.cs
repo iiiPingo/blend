@@ -231,21 +231,27 @@ namespace Blend
 
         // ---------------------------------------------------------------- the floating bars
         // where the bars sit over a client area (screen or picture coordinates; also used by the tests)
-        public static void OverlayLayout(Rectangle area, float s, out Rectangle topRect, out Rectangle bottomRect, bool editMode = false)
+        public static void OverlayLayout(Rectangle area, float s, out Rectangle topRect, out Rectangle bottomRect)
         {
             int S_(float v) => (int)Math.Round(v * s);
             topRect = new Rectangle(area.X, area.Y, area.Width, S_(TopBar.BarHeight));
             int margin = area.Width < S_(600) ? S_(8) : S_(14);
-            int w = Math.Min(area.Width - 2 * margin, S_(BottomBar.MaxWidth)), h = S_(editMode ? BottomBar.BarHeightEdit : BottomBar.BarHeight);
+            int w = Math.Min(area.Width - 2 * margin, S_(BottomBar.MaxWidth)), h = S_(BottomBar.BarHeight);
             bottomRect = new Rectangle(area.X + (area.Width - w) / 2, area.Bottom - h - margin, w, h);
         }
 
         void LayoutOverlays()
         {
             if (!overlaysReady || closing || WindowState == FormWindowState.Minimized) return;
-            OverlayLayout(RectangleToScreen(ClientRectangle), s, out var t, out var b, editMode);
+            var screenClient = RectangleToScreen(ClientRectangle);
+            OverlayLayout(screenClient, s, out var t, out var b);
             if (topWin.Bounds != t) topWin.Bounds = t;
-            if (barWin.Bounds != b) { barWin.Bounds = b; bar.Invalidate(); }
+            if (barWin.Bounds != b) barWin.Bounds = b;
+            if (cropMode && cropOverlay != null && cropOverlay.Visible)
+            {
+                ConfigureCropOverlay();
+                RaiseBarsAboveCrop();
+            }
         }
 
         void UpdateBars(long now)
@@ -253,20 +259,20 @@ namespace Blend
             if (!overlaysReady || closing) return;
             var mouse = CursorSource();
             bool over = OverBlend(mouse);
-            var menu = PopupMenu.Current;
+            var menu = PopupMenu.CurrentAny;
             var see = new BarSight
             {
                 Over = over,
                 Moved = lastMouse.HasValue && mouse != lastMouse.Value,     // the first look is not a movement
                 OnBar = over && (barWin.Wanted && barWin.Bounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)),
-                Dragging = bar.Dragging,
-                Menu = menu != null && (over || menu.Bounds.Contains(mouse)),
+                Dragging = bar.Dragging || (cropOverlay?.Dragging ?? false),
+                Menu = (menu != null && (over || menu.Bounds.Contains(mouse))) || cropMode,
             };
             lastMouse = mouse;
             bool show = autoHide.Visible(now, see) && !modal && WindowState != FormWindowState.Minimized;
             SetBars(show, show && !setupShowing);
-            // the pointer leaves with the bars, paused or playing
-            HideCursor(!show && over && !setupShowing && !modal && menu == null);
+            // the pointer leaves with the bars, paused or playing (stays visible when cropping)
+            HideCursor(!show && over && !setupShowing && !modal && !cropMode && menu == null);
         }
 
         void SetBars(bool topOn, bool bottomOn, bool instant = false)
@@ -275,6 +281,7 @@ namespace Blend
             if (!bottomOn && barWin.Wanted) bar.Calm();
             topWin.SetShown(this, topOn, instant);
             barWin.SetShown(this, bottomOn, instant);
+            if ((topOn || bottomOn) && cropMode) RaiseBarsAboveCrop();
         }
 
         // is the mouse on Blend itself (not on another window lying over it)
@@ -283,7 +290,7 @@ namespace Blend
             if (!Bounds.Contains(screen)) return false;
             IntPtr root = Native.GetAncestor(Native.WindowFromPoint(screen), 2 /* GA_ROOT */);
             return root == Handle || (topWin.IsHandleCreated && root == topWin.Handle) || (barWin.IsHandleCreated && root == barWin.Handle)
-                || (skipToast.IsHandleCreated && root == skipToast.Handle);
+                || (skipToast.IsHandleCreated && root == skipToast.Handle) || (cropOverlay != null && cropOverlay.IsHandleCreated && root == cropOverlay.Handle);
         }
 
         void HideCursor(bool hide)
@@ -332,6 +339,7 @@ namespace Blend
             bar.ShowCompare = st.ShowCompare;
             bar.ShowBarsButton = st.ShowBarsButton;
             bar.ShowEdit = st.ShowEdit;
+            bar.ShowQueue = st.ShowQueue;
             bar.ShowCopy = st.ShowCopy;
             bar.ShowSpeed = st.ShowSpeed;
             bar.ChapterTicks = st.ChapterTicks;

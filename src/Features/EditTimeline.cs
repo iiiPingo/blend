@@ -12,7 +12,8 @@ namespace Blend
         public EditSegment Clone() => new EditSegment { Start = Start, End = End, Keep = Keep };
     }
 
-    // Timeline trim & multi-segment model (pure, tested). Segments are ordered and non-overlapping inside [0, TotalDuration].
+    // Timeline trim, split, keep/cut, delete and reorder model (pure, tested).
+    // Segments store non-overlapping source [Start, End] ranges while keeping the user's export order.
     sealed class EditTimeline
     {
         public const double MinSegmentSec = 0.1;
@@ -24,6 +25,7 @@ namespace Blend
         public EditSegment Current => Selected >= 0 && Selected < Segments.Count ? Segments[Selected] : null;
         public bool HasContent => TotalDuration > MinSegmentSec && Segments.Count > 0;
         public List<EditSegment> Kept => Segments.Where(s => s.Keep && s.Duration >= MinSegmentSec).Select(s => s.Clone()).ToList();
+        public int KeptCount => Segments.Count(s => s.Keep && s.Duration >= MinSegmentSec);
         public double KeptDuration => Kept.Sum(s => s.Duration);
 
         public bool IsTrimmed
@@ -31,9 +33,9 @@ namespace Blend
             get
             {
                 if (TotalDuration <= MinSegmentSec) return false;
+                if (Segments.Count != 1 || Segments.Any(s => !s.Keep)) return true;
                 var kept = Kept;
-                if (kept.Count != 1 || Segments.Any(s => !s.Keep)) return true;
-                return kept[0].Start > 0.05 || TotalDuration - kept[0].End > 0.05;
+                return kept.Count != 1 || kept[0].Start > 0.05 || TotalDuration - kept[0].End > 0.05;
             }
         }
 
@@ -73,7 +75,8 @@ namespace Blend
             if (cur == null) return false;
             if (snapKeyframe && keyframes != null && keyframes.Count > 0)
                 time = SnapToKeyframe(time, keyframes, true, 2.5);
-            double min = Selected > 0 ? Segments[Selected - 1].End : 0;
+            // Clamp against nearest timeline-order left neighbor so reordered segments never overlap in time
+            double min = Segments.Where(s => s != cur && s.End <= cur.Start + 0.001).Select(s => s.End).DefaultIfEmpty(0).Max();
             double max = cur.End - MinSegmentSec;
             if (max < min) return false;
             cur.Start = Math.Max(min, Math.Min(max, time));
@@ -87,7 +90,7 @@ namespace Blend
             if (snapKeyframe && keyframes != null && keyframes.Count > 0)
                 time = SnapToKeyframe(time, keyframes, false, 2.5);
             double min = cur.Start + MinSegmentSec;
-            double max = Selected + 1 < Segments.Count ? Segments[Selected + 1].Start : TotalDuration;
+            double max = Segments.Where(s => s != cur && s.Start >= cur.End - 0.001).Select(s => s.Start).DefaultIfEmpty(TotalDuration).Min();
             if (max < min) return false;
             cur.End = Math.Max(min, Math.Min(max, time));
             return true;
@@ -114,12 +117,33 @@ namespace Blend
             return true;
         }
 
-        public bool RemoveSegment(int index = -1)
+        // Prevent deleting the sole segment or the last remaining kept part
+        public bool CanRemove(int index = -1)
         {
             int idx = index >= 0 ? index : Selected;
             if (Segments.Count <= 1 || idx < 0 || idx >= Segments.Count) return false;
+            if (Segments[idx].Keep && Segments.Count(s => s.Keep) <= 1) return false;
+            return true;
+        }
+
+        public bool RemoveSegment(int index = -1)
+        {
+            int idx = index >= 0 ? index : Selected;
+            if (!CanRemove(idx)) return false;
             Segments.RemoveAt(idx);
             Selected = Math.Min(idx, Segments.Count - 1);
+            return true;
+        }
+
+        public bool Move(int fromIndex, int toIndex)
+        {
+            if (fromIndex < 0 || fromIndex >= Segments.Count || toIndex < 0 || toIndex >= Segments.Count || fromIndex == toIndex)
+                return false;
+            var item = Segments[fromIndex];
+            var selectedRef = Current;
+            Segments.RemoveAt(fromIndex);
+            Segments.Insert(toIndex, item);
+            if (selectedRef != null) Selected = Segments.IndexOf(selectedRef);
             return true;
         }
 
@@ -129,7 +153,6 @@ namespace Blend
             int idx = BinarySearchNearest(keyframes, time);
             if (preferBefore)
             {
-                // prefer largest keyframe <= time when within maxSnapSec, else nearest within maxSnapSec
                 int prev = idx;
                 while (prev >= 0 && keyframes[prev] > time + 0.001) prev--;
                 if (prev >= 0 && time - keyframes[prev] <= maxSnapSec) return keyframes[prev];
@@ -160,22 +183,20 @@ namespace Blend
             return lo;
         }
 
-        // During Edit Mode playback: when crossing out of a kept region into a dropped section or end gap,
-        // return the start of the next kept segment (or null to keep playing normally).
+        // During Edit Mode playback: skip across dropped/cut regions automatically when playing forward in timeline order.
         public double? PreviewSkipTarget(double prevPos, double curPos)
         {
             if (!IsTrimmed || curPos <= prevPos) return null;
-            var kept = Kept;
-            if (kept.Count == 0) return null;
-            for (int i = 0; i < kept.Count; i++)
+            var chrono = Segments.Where(s => s.Keep && s.Duration >= MinSegmentSec).OrderBy(s => s.Start).ToList();
+            if (chrono.Count == 0) return null;
+            for (int i = 0; i < chrono.Count; i++)
             {
-                var k = kept[i];
-                if (curPos >= k.Start && curPos < k.End) return null;   // currently inside a kept segment
+                var k = chrono[i];
+                if (curPos >= k.Start && curPos < k.End) return null;
                 if (curPos < k.Start)
                 {
-                    // jump forward if we crossed into this pre-segment gap, or came from a prior kept segment's end
                     bool enteredFromBefore = prevPos <= 0.05 && curPos >= 0.05 && i == 0;
-                    bool leftPreviousKept = i > 0 && prevPos <= kept[i - 1].End + 0.25 && curPos >= kept[i - 1].End - 0.05;
+                    bool leftPreviousKept = i > 0 && prevPos <= chrono[i - 1].End + 0.25 && curPos >= chrono[i - 1].End - 0.05;
                     bool enteredDropped = Segments.Any(s => !s.Keep && prevPos < s.Start + 0.2 && curPos >= s.Start && curPos < s.End);
                     if (enteredFromBefore || leftPreviousKept || enteredDropped) return k.Start;
                     return null;

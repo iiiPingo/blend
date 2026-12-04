@@ -13,7 +13,8 @@ A fast, minimal video player for Windows 11, built on libmpv and ffmpeg. Open a 
 - Audio sync in 50ms steps, Sub, Dub or Custom track picking by language
 - Anime4K upscaling (Off, Fast, Balanced, HQ) with Hold to compare
 - Removes baked-in black bars with one click
-- Lossless cut & merge timeline with keyframe snapping, plus permanent crop/rotate export and target-size compression (NVENC / QSV / AMF with x264 two-pass fallback)
+- Editor button: timeline cut/merge with keyframe snapping, reorderable parts list, interactive frame cropper, permanent crop/rotate export and target-size video shrinker (NVENC / QSV / AMF with x264 two-pass fallback)
+- Up next queue popup with cached 16:9 thumbnails, episode badges and Auto-play next
 - Copies the current frame (upscaled, with or without subtitles) or exported video file to the clipboard
 - Shows up in Windows' media controls, so keyboard and headphone media keys work
 - Dark and OLED themes with accent colours
@@ -46,9 +47,10 @@ They work while Blend is focused. There are no global hotkeys. All of them but E
 | . and , | One frame forward or back |
 | Up, Down | Volume |
 | F or double-click | Fullscreen (Esc leaves) |
-| E | Toggle timeline edit mode (trim handles, split, keep/drop) |
-| [ / ] | Set trim In or Out to playhead |
-| X | Split segment at playhead |
+| E | Toggle timeline edit mode (trim handles, split, keep/cut) |
+| [ / ] | Set start or end time of current part |
+| X | Split part at current time |
+| Delete / Backspace | Delete selected split part (while in edit mode) |
 | Ctrl+E | Export cut, crop/rotate or shrink video |
 | Ctrl+C | Copy the upscaled frame |
 | Ctrl+O | Open a video |

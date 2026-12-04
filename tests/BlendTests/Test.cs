@@ -71,6 +71,8 @@ namespace Blend
                 Run("SettingsWindow", SettingsWindow_);
                 Run("MediaProbe", MediaProbe_);
                 Run("EditTimeline", EditTimeline_);
+                Run("EditCrop", EditCrop_);
+                Run("UpNextQueue", UpNextQueue_);
                 Run("ExportPlan", ExportPlan_);
                 Run("VideoExporter", VideoExporter_);
                 Run("EditUI", EditUI_);

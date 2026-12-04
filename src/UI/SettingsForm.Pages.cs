@@ -59,6 +59,7 @@ namespace Blend
                     { "showcompare", On(() => st.ShowCompare, v => st.ShowCompare = v) },
                     { "showbars", On(() => st.ShowBarsButton, v => st.ShowBarsButton = v) },
                     { "showedit", On(() => st.ShowEdit, v => st.ShowEdit = v) },
+                    { "showqueue", On(() => st.ShowQueue, v => st.ShowQueue = v) },
                     { "showcopy", On(() => st.ShowCopy, v => st.ShowCopy = v) },
                     { "showspeed", On(() => st.ShowSpeed, v => st.ShowSpeed = v) },
                     { "chapterticks", On(() => st.ChapterTicks, v => st.ChapterTicks = v) },
@@ -124,6 +125,7 @@ namespace Blend
                         Toggle_("showcompare", "Hold to compare"),
                         Toggle_("showbars", "Remove black bars"),
                         Toggle_("showedit", "Edit and cut"),
+                        Toggle_("showqueue", "Up next queue"),
                         Toggle_("showcopy", "Copy frame"),
                         Toggle_("showspeed", "Speed"));
                     yield return Card("Seek bar", Toggle_("chapterticks", "Chapter marks"));

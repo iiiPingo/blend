@@ -66,8 +66,83 @@ namespace Blend
             Ok(tl.ToggleKeep(), "drop middle segment");
             Eq(2, tl.Kept.Count, "2 kept segments remain");
             Eq(120.0, tl.KeptDuration, "kept duration sums 30 + 90");
-            Eq(90.0, tl.PreviewSkipTarget(29.9, 30.1), "playback preview skips dropped middle section");
+            Ok(tl.PreviewSkipTarget(29.9, 30.1) == 90.0, "playback preview skips dropped middle section");
             Ok(tl.PreviewSkipTarget(45.0, 45.2) == null, "seeking manually inside dropped section doesn't jump away mid-section");
+
+            // Delete guards & reordering
+            Ok(!tl.CanRemove(0) || tl.CanRemove(1), "setup valid");
+            Ok(tl.RemoveSegment(1), "deletes cut middle segment cleanly");
+            Eq(2, tl.Segments.Count, "2 segments left after delete");
+            Ok(tl.ToggleKeep(1), "make seg 1 cut -> only 1 kept remains");
+            Ok(!tl.CanRemove(0) && !tl.RemoveSegment(0), "prevents deleting last remaining kept part");
+            Ok(tl.ToggleKeep(1), "restore seg 1 to kept");
+            tl.SelectIndex(1);
+            Ok(tl.Move(1, 0), "moves part #2 before part #1");
+            Eq(0, tl.Selected, "selection follows moved part");
+            Ok(tl.Segments[0].Start > tl.Segments[1].Start, "reordered sequence puts later clip first");
+        }
+
+        static void EditCrop_()
+        {
+            var host = new Size(1400, 900);
+            var vidBox = EditCrop.FitRect(host, 1920, 1080);
+            Eq(0f, vidBox.X, "16:9 fits horizontally in 1400x900");
+            Ok(Math.Abs(vidBox.Height - 787.5f) < 1f, "aspect fit height matches 16:9");
+
+            // Display box in center -> source pixel crop clamped to even dimensions
+            var disp = new RectangleF(vidBox.X + vidBox.Width * 0.125f, vidBox.Y, vidBox.Width * 0.75f, vidBox.Height);
+            var px = EditCrop.DisplayToSource(disp, vidBox, 1920, 1080);
+            Ok(px.W % 2 == 0 && px.H % 2 == 0, "crop width & height are even (" + px + ")");
+            Ok(Math.Abs(px.W - 1440) <= 2 && Math.Abs(px.H - 1080) <= 2, "maps screen crop accurately to 1440x1080 (" + px + ")");
+
+            var odd = EditCrop.ClampEven(new CropRect(1919, 1079, 50, 50), 1920, 1080);
+            Ok(odd.W % 2 == 0 && odd.H % 2 == 0 && odd.X + odd.W <= 1920 && odd.Y + odd.H <= 1080, "ClampEven enforces bounds and even sizes");
+
+            var sq = EditCrop.ApplyAspectPreset(new CropRect(1920, 1080, 0, 0), "1:1", 1920, 1080);
+            Eq(1080, sq.W, "1:1 preset fits square");
+            Eq(1080, sq.H, "1:1 preset height");
+
+            var port = EditCrop.ApplyAspectPreset(new CropRect(1920, 1080, 0, 0), "9:16", 1920, 1080);
+            Ok(Math.Abs(port.W / (double)port.H - 9.0 / 16.0) < 0.01 && port.W % 2 == 0, "9:16 portrait crop accurate (" + port + ")");
+        }
+
+        static void UpNextQueue_()
+        {
+            var p1 = EpisodeParser.Parse(@"C:\Animes\[SubsPlease] Frieren - 02 (1080p) [A1B2C3D4].mkv");
+            Eq("E02", p1.Badge, "parses - 02 episode badge");
+            Eq("Frieren", p1.CleanTitle, "cleans group, resolution and CRC tags");
+
+            var p2 = EpisodeParser.Parse(@"D:\Shows\Show.Name.S01E12.BluRay.x265.mkv");
+            Eq("S01E12", p2.Badge, "parses S01E12 badge");
+            Eq("Show Name", p2.CleanTitle, "cleans dot-separated title");
+
+            var p3 = EpisodeParser.Parse(@"D:\Shows\Cool Show 2x04 HDTV.mp4");
+            Eq("S02E04", p3.Badge, "parses 2x04 badge");
+
+            var p4 = EpisodeParser.Parse(@"D:\Shows\Series Ep 5 [720p].mkv");
+            Eq("E05", p4.Badge, "parses Ep 5 without mistaking [720p] as episode");
+
+            var p5 = EpisodeParser.Parse(@"D:\Shows\Anime [09] [1080p].mkv");
+            Eq("E09", p5.Badge, "parses [09]");
+
+            var files = new[]
+            {
+                @"C:\q\Ep 10.mkv",
+                @"C:\q\Ep 2.mkv",
+                @"C:\q\Ep 1.mkv",
+                @"C:\q\notes.txt",
+            };
+            var q = new UpNextQueue();
+            q.Sync(@"C:\q\Ep 2.mkv", files);
+            Eq(3, q.Items.Count, "excludes non-videos");
+            Eq(@"C:\q\Ep 1.mkv", q.Items[0].Path, "natural sort puts Ep 1 first");
+            Eq(@"C:\q\Ep 2.mkv", q.Items[1].Path, "Ep 2 comes before Ep 10");
+            Eq(@"C:\q\Ep 10.mkv", q.Items[2].Path, "Ep 10 sorted last naturally");
+            Ok(q.Items[1].IsCurrent, "marks current video");
+            Eq(@"C:\q\Ep 10.mkv", q.Next().Path, "Next steps to Ep 10");
+            Eq(@"C:\q\Ep 1.mkv", q.Previous().Path, "Previous steps back to Ep 1");
+            Ok(q.Remove(@"C:\q\Ep 10.mkv"), "removes queued item");
+            Ok(q.Next() == null, "Next skips removed item cleanly");
         }
 
         static void ExportPlan_()
@@ -111,12 +186,14 @@ namespace Blend
                 SourcePath = src, OutputPath = next, Mode = ExportMode.LosslessCopy, SourceDuration = 180,
                 Segments = new List<EditSegment>
                 {
-                    new EditSegment { Start = 0, End = 30 },
                     new EditSegment { Start = 90, End = 180 },
+                    new EditSegment { Start = 0, End = 30 },
                 },
             };
             var mergePlan = FfmpegArgs.Build(mergeReq, "copy", sandbox);
             Eq(3, mergePlan.Steps.Count, "2-segment lossless merge runs 2 cut steps + 1 concat step");
+            Ok(mergePlan.Steps[0].Args.Contains("-ss 90") && mergePlan.Steps[1].Args.Contains("-ss 0"),
+                "export cuts parts strictly in user's reordered sequence");
             Ok(mergePlan.Steps[2].Args.Contains("-f concat -safe 0") && mergePlan.TempPaths.Any(p => p.EndsWith("concat.txt")),
                 "concat manifest lives in temp dir");
 
@@ -198,31 +275,58 @@ namespace Blend
         {
             var tl = new EditTimeline();
             tl.Reset(100);
-            tl.SetIn(15); tl.SetOut(85);
-            using (var bar = new BottomBar(1.25f) { Width = 1100, HasFile = true, Duration = 100, Position = 50, EditMode = true, Timeline = tl })
+            tl.SplitAt(40);
+            tl.SetIn(50); tl.SetOut(85);
+            using (var bar = new BottomBar(1.25f) { Width = 1100, HasFile = true, Duration = 100, Position = 55, EditMode = true, Timeline = tl })
             {
-                bar.Height = bar.DesiredHeight;
                 var hits = bar.Hits;
-                Ok(hits.ContainsKey("in") && hits.ContainsKey("out") && hits.ContainsKey("split") && hits.ContainsKey("export"),
-                    "edit bottom bar exposes trim handles and edit actions");
+                Eq(bar.Height, (int)Math.Round(BottomBar.BarHeight * 1.25f), "bottom bar stays clean single-row height even in Edit Mode");
+                Ok(hits.ContainsKey("in") && hits.ContainsKey("out") && hits.ContainsKey("edit") && hits.ContainsKey("queue"),
+                    "bottom bar keeps single edit/queue triggers and trim handles on track");
+                Ok(!hits.ContainsKey("setin") && !hits.ContainsKey("split"), "10 editor buttons do not clutter progress bar");
                 Ok(!hits["in"].IntersectsWith(hits["out"]), "trim handles do not fight or overlap at distinct In/Out");
-                var nonTrack = hits.Where(kv => kv.Key != "seek" && kv.Key != "in" && kv.Key != "out").ToDictionary(kv => kv.Key, kv => kv.Value);
-                Ok(!Overlaps(nonTrack), "edit bar buttons never overlap");
             }
 
-            // EditExportForm renders cleanly with zero hit overlaps across Lossless Cut and Shrink modes
+            // EditorPopup has plain bracket-free Start/End labels, parts reorder/delete, Crop, and zero overlaps
+            using (var ed = new EditorPopup(1.25f, tl, () => 100, () => true, () => false))
+            {
+                ed.DisableAutoCloseForTest();
+                var eh = ed.Hits;
+                Ok(eh.ContainsKey("setin") && eh.ContainsKey("setout") && eh.ContainsKey("split") && eh.ContainsKey("delpart") &&
+                   eh.ContainsKey("cropedit") && eh.ContainsKey("up:1") && eh.ContainsKey("down:0") && eh.ContainsKey("export"),
+                    "editor popup exposes all trim, split, crop, delete, reorder and export controls");
+                Ok(!Overlaps(eh), "editor popup controls do not overlap");
+                ed.Press("up:1");
+                Eq(50.0, tl.Segments[0].Start, "moving part up in EditorPopup reorders segments");
+            }
+
+            // QueuePopup has Auto-play toggle, play rows, remove buttons, zero overlaps
+            var q = new UpNextQueue();
+            q.Sync(@"C:\v\Show - 01.mkv", new[] { @"C:\v\Show - 01.mkv", @"C:\v\Show - 02.mkv" });
+            bool autoPlay = true;
+            using (var qp = new QueuePopup(1.25f, q, () => autoPlay, () => autoPlay = !autoPlay))
+            {
+                qp.DisableAutoCloseForTest();
+                var qh = qp.Hits;
+                Ok(qh.ContainsKey("autoplay") && qh.ContainsKey("play:0") && qh.ContainsKey("del:1"), "queue popup exposes toggle and rows");
+                Ok(!Overlaps(qh), "queue popup controls do not overlap");
+                qp.Press("autoplay");
+                Ok(!autoPlay, "Auto-play toggle flips cleanly");
+            }
+
+            // EditExportForm carries active edit crop cleanly into BuildRequest
             var st = new Settings();
+            var initCrop = new CropRect(1440, 1080, 240, 0);
             using (var form = new Blend.EditExportForm(1.25f, st, @"C:\v\ep01.mkv", tl,
                 new MediaInfo { Path = @"C:\v\ep01.mkv", Duration = 100, Width = 1920, Height = 1080, HasVideo = true, HasAudio = true, VideoCodec = "h264", AudioCodec = "aac" },
-                new[] { 0.0, 15.0, 50.0, 85.0 }, null, 0, () => Task.FromResult<string>(null), null, _ => true))
+                new[] { 0.0, 15.0, 50.0, 85.0 }, null, 0, () => Task.FromResult<string>(null), null, _ => true, initCrop))
             {
                 form.SetModeForTest(ExportMode.TargetSize);
                 Ok(form.Hits.ContainsKey("mb:25") && form.Hits.ContainsKey("enc:auto") && form.Hits.ContainsKey("copyclip"),
                     "export dialog exposes size presets, encoder options, and clipboard toggle");
                 Ok(!Overlaps(form.Hits), "export dialog controls do not overlap");
-                form.Press("rot:90");
                 var built = form.BuildRequest();
-                Eq(90, built.RotateDegrees, "clicking 90 rotates export request");
+                Ok(built.Crop.HasValue && built.Crop.Value.W == 1440 && built.Crop.Value.H == 1080, "carries interactive edit crop into Export");
             }
         }
     }

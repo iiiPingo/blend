@@ -49,12 +49,23 @@ namespace Blend
             new PopupItem { Kind = PopupKind.Swatches, Text = text, Colors = colors, Picked = picked, Pick = pick };
     }
 
+    interface IBlendPopup
+    {
+        Rectangle Bounds { get; }
+        Control OwnerCtrl { get; }
+        string TriggerId { get; }
+        bool IsClosingOrDisposed { get; }
+        void ClosePopup();
+        void Wheel(int delta);
+    }
+
     // Custom-drawn popup: rounded, embedded Lexend, pill hover rows, hand-drawn accent checkmark, SmoothScroller,
     // keyboard and a 100 ms fade. Besides plain rows it holds toggles, steppers, sliders and colour swatches, and
     // SetItems swaps pages in place (Subtitles -> Style -> Font) without the popup jumping around.
-    sealed class PopupMenu : Form
+    sealed class PopupMenu : Form, IBlendPopup
     {
         static PopupMenu current;
+        static IBlendPopup currentAny;
         static Control lastClosedOwner;
         static string lastClosedTrigger;
         static long lastClosedMs = long.MinValue / 2, anyClosedMs = long.MinValue / 2;
@@ -176,28 +187,50 @@ namespace Blend
         Rectangle RowRect(int idx) => new Rectangle(Pad, RowTop(idx) - sc.Value, Width - Pad * 2 - (Scrollable ? S(8) : 0), RowHeight(items[idx]));
 
         // ---------------------------------------------------------------- open / close
-        public static bool IsOpen => current != null && !current.closing && !current.IsDisposed;
-        public static PopupMenu Current => IsOpen ? current : null;
+        public static bool IsOpen => (current != null && !current.closing && !current.IsDisposed) || (currentAny != null && !currentAny.IsClosingOrDisposed);
+        public static PopupMenu Current => current != null && !current.closing && !current.IsDisposed ? current : null;
+        public static IBlendPopup CurrentAny => IsOpen ? (currentAny ?? Current) : null;
         public static bool JustClosed(int ms = 280) => popupClock.ElapsedMilliseconds - anyClosedMs < ms;
+
+        Control IBlendPopup.OwnerCtrl => ownerCtrl;
+        string IBlendPopup.TriggerId => triggerId;
+        bool IBlendPopup.IsClosingOrDisposed => closing || IsDisposed;
+        void IBlendPopup.ClosePopup() => CloseMenu();
+
+        public static void RegisterOpen(IBlendPopup p) { CloseCurrent(); currentAny = p; lastClosedOwner = null; lastClosedTrigger = null; }
+        public static void NotifyClosed(IBlendPopup p, Control owner, string trigger)
+        {
+            if (currentAny == p) currentAny = null;
+            anyClosedMs = popupClock.ElapsedMilliseconds;
+            if (owner != null && !string.IsNullOrEmpty(trigger))
+            {
+                lastClosedOwner = owner;
+                lastClosedTrigger = trigger;
+                lastClosedMs = popupClock.ElapsedMilliseconds;
+            }
+        }
 
         public static void CloseCurrent()
         {
             if (current != null && !current.IsDisposed) current.CloseMenu();
+            if (currentAny != null && !currentAny.IsClosingOrDisposed) currentAny.ClosePopup();
         }
 
         // a press somewhere on a bar: close the popup unless this is its own button (the click then toggles it)
         public static void CloseUnless(Control owner, string trigger)
         {
-            if (IsOpen && (current.ownerCtrl != owner || current.triggerId != trigger)) current.CloseMenu();
+            var act = CurrentAny;
+            if (act != null && (act.OwnerCtrl != owner || act.TriggerId != trigger)) act.ClosePopup();
         }
 
         public static bool ShouldSwallowTrigger(Control owner, string trigger, long? nowMs = null, int windowMs = 280)
         {
             if (string.IsNullOrEmpty(trigger)) return false;
-            if (current != null && !current.closing && !current.IsDisposed && current.ownerCtrl == owner &&
-                string.Equals(current.triggerId, trigger, StringComparison.Ordinal))
+            var act = CurrentAny;
+            if (act != null && !act.IsClosingOrDisposed && act.OwnerCtrl == owner &&
+                string.Equals(act.TriggerId, trigger, StringComparison.Ordinal))
             {
-                current.CloseMenu();
+                act.ClosePopup();
                 lastClosedOwner = null;
                 lastClosedTrigger = null;
                 return true;
@@ -258,6 +291,7 @@ namespace Blend
         {
             CloseCurrent();
             current = this;
+            currentAny = this;
             ownerCtrl = owner;
             triggerId = trigger;
             lastClosedOwner = null;
@@ -303,13 +337,7 @@ namespace Blend
             if (closing || IsDisposed) return;
             closing = true;
             if (current == this) current = null;
-            anyClosedMs = popupClock.ElapsedMilliseconds;
-            if (ownerCtrl != null && !string.IsNullOrEmpty(triggerId))
-            {
-                lastClosedOwner = ownerCtrl;
-                lastClosedTrigger = triggerId;
-                lastClosedMs = popupClock.ElapsedMilliseconds;
-            }
+            NotifyClosed(this, ownerCtrl, triggerId);
             fade.Stop();
             Close();
         }
@@ -669,6 +697,7 @@ namespace Blend
             if (disposing)
             {
                 if (current == this) current = null;
+                if (currentAny == this) currentAny = null;
                 fade.Dispose();
                 sc.Dispose();
                 fItem.Dispose();

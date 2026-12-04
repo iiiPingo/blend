@@ -173,11 +173,12 @@ namespace Blend
             if (file && !bar.Shows("skip")) list.Add(new PopupItem { Text = "Skip intro", Detail = st.Shortcuts.Text("skipintro"), Click = SkipIntro });
             if (file && !bar.Shows("audio")) list.Add(PopupItem.Link("Audio", null, () => turn(AudioPage(turn, back))));
             if (file && !bar.Shows("subs")) list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
+            if (file && !bar.Shows("queue")) list.Add(new PopupItem { Text = "Up next queue", Click = () => BeginInvoke((Action)(() => OpenQueuePopup(bar.Bounds))) });
             if (!bar.Shows("speed")) list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
             if (!bar.Shows("anime4k")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             if (file)
             {
-                list.Add(new PopupItem { Text = editMode ? "Close edit timeline" : "Edit and cut timeline", Detail = st.Shortcuts.Text("edit"), Click = ToggleEditMode });
+                list.Add(new PopupItem { Text = editMode ? "Editor (open)" : "Edit and cut", Detail = st.Shortcuts.Text("edit"), Click = () => BeginInvoke((Action)(() => OpenEditorPopup(bar.Hits.TryGetValue("edit", out var er) ? er : bar.ClientRectangle))) });
                 list.Add(new PopupItem { Text = "Export or shrink...", Detail = st.Shortcuts.Text("export"), Click = () => BeginInvoke((Action)OpenExport) });
                 list.Add(PopupItem.Line());
                 list.Add(new PopupItem

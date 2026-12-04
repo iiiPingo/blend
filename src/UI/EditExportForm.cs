@@ -27,6 +27,7 @@ namespace Blend
         readonly Func<Task<string>> ensureFfmpeg;
         readonly Func<string, double, Task<CropRect?>> detectBlackBars;
         readonly Func<string, bool> clipboardFileSink;
+        readonly CropRect? editCropRect;
         readonly VideoExporter exporter = new VideoExporter();
 
         readonly Surface surface;
@@ -66,7 +67,8 @@ namespace Blend
             int currentRotation,
             Func<Task<string>> ensureFfmpeg,
             Func<string, double, Task<CropRect?>> detectBlackBars,
-            Func<string, bool> clipboardFileSink)
+            Func<string, bool> clipboardFileSink,
+            CropRect? initialEditCrop = null)
         {
             s = scale;
             st = settings;
@@ -75,20 +77,30 @@ namespace Blend
             info = mediaInfo ?? new MediaInfo { Path = sourcePath };
             this.keyframes = keyframes ?? new double[0];
             blackBarCrop = activeBlackBars;
+            editCropRect = initialEditCrop;
             this.ensureFfmpeg = ensureFfmpeg;
             this.detectBlackBars = detectBlackBars;
             this.clipboardFileSink = clipboardFileSink ?? VideoExporter.CopyFileToClipboard;
 
             rotateDeg = MediaProbe.NormalizeRotation(currentRotation);
-            if (activeBlackBars.HasValue) cropChoice = CropChoice.BlackBars;
-            customCrop = activeBlackBars ?? new CropRect(Math.Max(2, info.Width), Math.Max(2, info.Height), 0, 0);
+            if (initialEditCrop.HasValue)
+            {
+                cropChoice = CropChoice.Custom;
+                customCrop = EditCrop.ClampEven(initialEditCrop.Value, info.Width, info.Height);
+            }
+            else if (activeBlackBars.HasValue)
+            {
+                cropChoice = CropChoice.BlackBars;
+                customCrop = activeBlackBars.Value;
+            }
+            else customCrop = new CropRect(Math.Max(2, info.Width), Math.Max(2, info.Height), 0, 0);
             resCap = ParseCap(st.ExportResCap);
             targetMb = Math.Max(1, st.ExportTargetMb);
             customMbActive = targetMb != 10 && targetMb != 25 && targetMb != 50;
             encoder = ParseEncoder(st.ExportEncoder);
             copyClipboard = st.ExportCopyFile;
             exportFolder = st.ExportFolder ?? "";
-            if (!timeline.IsTrimmed && !activeBlackBars.HasValue && rotateDeg == 0)
+            if (!timeline.IsTrimmed && !initialEditCrop.HasValue && !activeBlackBars.HasValue && rotateDeg == 0)
                 mode = ExportMode.TargetSize;   // opened directly to shrink when nothing is cut/cropped yet
 
             Text = "Export and shrink";
@@ -510,12 +522,15 @@ namespace Blend
                 // Card 1: Clip summary
                 var kept = req.Segments;
                 string segText = f.timeline.IsTrimmed
-                    ? (kept.Count + (kept.Count == 1 ? " clip · " : " clips merged · ") + BottomBar.Time(req.OutputDuration))
+                    ? (kept.Count + (kept.Count == 1 ? " part · " : " parts merged · ") + BottomBar.Time(req.OutputDuration))
                     : ("Full video · " + BottomBar.Time(req.OutputDuration));
+                var editCropLocal = f.editCropRect;
+                var customCropLocal = f.customCrop;
+                string cropNote = editCropLocal.HasValue ? " · Permanent crop " + customCropLocal.W + "x" + customCropLocal.H : "";
                 string streamText = (f.info.Width > 0 ? f.info.Width + "x" + f.info.Height + " · " : "") +
                     (!string.IsNullOrEmpty(f.info.VideoCodec) ? f.info.VideoCodec : "video") +
                     (f.info.HasAudio ? " · " + (f.info.AudioCodec ?? "audio") : " · no audio") +
-                    (f.info.SizeBytes > 0 ? " · " + FfmpegProgress.FormatBytes(f.info.SizeBytes) : "");
+                    (f.info.SizeBytes > 0 ? " · " + FfmpegProgress.FormatBytes(f.info.SizeBytes) : "") + cropNote;
 
                 string kfWarn = null;
                 if (!reencode && kept.Count > 0 && f.keyframes.Length > 0 && kept[0].Start > 0.05)
@@ -558,7 +573,10 @@ namespace Blend
                 int c3H = S(showCustomCrop ? 142 : 106);
                 Card(g, pad, y, w, c3H, () =>
                 {
-                    string cropTag = f.ActiveCrop() is CropRect cr ? cr.ToMpv() : f.rotateDeg != 0 ? (reencode ? "Pixel rotate" : "Lossless rotate") : "Off";
+                    var editCropVal = f.editCropRect;
+                string cropTag = f.ActiveCrop() is CropRect cr
+                    ? (f.cropChoice == CropChoice.Custom && editCropVal.HasValue ? "Permanent crop " + cr.W + "x" + cr.H : cr.ToMpv())
+                    : f.rotateDeg != 0 ? (reencode ? "Pixel rotate" : "Lossless rotate") : "Off";
                     Title(g, pad, y, "Crop and rotate", cropTag);
                     SegmentsRow(g, pad + S(14), y + S(32), w - S(28), new[]
                     {

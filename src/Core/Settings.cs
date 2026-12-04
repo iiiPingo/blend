@@ -32,11 +32,12 @@ namespace Blend
         public const int MinScrollStep = 1, MaxScrollStep = 25, MinSkipSeconds = 10, MaxSkipSeconds = 240;
         public double HideDelay = DefaultHideDelay;      // hidedelay: seconds the bars stay after the mouse rests
         public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
-        public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowCopy = true, ShowSpeed = true;
+        public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true;
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
         public int ScrollStep = 5;                       // scrollstep: volume per wheel notch over the video
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public int SkipSeconds = 85;                     // introskip: how far to jump in a video without chapters
+        public bool AutoPlayNext = true;                 // autoplaynext=0: stop after a video ends instead of advancing Up Next
         public bool SnapKeyframes = true;                // snapkeyframes=0: free trim without snapping to keyframes
         public bool ExportCopyFile;                      // exportcopy=1: copy finished export file to clipboard
         public string ExportFolder = "";                 // exportfolder: empty = next to source video
@@ -96,6 +97,7 @@ namespace Blend
                         case "showcompare": s.ShowCompare = v != "0"; break;
                         case "showbars": s.ShowBarsButton = v != "0"; break;
                         case "showedit": s.ShowEdit = v != "0"; break;
+                        case "showqueue": s.ShowQueue = v != "0"; break;
                         case "showcopy": s.ShowCopy = v != "0"; break;
                         case "showspeed": s.ShowSpeed = v != "0"; break;
                         case "chapterticks": s.ChapterTicks = v != "0"; break;
@@ -103,6 +105,7 @@ namespace Blend
                         case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "introskip": if (int.TryParse(v, out int secs)) s.SkipSeconds = secs; break;
+                        case "autoplaynext": s.AutoPlayNext = v != "0"; break;
                         case "snapkeyframes": s.SnapKeyframes = v != "0"; break;
                         case "exportcopy": s.ExportCopyFile = v == "1"; break;
                         case "exportfolder": s.ExportFolder = v; break;
@@ -173,6 +176,7 @@ namespace Blend
                     sb.AppendLine("showcompare=" + Flag(ShowCompare));
                     sb.AppendLine("showbars=" + Flag(ShowBarsButton));
                     sb.AppendLine("showedit=" + Flag(ShowEdit));
+                    sb.AppendLine("showqueue=" + Flag(ShowQueue));
                     sb.AppendLine("showcopy=" + Flag(ShowCopy));
                     sb.AppendLine("showspeed=" + Flag(ShowSpeed));
                     sb.AppendLine("chapterticks=" + Flag(ChapterTicks));
@@ -180,6 +184,7 @@ namespace Blend
                     sb.AppendLine("autoskipintro=" + Flag(AutoSkipIntro));
                     sb.AppendLine("autoskipoutro=" + Flag(AutoSkipOutro));
                     sb.AppendLine("introskip=" + SkipSeconds);
+                    sb.AppendLine("autoplaynext=" + Flag(AutoPlayNext));
                     sb.AppendLine("snapkeyframes=" + Flag(SnapKeyframes));
                     sb.AppendLine("exportcopy=" + Flag(ExportCopyFile));
                     if (!string.IsNullOrWhiteSpace(ExportFolder)) sb.AppendLine("exportfolder=" + ExportFolder);

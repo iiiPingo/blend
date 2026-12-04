@@ -61,13 +61,21 @@ namespace Blend
                 tl.SetOut(1290);
                 using (var ebar = new BottomBar(Dpi)
                 {
-                    HasFile = true, Paused = true, Position = 780, Duration = 1440, EditMode = true,
+                    HasFile = true, Paused = true, Position = 780, Duration = 1440, EditMode = true, HasEditCrop = true,
                     Timeline = tl, Keyframes = Enumerable.Range(0, 48).Select(i => i * 30.0).ToArray(),
                     Chapters = chapters, BlackBars = true,
                 })
                 using (var top = new TopBar(Dpi) { Title = "[Group] Frieren - 12 (BD 1080p).mkv" })
+                {
                     Scene(dir, t + "-edit-bar.png", new Size(1400, 788), top, ebar);
+                    CropScene(dir, t + "-edit-crop.png", new Size(1400, 788), top, ebar);
+                    var ep = new EditorPopup(Dpi, tl, () => 1440, () => true, () => true);
+                    ep.DisableAutoCloseForTest();
+                    ep.RefreshView();
+                    Snap(ep, dir, t + "-editor-popup.png");
+                }
 
+                QueuePicture(dir, t);
                 ExportPictures(dir, t);
 
                 var sv = new SetupView(Dpi) { Size = new Size(700, 420) };
@@ -225,10 +233,56 @@ namespace Blend
             Snap(Make(ExportMode.TargetSize, 10, false), dir, t + "-export-warn.png");
         }
 
+        static void QueuePicture(string dir, string t)
+        {
+            var q = new UpNextQueue();
+            Image MakeThumb(Color a, Color b)
+            {
+                var bmp = new Bitmap(160, 90);
+                using (var g = Graphics.FromImage(bmp))
+                using (var br = new LinearGradientBrush(new Rectangle(0, 0, 160, 90), a, b, 35f))
+                    g.FillRectangle(br, 0, 0, 160, 90);
+                return bmp;
+            }
+            var t1 = MakeThumb(Color.FromArgb(62, 88, 145), Color.FromArgb(228, 154, 120));
+            var t2 = MakeThumb(Color.FromArgb(44, 110, 122), Color.FromArgb(140, 200, 180));
+            q.Items.Add(new QueueItem { Path = @"C:\v\Frieren - 11.mkv", Title = "Frieren", Badge = "E11", Duration = 1440, Thumbnail = t1 });
+            q.Items.Add(new QueueItem { Path = @"C:\v\Frieren - 12.mkv", Title = "Frieren", Badge = "E12", Duration = 1440, Thumbnail = t2, IsCurrent = true });
+            q.Items.Add(new QueueItem { Path = @"C:\v\Frieren - 13.mkv", Title = "Frieren", Badge = "E13", Duration = 1442 });
+            q.Items.Add(new QueueItem { Path = @"C:\v\Bonus.S01E01.mkv", Title = "Bonus OVA", Badge = "S01E01", Duration = 815 });
+            var qp = new QueuePopup(Dpi, q, () => true, () => { });
+            qp.DisableAutoCloseForTest();
+            Snap(qp, dir, t + "-queue-popup.png");
+            t1.Dispose(); t2.Dispose();
+        }
+
+        static void CropScene(string dir, string name, Size logical, TopBar top, BottomBar bar)
+        {
+            var area = new Rectangle(0, 0, (int)(logical.Width * Dpi), (int)(logical.Height * Dpi));
+            MainForm.OverlayLayout(area, Dpi, out var tr, out var br);
+            top.Size = tr.Size; bar.Size = br.Size;
+            var videoBox = EditCrop.FitRect(area.Size, 1920, 1080);
+            var crop = new CropRect(1440, 1080, 240, 0);
+            var dispCrop = EditCrop.SourceToDisplay(crop, videoBox, 1920, 1080);
+            using (var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Black);
+                    Picture(g, area);
+                    CropOverlay.PaintOverlay(g, area.Size, Dpi, dispCrop, crop, "4:3", null, true, false);
+                    Layer(g, top, tr, 0.94f, 0);
+                    Layer(g, bar, br, 0.96f, 8 * Dpi);
+                }
+                bmp.Save(Path.Combine(dir, name), ImageFormat.Png);
+            }
+        }
+
         static void Scene(string dir, string name, Size logical, TopBar top, BottomBar bar, bool blank = false)
         {
             var area = new Rectangle(0, 0, (int)(logical.Width * Dpi), (int)(logical.Height * Dpi));
-            MainForm.OverlayLayout(area, Dpi, out var tr, out var br, bar.EditMode);
+            MainForm.OverlayLayout(area, Dpi, out var tr, out var br);
             top.Size = tr.Size; bar.Size = br.Size;
             using (var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb))
             {

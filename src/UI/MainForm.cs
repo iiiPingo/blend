@@ -27,6 +27,7 @@ namespace Blend
         readonly VolumeWheel wheel = new VolumeWheel();
         readonly AutoSkip autoSkip = new AutoSkip();
         readonly EditTimeline timeline = new EditTimeline();
+        readonly UpNextQueue queue = new UpNextQueue();
         string appliedLook, appliedTracks;
         readonly ToolInstaller tools = new ToolInstaller(Paths.Tools);
         readonly System.Windows.Forms.Timer setupAnim = new System.Windows.Forms.Timer { Interval = 30 };
@@ -35,15 +36,18 @@ namespace Blend
         readonly AutoHide autoHide = new AutoHide();
         readonly VideoGestures gestures = new VideoGestures();
         readonly SpeedBoost boost = new SpeedBoost();
-        CancellationTokenSource setupCts, probeCts;
+        CancellationTokenSource setupCts, probeCts, thumbCts;
         IPlayer player;
         Anime4KController anime;
         BlackBars bars;
         MediaProber prober;
+        ThumbCache thumbCache;
+        CropOverlay cropOverlay;
         Smtc smtc;
         string pendingFile, shownPath;
         List<string> pendingSubs = new List<string>();
-        bool closing, setupShowing, assTrack, swallowPress, editMode;
+        CropRect? editCrop;
+        bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode;
         double prevEditPos;
         long saveDue = -1;
 
@@ -71,6 +75,7 @@ namespace Blend
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline };
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
+            thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober);
             barWin = new OverlayWindow(bar, true, 0.96);
             topWin = new OverlayWindow(top, false, 0.94);
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };
@@ -164,6 +169,7 @@ namespace Blend
             if (st.BlackBars) _ = bars.SetAsync(true, video.Width, video.Height);   // remembered: applies when a file loads
             player.StateChanged += OnState;
             player.FileLoaded += OnFileLoaded;
+            player.EndOfFile += OnEndOfFile;
             if (PlayerFactory == null) smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
             if (pendingFile != null) { var f = pendingFile; pendingFile = null; Open(f); }
         }
@@ -212,6 +218,7 @@ namespace Blend
             // read the new file's chapters and tracks now; their change notices may still be on the way
             player.Refresh();
             ResetTimelineForPath(player.State.Duration);
+            queue.SetCurrent(player.State.Path, player.State.Duration);
             if (editMode) _ = LoadKeyframesAsync(player.State.Path);
             autoSkip.Arm(player.State.Path);
             ApplyTrackPreference();
@@ -244,11 +251,26 @@ namespace Blend
             }
         }
 
+        void OnEndOfFile()
+        {
+            if (closing || player == null || !st.AutoPlayNext) return;
+            string cur = player.State.Path;
+            if (string.IsNullOrEmpty(cur)) return;
+            queue.SetCurrent(cur, player.State.Duration);
+            var next = queue.Next(cur);
+            if (next == null) return;
+            Open(next.Path);
+            ShowToast("Playing next: " + next.Title);
+        }
+
         void Step(int dir)
         {
-            string next = FolderList.Neighbour(player.State.Path, dir);
+            string cur = player.State.Path;
+            queue.SetCurrent(cur, player.State.Duration);
+            var target = dir > 0 ? queue.Next(cur) : queue.Previous(cur);
+            string next = target?.Path ?? FolderList.Neighbour(cur, dir);
             if (next != null) Open(next);
-            else ShowToast(dir > 0 ? "This is the last video in the folder" : "This is the first video in the folder");
+            else ShowToast(dir > 0 ? "This is the last video in the queue" : "This is the first video in the queue");
         }
 
         // ---------------------------------------------------------------- opening files
@@ -273,8 +295,10 @@ namespace Blend
         // a drop or a pick of several files: the video first, its subtitles once it has loaded
         public void OpenFiles(IList<string> files)
         {
-            var vid = files.FirstOrDefault(FolderList.IsVideo) ?? files.FirstOrDefault(f => !FolderList.IsSubtitle(f));
+            var vids = files.Where(FolderList.IsVideo).ToList();
+            var vid = vids.FirstOrDefault() ?? files.FirstOrDefault(f => !FolderList.IsSubtitle(f));
             var subs = files.Where(FolderList.IsSubtitle).ToList();
+            if (vids.Count > 1) queue.Enqueue(vids);
             if (vid != null) { pendingSubs = subs; Open(vid); }
             else if (subs.Count > 0) AddSubtitles(subs);
         }
@@ -387,7 +411,7 @@ namespace Blend
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            var menu = PopupMenu.Current;
+            var menu = PopupMenu.CurrentAny;
             if (menu != null && menu.Bounds.Contains(PointToScreen(e.Location))) { menu.Wheel(e.Delta); return; }
             if (ClientRectangle.Contains(e.Location)) WheelVolume(e.Delta);
         }
@@ -516,15 +540,8 @@ namespace Blend
             bar.CompareDown += () => anime?.BeginCompare();
             bar.CompareUp += () => anime?.EndCompare();
             bar.BlackBarsToggle += ToggleBlackBars;
-            bar.EditToggle += ToggleEditMode;
-            bar.MarkIn += MarkIn;
-            bar.MarkOut += MarkOut;
-            bar.SplitSegment += SplitAtPlayhead;
-            bar.ToggleKeepSegment += ToggleKeepSegment;
-            bar.CycleSegment += CycleSegment;
-            bar.SnapKeyframesToggle += ToggleSnapKeyframes;
-            bar.ResetEdits += ResetEdits;
-            bar.OpenExport += OpenExport;
+            bar.EditorMenu += OpenEditorPopup;
+            bar.QueueMenu += OpenQueuePopup;
             bar.TrimIn += sec => TrimHandle(true, sec);
             bar.TrimOut += sec => TrimHandle(false, sec);
             bar.CopyFrame += () => CopyFrame(false);
@@ -589,10 +606,14 @@ namespace Blend
             else if (button == MouseButtons.XButton1 || button == MouseButtons.XButton2) gestures.SideUp();
         }
 
-        // ---------------------------------------------------------------- edit mode & export
+        // ---------------------------------------------------------------- edit mode, crop, queue & export
         void ResetTimelineForPath(double duration)
         {
             probeCts?.Cancel();
+            thumbCts?.Cancel();
+            CloseCropMode();
+            editCrop = null;
+            bar.HasEditCrop = false;
             bar.Keyframes = new double[0];
             timeline.Reset(duration);
             prevEditPos = 0;
@@ -623,28 +644,190 @@ namespace Blend
             if (!timeline.HasContent && player.State.Duration > 0) timeline.Reset(player.State.Duration);
         }
 
-        void ToggleEditMode()
+        void SetEditMode(bool on)
         {
-            if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
-            editMode = !editMode;
+            if (editMode == on) return;
+            editMode = on;
             bar.EditMode = editMode;
             if (editMode)
             {
                 EnsureTimelineInitialized();
                 _ = LoadKeyframesAsync(player.State.Path);
             }
+            else CloseCropMode();
             LayoutOverlays();
+            bar.Invalidate();
+        }
+
+        void ToggleEditMode()
+        {
+            if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
+            SetEditMode(!editMode);
+        }
+
+        void OpenEditorPopup(Rectangle anchor)
+        {
+            if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
+            if (PopupMenu.ShouldSwallowTrigger(bar, "edit")) return;
+            if (!editMode) SetEditMode(true);
+            else EnsureTimelineInitialized();
+
+            var pop = new EditorPopup(s, timeline, () => player?.State.Duration ?? 0, () => st.SnapKeyframes, () => cropMode || editCrop.HasValue);
+            pop.MarkIn += MarkIn;
+            pop.MarkOut += MarkOut;
+            pop.SplitSegment += SplitAtPlayhead;
+            pop.ToggleKeepCurrent += ToggleKeepSegment;
+            pop.DeleteCurrent += DeleteSelectedPart;
+            pop.CropToggle += ToggleCropMode;
+            pop.SnapToggle += ToggleSnapKeyframes;
+            pop.ResetAll += ResetEdits;
+            pop.ExitEditor += () => SetEditMode(false);
+            pop.OpenExport += () => BeginInvoke((Action)OpenExport);
+            pop.SelectPart += idx =>
+            {
+                timeline.SelectIndex(idx);
+                if (timeline.Current != null && player != null)
+                    player.Command("seek", timeline.Current.Start.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
+                bar.Invalidate();
+            };
+            pop.TimelineChanged += () => bar.Invalidate();
+            pop.OpenAt(bar, anchor, "edit");
+        }
+
+        void OpenQueuePopup(Rectangle anchor)
+        {
+            if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
+            if (PopupMenu.ShouldSwallowTrigger(bar, "queue")) return;
+            queue.SetCurrent(player.State.Path, player.State.Duration);
+
+            QueuePopup pop = null;
+            pop = new QueuePopup(s, queue, () => st.AutoPlayNext, () => { st.AutoPlayNext = !st.AutoPlayNext; SaveSoon(); });
+            pop.PlayVideo += path => Open(path);
+            pop.RemoveVideo += path => { queue.Remove(path); };
+            pop.FormClosed += (o, e) => thumbCts?.Cancel();
+            pop.OpenAt(bar, anchor, "queue");
+
+            if (PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(pop);
+        }
+
+        async Task FillQueueThumbsAsync(QueuePopup pop)
+        {
+            thumbCts?.Cancel();
+            thumbCts?.Dispose();
+            thumbCts = new CancellationTokenSource();
+            var ct = thumbCts.Token;
+            var snapshot = queue.Items.ToList();
+            foreach (var it in snapshot)
+            {
+                if (ct.IsCancellationRequested || closing || pop.IsClosingOrDisposed) return;
+                if (it.Thumbnail != null && it.Duration > 0) continue;
+                try
+                {
+                    var res = await thumbCache.EnsureAsync(it.Path, it.Duration, ct);
+                    if (ct.IsCancellationRequested || closing || pop.IsClosingOrDisposed) return;
+                    if (res.Thumb != null || res.Duration > 0)
+                    {
+                        queue.UpdateMetadata(it.Path, res.Duration, res.Thumb);
+                        pop.RefreshView();
+                    }
+                }
+                catch { }
+            }
+        }
+
+        RectangleF CurrentVideoDisplayRect()
+        {
+            var host = video.Size;
+            int vw = player?.State.VideoW ?? 0, vh = player?.State.VideoH ?? 0;
+            if (player != null && int.TryParse(player.Get("osd-dimensions/w"), out int ow) && ow > 0 &&
+                int.TryParse(player.Get("osd-dimensions/h"), out int oh) && oh > 0)
+            {
+                int.TryParse(player.Get("osd-dimensions/ml"), out int ml);
+                int.TryParse(player.Get("osd-dimensions/mt"), out int mt);
+                int.TryParse(player.Get("osd-dimensions/mr"), out int mr);
+                int.TryParse(player.Get("osd-dimensions/mb"), out int mb);
+                float sx = host.Width / (float)ow, sy = host.Height / (float)oh;
+                return new RectangleF(ml * sx, mt * sy, (ow - ml - mr) * sx, (oh - mt - mb) * sy);
+            }
+            return EditCrop.FitRect(host, vw, vh);
+        }
+
+        void ConfigureCropOverlay()
+        {
+            if (cropOverlay == null || player == null) return;
+            int vw = Math.Max(2, player.State.VideoW), vh = Math.Max(2, player.State.VideoH);
+            var screenClient = video.RectangleToScreen(video.ClientRectangle);
+            cropOverlay.Configure(screenClient, CurrentVideoDisplayRect(), vw, vh, editCrop ?? bars?.Current);
+        }
+
+        void RaiseBarsAboveCrop()
+        {
+            if (topWin.IsHandleCreated && topWin.Visible) Native.SetWindowPos(topWin.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
+            if (barWin.IsHandleCreated && barWin.Visible) Native.SetWindowPos(barWin.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
+        }
+
+        void ToggleCropMode()
+        {
+            if (player?.State.HasFile != true) return;
+            if (cropMode) { CloseCropMode(); return; }
+            if (!editMode) SetEditMode(true);
+            PopupMenu.CloseCurrent();
+            cropMode = true;
+            bar.CropMode = true;
+            // Temporarily clear live mpv crop so user sees the full frame behind the darkened mask
+            if (bars != null && bars.On) player.Set("video-crop", "");
+
+            if (cropOverlay == null)
+            {
+                cropOverlay = new CropOverlay(s);
+                cropOverlay.CropChanged += r =>
+                {
+                    editCrop = EditCrop.IsFullFrame(r, Math.Max(2, player?.State.VideoW ?? 0), Math.Max(2, player?.State.VideoH ?? 0)) ? (CropRect?)null : r;
+                    bar.HasEditCrop = editCrop.HasValue;
+                    bar.Invalidate();
+                };
+                cropOverlay.MatchBlackBars += async () =>
+                {
+                    if (bars == null || player == null) return;
+                    var det = await bars.DetectForFileAsync(player.State.Path, player.State.Duration, player.State.VideoW, player.State.VideoH);
+                    if (det.HasValue && cropOverlay != null && !cropOverlay.IsDisposed) cropOverlay.SetCrop(det.Value);
+                    else ShowToast("No black bars found");
+                };
+                cropOverlay.ResetCrop += () =>
+                {
+                    if (player == null) return;
+                    editCrop = null;
+                    bar.HasEditCrop = false;
+                    cropOverlay.SetCrop(new CropRect(Math.Max(2, player.State.VideoW), Math.Max(2, player.State.VideoH), 0, 0));
+                    bar.Invalidate();
+                };
+                cropOverlay.CloseCrop += CloseCropMode;
+            }
+            ConfigureCropOverlay();
+            cropOverlay.ShowOverlay(this);
+            RaiseBarsAboveCrop();
+            bar.Invalidate();
+        }
+
+        void CloseCropMode()
+        {
+            if (!cropMode) return;
+            cropMode = false;
+            bar.CropMode = false;
+            cropOverlay?.HideOverlay();
+            if (bars != null && bars.On && bars.Current.HasValue && player != null)
+                player.Set("video-crop", bars.Current.Value.ToMpv());
             bar.Invalidate();
         }
 
         void MarkIn()
         {
             if (player?.State.HasFile != true) return;
-            if (!editMode) ToggleEditMode();
+            if (!editMode) SetEditMode(true);
             EnsureTimelineInitialized();
             if (timeline.SetIn(player.State.Position, bar.Keyframes, st.SnapKeyframes))
             {
-                ShowToast("In " + BottomBar.Time(timeline.Current.Start));
+                ShowToast("Start " + BottomBar.Time(timeline.Current.Start));
                 bar.Invalidate();
             }
         }
@@ -652,11 +835,11 @@ namespace Blend
         void MarkOut()
         {
             if (player?.State.HasFile != true) return;
-            if (!editMode) ToggleEditMode();
+            if (!editMode) SetEditMode(true);
             EnsureTimelineInitialized();
             if (timeline.SetOut(player.State.Position, bar.Keyframes, st.SnapKeyframes))
             {
-                ShowToast("Out " + BottomBar.Time(timeline.Current.End));
+                ShowToast("End " + BottomBar.Time(timeline.Current.End));
                 bar.Invalidate();
             }
         }
@@ -664,34 +847,33 @@ namespace Blend
         void SplitAtPlayhead()
         {
             if (player?.State.HasFile != true) return;
-            if (!editMode) ToggleEditMode();
+            if (!editMode) SetEditMode(true);
             EnsureTimelineInitialized();
             if (timeline.SplitAt(player.State.Position))
             {
                 ShowToast("Split at " + BottomBar.Time(player.State.Position));
                 bar.Invalidate();
             }
-            else ShowToast("Move playhead inside a segment to split");
+            else ShowToast("Move playhead inside a part to split");
         }
 
         void ToggleKeepSegment()
         {
             if (timeline.ToggleKeep())
             {
-                ShowToast(timeline.Current.Keep ? "Segment kept" : "Segment dropped");
+                ShowToast(timeline.Current.Keep ? "Keeping part" : "Cutting part");
                 bar.Invalidate();
             }
         }
 
-        void CycleSegment()
+        void DeleteSelectedPart()
         {
-            timeline.Cycle(+1);
-            if (timeline.Current != null && player != null)
+            if (timeline.RemoveSegment())
             {
-                player.Command("seek", timeline.Current.Start.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
-                ShowToast("Segment " + (timeline.Selected + 1) + " of " + timeline.Segments.Count + (timeline.Current.Keep ? " (Keep)" : " (Drop)"));
+                ShowToast("Part deleted");
+                bar.Invalidate();
             }
-            bar.Invalidate();
+            else ShowToast(timeline.Segments.Count <= 1 ? "Split first to delete a part" : "Keep at least one part");
         }
 
         void ToggleSnapKeyframes()
@@ -706,6 +888,8 @@ namespace Blend
         void ResetEdits()
         {
             timeline.Reset(player?.State.Duration ?? timeline.TotalDuration);
+            editCrop = null;
+            bar.HasEditCrop = false;
             bar.Invalidate();
             ShowToast("Cuts cleared");
         }
@@ -725,6 +909,8 @@ namespace Blend
         {
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
             EnsureTimelineInitialized();
+            if (timeline.KeptCount == 0) { ShowToast("Keep at least one part to export"); return; }
+            CloseCropMode();
             var ps = player.State;
             string path = ps.Path;
             int vw = ps.VideoW, vh = ps.VideoH;
@@ -752,7 +938,7 @@ namespace Blend
                 s, st, path, timeline, info, kf, bars?.Current, Rotation,
                 () => tools.EnsureFfmpegAsync(p => { }, CancellationToken.None),
                 (p, d) => bars != null ? bars.DetectForFileAsync(p, d, info.Width > 0 ? info.Width : vw, info.Height > 0 ? info.Height : vh) : Task.FromResult<CropRect?>(null),
-                ClipboardFileSink))
+                ClipboardFileSink, editCrop))
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;
@@ -766,7 +952,7 @@ namespace Blend
             var r = RectangleToScreen(ClientRectangle);
             if (aboveBar && !setupShowing)
             {
-                OverlayLayout(r, s, out _, out var b, editMode);
+                OverlayLayout(r, s, out _, out var b);
                 r.Height = Math.Max(S(60), b.Top - r.Top + S(14));
             }
             return r;
@@ -790,7 +976,17 @@ namespace Blend
 
         public bool HandleKey(Keys keyData)
         {
-            if (keyData == Keys.Escape) { if (fullscreen) { ToggleFullscreen(); return true; } return false; }
+            if (keyData == Keys.Escape)
+            {
+                if (cropMode) { CloseCropMode(); return true; }
+                if (fullscreen) { ToggleFullscreen(); return true; }
+                return false;
+            }
+            if (editMode && (keyData == Keys.Delete || keyData == Keys.Back) && player != null && !setupShowing && !PopupMenu.IsOpen)
+            {
+                DeleteSelectedPart();
+                return true;
+            }
             string action = st.Shortcuts.Find(keyData);
             if (action == null) return false;
             if (action == "fullscreen") { ToggleFullscreen(); return true; }
@@ -860,6 +1056,8 @@ namespace Blend
             ticker.Stop();
             setupCts?.Cancel();
             probeCts?.Cancel();
+            thumbCts?.Cancel();
+            CloseCropMode();
             PopupMenu.CloseCurrent();
             toast.Dismiss(); skipToast.Dismiss(); volumeHud.Dismiss();
             try
@@ -881,7 +1079,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); }
+            if (disposing) { setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); }
             base.Dispose(disposing);
         }
 
