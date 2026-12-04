@@ -14,7 +14,7 @@ NEW IN 1.1.1:
 - Added a subtitle offset remembered per folder: Apply offset to this folder, and Clear folder offset.
 - Added Reset speed (Ctrl+D).
 - Added Picture sliders in Settings > Playback: brightness, contrast, saturation, gamma and hue. Double-click a slider to reset it.
-- Moved the editor button from the bottom bar to an Edit video button beside Settings in the top bar. It opens the export window; E still opens the editor.
+- Moved the editor button from the bottom bar to an Edit video button beside Settings in the top bar. It opens and closes the editor, the same as E; Ctrl+E in the editor opens the export window.
 - The Up next popup now stays open while you use it, and closes with a click outside, Esc, or its button.
 - Redrew the Shuffle and Repeat icons.
 - Fixed Save in the editor refusing a good lossless cut: such a cut starts on the keyframe just before your start point, so it runs a few seconds longer.

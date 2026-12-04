@@ -1113,7 +1113,7 @@ namespace Blend
             top.PinToggle += () => { if (PopupMenu.ShouldSwallowTrigger(top, "pin")) return; SetPin(!st.KeepOnTop, !st.KeepOnTop); };
             top.PinMenu += OpenPinMenu;
             top.OpenSettings += ShowSettings;
-            top.EditVideo += () => BeginInvoke((Action)OpenExport);
+            top.EditVideo += ToggleEditMode;
             top.Minimize += () => WindowState = FormWindowState.Minimized;
             top.MaximizeToggle += ToggleMaximize;
             top.CloseWindow += Close;

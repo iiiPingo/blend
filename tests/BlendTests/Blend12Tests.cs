@@ -152,7 +152,9 @@ namespace Blend
                 Ok(f.TopForTest.Hits.ContainsKey("edit") && f.TopForTest.Tip("edit") == "Edit video", "the top bar has Edit video");
                 Eq(f.TopForTest.Hits["settings"].Left - 2, f.TopForTest.Hits["edit"].Right, "right beside Settings");
                 f.TopForTest.Press("edit"); Pump(40);
-                Eq(1, exports, "it opens the export and edit window");
+                Ok(f.EditModeForTest && exports == 0, "it opens the editor, not the export window");
+                f.TopForTest.Press("edit"); Pump(40);
+                Ok(!f.EditModeForTest, "and closes it again");
                 Ok(!f.BarForTest.Hits.ContainsKey("edit"), "no editor button on the bottom bar");
                 Ok(!f.MorePage(null).Any(i => i.Text == "Edit and cut"), "nor in its More menu");
                 f.HandleKey(Keys.E); Pump(30);
@@ -179,7 +181,7 @@ namespace Blend
                 f.CloseVideo(); Pump(60);
                 Ok(f.QueuePopupForTest == null, "closing the video closes it");
                 f.TopForTest.Press("edit"); Pump(40);
-                Eq(1, exports, "Edit video without a video opens nothing");
+                Ok(!f.EditModeForTest && exports == 0, "Edit video without a video opens nothing");
                 Eq("Open a video first", f.NoteToastForTest.Message, "it says why");
             }
         }

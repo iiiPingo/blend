@@ -232,7 +232,7 @@ namespace Blend
                         Toggle_("showanime4k", "Anime4K pill"),
                         Toggle_("showcompare", "Hold to compare"),
                         Toggle_("showbars", "Remove black bars"),
-                        Toggle_("showedit", "Edit video", "The film button beside Settings at the top; the keyboard shortcut still opens the editor"),
+                        Toggle_("showedit", "Edit video", "The film button beside Settings at the top; it opens and closes the editor"),
                         Toggle_("showqueue", "Up next queue"),
                         Toggle_("showcopy", "Copy frame"),
                         Toggle_("showspeed", "Speed"));
