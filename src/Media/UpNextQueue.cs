@@ -538,6 +538,36 @@ namespace Blend
             if (thumb != null) it.Thumbnail = thumb;
         }
 
+        // After an in-place Save (possibly with a new extension), point the existing queue item at the new file
+        // and clear its stale thumbnail/duration/dates so nothing references the old file.
+        public void ReplacePath(string oldPath, string newPath, double newDuration)
+        {
+            if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath)) return;
+            removedPaths.Remove(newPath);
+            if (string.Equals(CurrentPath, oldPath, StringComparison.OrdinalIgnoreCase))
+                CurrentPath = newPath;
+            for (int i = 0; i < extraPaths.Count; i++)
+                if (string.Equals(extraPaths[i], oldPath, StringComparison.OrdinalIgnoreCase))
+                    extraPaths[i] = newPath;
+
+            var it = Items.FirstOrDefault(x => string.Equals(x.Path, oldPath, StringComparison.OrdinalIgnoreCase));
+            if (it != null)
+            {
+                bool renamed = !string.Equals(oldPath, newPath, StringComparison.OrdinalIgnoreCase);
+                it.Path = newPath;
+                if (renamed)
+                {
+                    var parsed = EpisodeParser.Parse(newPath);
+                    it.Title = parsed.CleanTitle;
+                    it.Badge = parsed.Badge;
+                }
+                if (newDuration > 0) it.Duration = newDuration;
+                it.Thumbnail = null;
+                it.DatesLoaded = false;
+                if (renamed && !Shuffle) ApplyOrder();
+            }
+        }
+
         public QueueItem Next(string fromPath = null) => Step(fromPath ?? CurrentPath, +1, false);
         public QueueItem Previous(string fromPath = null) => Step(fromPath ?? CurrentPath, -1, false);
         public QueueItem ManualNext(string fromPath = null) => Step(fromPath ?? CurrentPath, +1, true);

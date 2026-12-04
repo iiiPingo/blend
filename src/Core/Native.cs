@@ -150,5 +150,65 @@ namespace Blend
             if (cds.dwData != (IntPtr)CopyDataOpen || cds.cbData <= 0 || cds.lpData == IntPtr.Zero) return null;
             return Marshal.PtrToStringUni(cds.lpData, cds.cbData / 2).TrimEnd('\0');
         }
+
+        // ---------------------------------------------------------------- Recycle Bin (no NuGet)
+        const uint FO_DELETE = 0x0003;
+        const ushort FOF_SILENT = 0x0004;
+        const ushort FOF_NOCONFIRMATION = 0x0010;
+        const ushort FOF_ALLOWUNDO = 0x0040;
+        const ushort FOF_NOERRORUI = 0x0400;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)]
+        struct SHFILEOPSTRUCT32
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            public string pFrom;
+            public string pTo;
+            public ushort fFlags;
+            [MarshalAs(UnmanagedType.Bool)] public bool fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            public string lpszProgressTitle;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SHFILEOPSTRUCT64
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            public string pFrom;
+            public string pTo;
+            public ushort fFlags;
+            [MarshalAs(UnmanagedType.Bool)] public bool fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            public string lpszProgressTitle;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")]
+        static extern int SHFileOperation32(ref SHFILEOPSTRUCT32 op);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")]
+        static extern int SHFileOperation64(ref SHFILEOPSTRUCT64 op);
+
+        public static bool SendToRecycleBin(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path)) return false;
+                string full = System.IO.Path.GetFullPath(path);
+                ushort flags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
+                if (IntPtr.Size == 8)
+                {
+                    var op = new SHFILEOPSTRUCT64 { wFunc = FO_DELETE, pFrom = full + "\0\0", fFlags = flags };
+                    return SHFileOperation64(ref op) == 0 && !op.fAnyOperationsAborted && !System.IO.File.Exists(full);
+                }
+                else
+                {
+                    var op = new SHFILEOPSTRUCT32 { wFunc = FO_DELETE, pFrom = full + "\0\0", fFlags = flags };
+                    return SHFileOperation32(ref op) == 0 && !op.fAnyOperationsAborted && !System.IO.File.Exists(full);
+                }
+            }
+            catch (Exception ex) { Log.Crash(ex); return false; }
+        }
     }
 }

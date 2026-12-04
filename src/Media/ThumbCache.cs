@@ -56,6 +56,12 @@ namespace Blend
             return Path.Combine(CacheDir, KeyFor(videoPath, sz, ticks) + ".png");
         }
 
+        public void Invalidate(string videoPath)
+        {
+            if (string.IsNullOrEmpty(videoPath)) return;
+            mem.TryRemove(videoPath, out _);
+        }
+
         public Image TryCached(string videoPath)
         {
             if (string.IsNullOrEmpty(videoPath)) return null;

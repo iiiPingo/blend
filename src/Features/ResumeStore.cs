@@ -181,6 +181,21 @@ namespace Blend
             }
         }
 
+        // Removes all entries matching a file path regardless of its previous size (used after in-place Save).
+        public void RemoveAllForPath(string path)
+        {
+            string norm = NormalizePath(path);
+            if (norm.Length == 0) return;
+            string prefix = norm + "|";
+            lock (gate)
+            {
+                var matching = entries.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (matching.Count == 0) return;
+                foreach (var k in matching) entries.Remove(k);
+                SaveLocked(null, null);
+            }
+        }
+
         public void MarkUnwatched(string path)
         {
             long sz = SizeLookup(path);

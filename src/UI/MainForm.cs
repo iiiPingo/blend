@@ -54,10 +54,10 @@ namespace Blend
         SeekThumbCache seekThumbs;
         CropOverlay cropOverlay;
         Smtc smtc;
-        string pendingFile, shownPath, stoppedAfterPath, pendingResumePath;
+        string pendingFile, shownPath, stoppedAfterPath, pendingResumePath, pendingSaveReopenPath;
         string previousPath, loadingPath;
-        double pendingResumePos, previousPosition, pendingRecoveryPosition;
-        bool fileLoadedForCurrent, playbackRestartedForCurrent, recoveringFromLoadError;
+        double pendingResumePos, previousPosition, pendingRecoveryPosition, pendingSaveReopenPos;
+        bool fileLoadedForCurrent, playbackRestartedForCurrent, recoveringFromLoadError, pendingResumeFromSave, pendingSaveReopenPaused;
         List<string> pendingSubs = new List<string>();
         PartsPopup partsPop;
         Icon ownedIcon;
@@ -362,7 +362,17 @@ namespace Blend
             if (subs.Count > 0) AddSubtitles(subs);        // dropped subtitles win over the preference
             if (st.AutoSyncSubs) _ = AutoSyncAfterLoad(loadedPath);
             pendingResumePath = null;
-            if (recovered && pendingRecoveryPosition > 1 && string.Equals(loadedPath, previousPath, StringComparison.OrdinalIgnoreCase))
+            pendingResumeFromSave = false;
+            if (!string.IsNullOrEmpty(pendingSaveReopenPath) && string.Equals(loadedPath, pendingSaveReopenPath, StringComparison.OrdinalIgnoreCase))
+            {
+                pendingSaveReopenPath = null;
+                pendingResumePath = loadedPath;
+                pendingResumePos = pendingSaveReopenPos;
+                pendingResumeFromSave = true;
+                if (pendingSaveReopenPaused) player.Set("pause", "yes");
+                pendingSaveReopenPaused = false;
+            }
+            else if (recovered && pendingRecoveryPosition > 1 && string.Equals(loadedPath, previousPath, StringComparison.OrdinalIgnoreCase))
             {
                 pendingResumePath = loadedPath;
                 pendingResumePos = pendingRecoveryPosition;
@@ -416,7 +426,15 @@ namespace Blend
 
             double target = pendingResumePos;
             string rp = pendingResumePath;
+            bool fromSave = pendingResumeFromSave;
             pendingResumePath = null;
+            pendingResumeFromSave = false;
+            if (fromSave)
+            {
+                if (target > 0.05 && target < dur - 0.25)
+                    player.Command("seek", target.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
+                return;
+            }
             if (target < ResumeStore.MinSaveSeconds || target >= dur - 1) return;
 
             player.Command("seek", target.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
@@ -1550,12 +1568,80 @@ namespace Blend
             var crop = EditCrop.ForExport(history.Crop, info.Width, info.Height, info.SourceRotation);
             var frame = EditCrop.FrameSize(info.Width, info.Height, info.SourceRotation);
 
+            double preSavePos = ps.Position;
+            bool preSavePaused = ps.Paused;
+
+            Action unloadForSave = () =>
+            {
+                void DoUnload()
+                {
+                    if (closing || player == null) return;
+                    if (player.State.HasFile && string.Equals(player.State.Path, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        preSavePos = player.State.Position;
+                        preSavePaused = player.State.Paused;
+                        probeCts?.Cancel();
+                        thumbCts?.Cancel();
+                        CancelSeekThumbs();
+                        CancelAniSkip();
+                        CancelSubSync();
+                        player.Command("stop");
+                    }
+                }
+                if (InvokeRequired) Invoke((Action)DoUnload);
+                else DoUnload();
+            };
+
+            Action<SafeReplaceResult, List<EditSegment>> handleSaved = (res, kept) =>
+            {
+                if (closing || res == null || !res.Ok) return;
+                prober?.Invalidate(path);
+                prober?.Invalidate(res.FinalPath);
+                thumbCache?.Invalidate(path);
+                thumbCache?.Invalidate(res.FinalPath);
+                seekThumbs?.Reset();
+
+                double newPos = SafeReplace.AdjustPosition(preSavePos, kept, res.NewDuration);
+                resumeStore.RemoveAllForPath(path);
+                if (!string.Equals(path, res.FinalPath, StringComparison.OrdinalIgnoreCase))
+                    resumeStore.RemoveAllForPath(res.FinalPath);
+                if (newPos >= ResumeStore.MinSaveSeconds && res.NewDuration > 0)
+                    resumeStore.RecordProgress(res.FinalPath, newPos, res.NewDuration, null);
+
+                queue.ReplacePath(path, res.FinalPath, res.NewDuration);
+                pendingSaveReopenPath = res.FinalPath;
+                pendingSaveReopenPos = newPos;
+                pendingSaveReopenPaused = preSavePaused;
+                Open(res.FinalPath);
+            };
+
+            Action handleSaveFailedAfterUnload = () =>
+            {
+                if (closing || !File.Exists(path)) return;
+                pendingSaveReopenPath = path;
+                pendingSaveReopenPos = preSavePos;
+                pendingSaveReopenPaused = preSavePaused;
+                Open(path);
+            };
+
+            Func<string, CancellationToken, Task<MediaInfo>> probeTemp = async (tempPath, ct) =>
+            {
+                if (prober != null)
+                {
+                    prober.Invalidate(tempPath);
+                    var probed = await prober.ProbeInfoAsync(tempPath, ct);
+                    prober.Invalidate(tempPath);
+                    return probed;
+                }
+                return null;
+            };
+
             bool exported;
             using (var f = new EditExportForm(
                 s, st, path, timeline, info, kf, bars?.Current, Rotation,
                 () => tools.EnsureFfmpegAsync(p => { }, CancellationToken.None),
                 (p, d) => bars != null ? bars.DetectForFileAsync(p, d, frame.Width > 0 ? frame.Width : shownFrame.Width, frame.Height > 0 ? frame.Height : shownFrame.Height) : Task.FromResult<CropRect?>(null),
-                ClipboardFileSink, crop))
+                ClipboardFileSink, crop, probeTemp, unloadForSave, handleSaved, handleSaveFailedAfterUnload))
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;

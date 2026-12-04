@@ -142,6 +142,13 @@ namespace Blend
         public MediaInfo TryCachedInfo(string path) => !string.IsNullOrEmpty(path) && infoCache.TryGetValue(path, out var v) ? v : null;
         public double[] TryCachedKeyframes(string path) => !string.IsNullOrEmpty(path) && kfCache.TryGetValue(path, out var v) ? v : null;
 
+        public void Invalidate(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            infoCache.Remove(path);
+            kfCache.Remove(path);
+        }
+
         public async Task<MediaInfo> ProbeInfoAsync(string path, CancellationToken ct)
         {
             if (string.IsNullOrEmpty(path)) return new MediaInfo();

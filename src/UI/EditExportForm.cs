@@ -25,18 +25,23 @@ namespace Blend
         readonly MediaInfo info;
         readonly double[] keyframes;
         readonly Func<Task<string>> ensureFfmpeg;
+        readonly Func<string, CancellationToken, Task<MediaInfo>> probeTemp;
         readonly Func<string, double, Task<CropRect?>> detectBlackBars;
         readonly Func<string, bool> clipboardFileSink;
+        readonly Action unloadOriginal;
+        readonly Action<SafeReplaceResult, List<EditSegment>> onSaved;
+        readonly Action onSaveFailedAfterUnload;
         readonly CropRect? editCropRect;
         readonly VideoExporter exporter = new VideoExporter();
 
         readonly Surface surface;
         readonly Panel footer;
-        readonly FlatBtn btnExport, btnCancel, btnExtra;
+        readonly FlatBtn btnExport, btnSave, btnCancel, btnExtra;
         readonly TextBox tbCustomMb, tbCropW, tbCropH, tbCropX, tbCropY;
         Font fTitle, fBody, fSmall, fBold, fInput;
 
         ExportMode mode = ExportMode.LosslessCopy;
+        bool autoDefaultedMode;
         CropChoice cropChoice = CropChoice.None;
         CropRect? blackBarCrop;
         CropRect customCrop;
@@ -52,7 +57,7 @@ namespace Blend
         string[] detectedGpu = new string[0];
         bool gpuProbed;
 
-        bool busy, syncInputs;
+        bool busy, syncInputs, savedInPlace;
         double progressFrac = -1;
         string statusText = "Ready", errorText, lastOutputPath;
         CancellationTokenSource exportCts;
@@ -69,7 +74,11 @@ namespace Blend
             Func<Task<string>> ensureFfmpeg,
             Func<string, double, Task<CropRect?>> detectBlackBars,
             Func<string, bool> clipboardFileSink,
-            CropRect? initialEditCrop = null)
+            CropRect? initialEditCrop = null,
+            Func<string, CancellationToken, Task<MediaInfo>> probeTemp = null,
+            Action unloadOriginal = null,
+            Action<SafeReplaceResult, List<EditSegment>> onSaved = null,
+            Action onSaveFailedAfterUnload = null)
         {
             s = scale;
             st = settings;
@@ -80,8 +89,12 @@ namespace Blend
             blackBarCrop = activeBlackBars;
             editCropRect = initialEditCrop;
             this.ensureFfmpeg = ensureFfmpeg;
+            this.probeTemp = probeTemp;
             this.detectBlackBars = detectBlackBars;
             this.clipboardFileSink = clipboardFileSink ?? VideoExporter.CopyFileToClipboard;
+            this.unloadOriginal = unloadOriginal;
+            this.onSaved = onSaved;
+            this.onSaveFailedAfterUnload = onSaveFailedAfterUnload;
 
             rotateDeg = MediaProbe.NormalizeRotation(currentRotation);
             frame = EditCrop.FrameSize(info.Width, info.Height, info.SourceRotation);
@@ -103,7 +116,10 @@ namespace Blend
             copyClipboard = st.ExportCopyFile;
             exportFolder = st.ExportFolder ?? "";
             if (!timeline.IsTrimmed && !initialEditCrop.HasValue && !activeBlackBars.HasValue && rotateDeg == 0)
+            {
                 mode = ExportMode.TargetSize;   // opened directly to shrink when nothing is cut/cropped yet
+                autoDefaultedMode = true;
+            }
 
             Text = "Export and shrink";
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -124,7 +140,7 @@ namespace Blend
             tbCropH = MakeInput(customCrop.H.ToString());
             tbCropX = MakeInput(customCrop.X.ToString());
             tbCropY = MakeInput(customCrop.Y.ToString());
-            tbCustomMb.TextChanged += (o, e) => { if (!syncInputs && double.TryParse(tbCustomMb.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && v > 0) { targetMb = Math.Min(4096, v); st.ExportTargetMb = (int)Math.Round(targetMb); surface.Invalidate(); } };
+            tbCustomMb.TextChanged += (o, e) => { if (!syncInputs && double.TryParse(tbCustomMb.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && v > 0) { targetMb = Math.Min(4096, v); autoDefaultedMode = false; st.ExportTargetMb = (int)Math.Round(targetMb); UpdateSaveEnabled(); surface.Invalidate(); } };
             void SyncCropFromBoxes()
             {
                 if (syncInputs) return;
@@ -132,6 +148,7 @@ namespace Blend
                     int.TryParse(tbCropX.Text, out int x) && int.TryParse(tbCropY.Text, out int y) && w > 2 && h > 2 && x >= 0 && y >= 0)
                 {
                     customCrop = new CropRect(w, h, x, y);
+                    UpdateSaveEnabled();
                     surface.Invalidate();
                 }
             }
@@ -145,10 +162,12 @@ namespace Blend
             footer.Paint += PaintFooter;
 
             btnExport = new FlatBtn("Export", s, true) { Width = S(104), Height = S(32) };
+            btnSave = new FlatBtn("Save", s, false) { Width = S(84), Height = S(32) };
             btnCancel = new FlatBtn("Close", s, false) { Width = S(82), Height = S(32) };
             btnExtra = new FlatBtn("Copy file", s, false) { Width = S(96), Height = S(32), Visible = false };
 
             btnExport.Click += (o, e) => Log.Safe(StartExportAsync);
+            btnSave.Click += (o, e) => Log.Safe(StartSaveAsync);
             btnCancel.Click += (o, e) => { if (busy) exportCts?.Cancel(); else Close(); };
             btnExtra.Click += (o, e) =>
             {
@@ -160,6 +179,7 @@ namespace Blend
             };
 
             footer.Controls.Add(btnExport);
+            footer.Controls.Add(btnSave);
             footer.Controls.Add(btnCancel);
             footer.Controls.Add(btnExtra);
             footer.Resize += (o, e) => LayoutFooterButtons();
@@ -168,6 +188,7 @@ namespace Blend
             Controls.Add(footer);
             LayoutFooterButtons();
             SyncInputs();
+            UpdateSaveEnabled();
         }
 
         int S(float v) => (int)Math.Round(v * s);
@@ -199,6 +220,7 @@ namespace Blend
             BuildFonts();
             footer.Height = S(FooterHeight);
             btnExport.SetScale(s); btnExport.Size = new Size(S(104), S(32));
+            btnSave.SetScale(s); btnSave.Size = new Size(S(84), S(32));
             btnCancel.SetScale(s); btnCancel.Size = new Size(S(82), S(32));
             btnExtra.SetScale(s); btnExtra.Size = new Size(S(96), S(32));
             surface.SetScale(s);
@@ -208,13 +230,29 @@ namespace Blend
             footer.Invalidate();
         }
 
-        public ExportMode Mode { get => mode; set { mode = value; surface.Invalidate(); } }
-        public void SetModeForTest(ExportMode m) { mode = m; SyncInputs(); surface.Invalidate(); }
+        public ExportMode Mode { get => mode; set { mode = value; autoDefaultedMode = false; UpdateSaveEnabled(); surface.Invalidate(); } }
+        public void SetModeForTest(ExportMode m) { mode = m; autoDefaultedMode = false; SyncInputs(); UpdateSaveEnabled(); surface.Invalidate(); }
         public void SetDetectedGpuForTest(params string[] gpus) { detectedGpu = gpus ?? new string[0]; gpuProbed = true; surface.Invalidate(); }
         public IReadOnlyDictionary<string, Rectangle> Hits => surface.Hits;
         public bool Exported => lastOutputPath != null;          // a file was written (the editor then closes)
-        public bool MuteAudio { get => muteAudio; set { muteAudio = value && info.HasAudio; surface.Invalidate(); } }
+        public bool SavedInPlace => savedInPlace;
+        public bool SaveEnabledForTest => btnSave.Enabled;
+        public bool HasEdits =>
+            (timeline != null && timeline.IsTrimmed)
+            || ActiveCrop().HasValue
+            || MediaProbe.NormalizeRotation(rotateDeg) != 0
+            || resCap != ResolutionCap.Original
+            || muteAudio
+            || (mode != ExportMode.LosslessCopy && !autoDefaultedMode);
+        public bool MuteAudio { get => muteAudio; set { muteAudio = value && info.HasAudio; UpdateSaveEnabled(); surface.Invalidate(); } }
         public void Press(string key) => surface.Press(key);
+
+        void UpdateSaveEnabled()
+        {
+            if (btnSave == null) return;
+            bool hasKept = timeline == null || timeline.Segments.Count == 0 || timeline.KeptCount > 0;
+            btnSave.Enabled = !busy && !string.IsNullOrEmpty(sourcePath) && HasEdits && hasKept;
+        }
 
         TextBox MakeInput(string text) => new TextBox
         {
@@ -231,7 +269,8 @@ namespace Blend
         {
             int y = S(22), right = footer.Width - S(16);
             btnExport.Location = new Point(right - btnExport.Width, y);
-            btnCancel.Location = new Point(btnExport.Left - S(8) - btnCancel.Width, y);
+            btnSave.Location = new Point(btnExport.Left - S(8) - btnSave.Width, y);
+            btnCancel.Location = new Point(btnSave.Left - S(8) - btnCancel.Width, y);
             btnExtra.Location = new Point(btnCancel.Left - S(8) - btnExtra.Width, y);
         }
 
@@ -354,6 +393,7 @@ namespace Blend
             progressFrac = 0;
             statusText = "Preparing ffmpeg...";
             btnExport.Enabled = false;
+            btnSave.Enabled = false;
             btnCancel.Text = "Cancel";
             surface.Invalidate();
             footer.Invalidate();
@@ -419,6 +459,137 @@ namespace Blend
                 {
                     busy = false;
                     btnExport.Enabled = true;
+                    UpdateSaveEnabled();
+                    btnCancel.Text = "Close";
+                    surface.Invalidate();
+                    footer.Invalidate();
+                }
+            }
+        }
+
+        async void StartSaveAsync()
+        {
+            if (busy || !HasEdits) return;
+            var req = BuildRequest();
+            if (req.Segments.Count == 0 && timeline != null && timeline.Segments.Count > 0)
+            {
+                errorText = "No kept segments selected. Mark at least one segment to keep.";
+                footer.Invalidate();
+                return;
+            }
+
+            errorText = null;
+            lastOutputPath = null;
+            savedInPlace = false;
+            btnExtra.Visible = false;
+            busy = true;
+            progressFrac = 0;
+            statusText = "Preparing ffmpeg...";
+            btnExport.Enabled = false;
+            btnSave.Enabled = false;
+            btnCancel.Text = "Cancel";
+            surface.Invalidate();
+            footer.Invalidate();
+
+            exportCts?.Dispose();
+            exportCts = new CancellationTokenSource();
+            var ct = exportCts.Token;
+            var keptSnapshot = req.Segments.Select(seg => seg.Clone()).ToList();
+
+            try
+            {
+                string ffmpeg = await ensureFfmpeg();
+                if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg))
+                    throw new InvalidOperationException("ffmpeg isn't ready yet.");
+                if (!gpuProbed)
+                {
+                    detectedGpu = await Task.Run(() => VideoExporter.ProbeGpuEncoders(ffmpeg), ct);
+                    gpuProbed = true;
+                }
+
+                Action<ExportProgress> reportProgress = p =>
+                {
+                    if (IsDisposed) return;
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed) return;
+                        progressFrac = p.Fraction;
+                        string spd = double.IsNaN(p.Speed) ? "" : "  ·  " + p.Speed.ToString("0.0", CultureInfo.InvariantCulture) + "x";
+                        string eta = FfmpegProgress.FormatEta(p.EtaSeconds);
+                        if (eta.Length > 0) eta = "  ·  " + eta;
+                        string pct = p.Fraction >= 0 && p.Fraction < 1 ? " " + (int)Math.Round(p.Fraction * 100) + "%" : "";
+                        statusText = p.Phase + pct + spd + eta;
+                        footer.Invalidate();
+                    }));
+                };
+
+                Action<string> reportStatus = msg =>
+                {
+                    if (IsDisposed) return;
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed) return;
+                        statusText = msg;
+                        footer.Invalidate();
+                    }));
+                };
+
+                Func<string, CancellationToken, Task<MediaInfo>> proberFn = probeTemp ?? (async (path, token) =>
+                {
+                    string dir = Path.GetDirectoryName(ffmpeg);
+                    string ffprobe = string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, "ffprobe.exe");
+                    if (string.IsNullOrEmpty(ffprobe) || !File.Exists(ffprobe)) return null;
+                    var p = new MediaProber(() => Task.FromResult(ffprobe));
+                    return await p.ProbeInfoAsync(path, token);
+                });
+
+                var result = await SafeReplace.ExecuteAsync(
+                    req,
+                    (tempReq, token) => exporter.ExportAsync(ffmpeg, tempReq, detectedGpu, reportProgress, null, token),
+                    proberFn,
+                    unloadOriginal,
+                    Native.SendToRecycleBin,
+                    File.Move,
+                    clipboardFileSink,
+                    reportStatus,
+                    ct);
+
+                if (IsDisposed) return;
+                if (result.Canceled)
+                {
+                    if (result.UnloadedOriginal) onSaveFailedAfterUnload?.Invoke();
+                    statusText = "Canceled";
+                    progressFrac = -1;
+                }
+                else if (result.Ok)
+                {
+                    lastOutputPath = result.FinalPath;
+                    savedInPlace = true;
+                    string extra = result.ExtensionChanged ? " as " + Path.GetFileName(result.FinalPath) : "";
+                    if (result.CopiedToClipboard) extra += " · Copied to clipboard";
+                    if (result.UsedFallback) extra += " (used CPU x264 fallback)";
+                    statusText = "Saved" + extra;
+                    progressFrac = 1;
+                    btnExtra.Visible = true;
+                    onSaved?.Invoke(result, keptSnapshot);
+                }
+                else
+                {
+                    if (result.UnloadedOriginal) onSaveFailedAfterUnload?.Invoke();
+                    errorText = result.Error ?? "Save failed";
+                    statusText = "Save failed";
+                    progressFrac = -1;
+                }
+            }
+            catch (OperationCanceledException) { statusText = "Canceled"; progressFrac = -1; }
+            catch (Exception ex) { Log.Crash(ex); errorText = ex.Message; statusText = "Save failed"; progressFrac = -1; }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    busy = false;
+                    btnExport.Enabled = true;
+                    UpdateSaveEnabled();
                     btnCancel.Text = "Close";
                     surface.Invalidate();
                     footer.Invalidate();
@@ -441,6 +612,7 @@ namespace Blend
                 catch { statusText = "Couldn't detect black bars"; }
                 footer.Invalidate();
             }
+            UpdateSaveEnabled();
             surface.Invalidate();
         }
 
@@ -521,9 +693,9 @@ namespace Blend
                 if (f.busy) return;
                 switch (key)
                 {
-                    case "mode:copy": f.mode = ExportMode.LosslessCopy; break;
-                    case "mode:size": f.mode = ExportMode.TargetSize; break;
-                    case "mode:crf": f.mode = ExportMode.Quality; break;
+                    case "mode:copy": f.mode = ExportMode.LosslessCopy; f.autoDefaultedMode = false; break;
+                    case "mode:size": f.mode = ExportMode.TargetSize; f.autoDefaultedMode = false; break;
+                    case "mode:crf": f.mode = ExportMode.Quality; f.autoDefaultedMode = false; break;
                     case "crop:none": f.cropChoice = CropChoice.None; break;
                     case "crop:bars": f.PickBlackBarsAsync(); return;
                     case "crop:custom": f.cropChoice = CropChoice.Custom; break;
@@ -535,13 +707,13 @@ namespace Blend
                     case "cap:1080": f.resCap = ResolutionCap.P1080; f.st.ExportResCap = 1080; break;
                     case "cap:720": f.resCap = ResolutionCap.P720; f.st.ExportResCap = 720; break;
                     case "cap:480": f.resCap = ResolutionCap.P480; f.st.ExportResCap = 480; break;
-                    case "mb:10": f.targetMb = 10; f.customMbActive = false; f.st.ExportTargetMb = 10; f.SyncInputs(); break;
-                    case "mb:25": f.targetMb = 25; f.customMbActive = false; f.st.ExportTargetMb = 25; f.SyncInputs(); break;
-                    case "mb:50": f.targetMb = 50; f.customMbActive = false; f.st.ExportTargetMb = 50; f.SyncInputs(); break;
-                    case "mb:custom": f.customMbActive = true; Invalidate(); f.tbCustomMb.Focus(); return;
-                    case "crf:18": f.crf = 18; break;
-                    case "crf:22": f.crf = 22; break;
-                    case "crf:26": f.crf = 26; break;
+                    case "mb:10": f.targetMb = 10; f.customMbActive = false; f.autoDefaultedMode = false; f.st.ExportTargetMb = 10; f.SyncInputs(); break;
+                    case "mb:25": f.targetMb = 25; f.customMbActive = false; f.autoDefaultedMode = false; f.st.ExportTargetMb = 25; f.SyncInputs(); break;
+                    case "mb:50": f.targetMb = 50; f.customMbActive = false; f.autoDefaultedMode = false; f.st.ExportTargetMb = 50; f.SyncInputs(); break;
+                    case "mb:custom": f.customMbActive = true; f.autoDefaultedMode = false; f.UpdateSaveEnabled(); Invalidate(); f.tbCustomMb.Focus(); return;
+                    case "crf:18": f.crf = 18; f.autoDefaultedMode = false; break;
+                    case "crf:22": f.crf = 22; f.autoDefaultedMode = false; break;
+                    case "crf:26": f.crf = 26; f.autoDefaultedMode = false; break;
                     case "enc:auto": f.encoder = EncoderChoice.Auto; f.st.ExportEncoder = "auto"; break;
                     case "enc:nvenc": f.encoder = EncoderChoice.Nvenc; f.st.ExportEncoder = "nvenc"; break;
                     case "enc:qsv": f.encoder = EncoderChoice.Qsv; f.st.ExportEncoder = "qsv"; break;
@@ -556,6 +728,7 @@ namespace Blend
                     case "folderreset": f.exportFolder = ""; f.st.ExportFolder = ""; break;
                 }
                 f.st.Save();
+                f.UpdateSaveEnabled();
                 Invalidate();
             }
 

@@ -1462,5 +1462,181 @@ namespace Blend
                 Ok(st.QueueShuffle && f.QueueForTest.Shuffle, "shuffle shortcut enables shuffle");
             }
         }
+
+        static void SafeSave_()
+        {
+            // ---- 1. Name and extension rules
+            var reqLosslessMkv = new ExportRequest { SourcePath = @"C:\v\clip.mkv", Mode = ExportMode.LosslessCopy, SourceDuration = 60 };
+            var t1 = SafeReplace.PlanTarget(@"C:\v\clip.mkv", reqLosslessMkv, _ => false, "abcd1234");
+            Eq(@"C:\v\clip.mkv", t1.FinalPath, "lossless copy keeps original path and extension");
+            Ok(!t1.ExtensionChanged, "lossless copy does not change extension");
+            Eq(@"C:\v", Path.GetDirectoryName(t1.TempPath), "temp file is in same folder as original");
+            Ok(t1.TempPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase), "temp file uses target container extension");
+
+            var reqReencMkv = new ExportRequest { SourcePath = @"C:\v\clip.mkv", Mode = ExportMode.TargetSize, SourceDuration = 60 };
+            var t2 = SafeReplace.PlanTarget(@"C:\v\clip.mkv", reqReencMkv, _ => false, "abcd1234");
+            Eq(@"C:\v\clip.mp4", t2.FinalPath, "re-encoded mkv changes extension to mp4");
+            Ok(t2.ExtensionChanged, "re-encoded mkv flags ExtensionChanged");
+            Ok(t2.TempPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase), "re-encoded mkv temp file uses .mp4");
+
+            var reqReencMp4 = new ExportRequest { SourcePath = @"C:\v\clip.mp4", Mode = ExportMode.Quality, SourceDuration = 60 };
+            var t3 = SafeReplace.PlanTarget(@"C:\v\clip.mp4", reqReencMp4, _ => false, "abcd1234");
+            Eq(@"C:\v\clip.mp4", t3.FinalPath, "re-encoded mp4 keeps original path");
+            Ok(!t3.ExtensionChanged, "re-encoded mp4 does not flag ExtensionChanged");
+
+            // Extension change must not overwrite an unrelated existing .mp4
+            var t4 = SafeReplace.PlanTarget(@"C:\v\clip.mkv", reqReencMkv, p => string.Equals(p, @"C:\v\clip.mp4", StringComparison.OrdinalIgnoreCase), "abcd1234");
+            Eq(@"C:\v\clip (2).mp4", t4.FinalPath, "extension change picks free name when target mp4 already exists");
+            Ok(t4.ExtensionChanged, "collision-avoided extension change still flags ExtensionChanged");
+
+            // ---- 2. Timestamp adjustment after cuts
+            var startCut = new List<EditSegment> { new EditSegment { Start = 10, End = 90, Keep = true } };
+            Eq(15.0, SafeReplace.AdjustPosition(25.0, startCut, 80.0), "start cut shifts timestamp back by trimmed head");
+            Eq(0.0, SafeReplace.AdjustPosition(5.0, startCut, 80.0), "position inside trimmed head lands at 0");
+
+            var midCut = new List<EditSegment>
+            {
+                new EditSegment { Start = 0, End = 20, Keep = true },
+                new EditSegment { Start = 40, End = 100, Keep = true },
+            };
+            Eq(12.0, SafeReplace.AdjustPosition(12.0, midCut, 80.0), "position before middle cut stays unchanged");
+            Eq(20.0, SafeReplace.AdjustPosition(30.0, midCut, 80.0), "position inside middle cut lands at splice point");
+            Eq(35.0, SafeReplace.AdjustPosition(55.0, midCut, 80.0), "position after middle cut shifts by cut length");
+
+            var tailCut = new List<EditSegment> { new EditSegment { Start = 0, End = 50, Keep = true } };
+            Eq(50.0, SafeReplace.AdjustPosition(80.0, tailCut, 50.0), "position past trimmed tail clamps to new end");
+
+            var reordered = new List<EditSegment>
+            {
+                new EditSegment { Start = 60, End = 90, Keep = true },
+                new EditSegment { Start = 10, End = 40, Keep = true },
+            };
+            Eq(45.0, SafeReplace.AdjustPosition(25.0, reordered, 60.0), "reordered segment maps position to its new offset");
+
+            // ---- 3. Temp file verification failures leave original untouched
+            string dir = Path.Combine(sandbox, "safesave");
+            Directory.CreateDirectory(dir);
+            string orig = Path.Combine(dir, "video.mp4");
+            File.WriteAllText(orig, "ORIGINAL_CONTENT");
+
+            // 3a. Empty temp file -> deleted, original untouched, never unloads or recycles
+            bool unloaded = false, recycled = false;
+            var reqFail = new ExportRequest
+            {
+                SourcePath = orig,
+                Mode = ExportMode.LosslessCopy,
+                SourceDuration = 60,
+                Segments = new List<EditSegment> { new EditSegment { Start = 10, End = 50, Keep = true } },
+            };
+            var rEmpty = SafeReplace.ExecuteAsync(
+                reqFail,
+                (r, ct) => { File.WriteAllBytes(r.OutputPath, new byte[0]); return Task.FromResult(new ExportResult { Ok = true, OutputPath = r.OutputPath }); },
+                (p, ct) => Task.FromResult(new MediaInfo { Duration = 40 }),
+                () => unloaded = true,
+                p => { recycled = true; return true; },
+                File.Move, null, null, CancellationToken.None, maxRetries: 2, retryDelayMs: 0).GetAwaiter().GetResult();
+            Ok(!rEmpty.Ok && !unloaded && !recycled, "empty temp file fails without unloading or recycling");
+            Eq("ORIGINAL_CONTENT", File.ReadAllText(orig), "original intact after empty temp failure");
+            Eq(1, Directory.GetFiles(dir).Length, "temp file cleaned up after empty temp failure");
+
+            // 3b. Duration mismatch (> 1s off) -> deleted, original untouched
+            var rBadDur = SafeReplace.ExecuteAsync(
+                reqFail,
+                (r, ct) => { File.WriteAllText(r.OutputPath, "SHORT_OUTPUT"); return Task.FromResult(new ExportResult { Ok = true, OutputPath = r.OutputPath }); },
+                (p, ct) => Task.FromResult(new MediaInfo { Duration = 12.0 }),
+                () => unloaded = true,
+                p => { recycled = true; return true; },
+                File.Move, null, null, CancellationToken.None, maxRetries: 2, retryDelayMs: 0).GetAwaiter().GetResult();
+            Ok(!rBadDur.Ok && !unloaded && !recycled && rBadDur.Error.Contains("12.0"), "duration mismatch fails before touching original");
+            Eq("ORIGINAL_CONTENT", File.ReadAllText(orig), "original intact after duration mismatch");
+            Eq(1, Directory.GetFiles(dir).Length, "temp file cleaned up after duration mismatch");
+
+            // 3c. ffprobe returns null -> deleted, original untouched
+            var rNoProbe = SafeReplace.ExecuteAsync(
+                reqFail,
+                (r, ct) => { File.WriteAllText(r.OutputPath, "BAD_OUTPUT"); return Task.FromResult(new ExportResult { Ok = true, OutputPath = r.OutputPath }); },
+                (p, ct) => Task.FromResult<MediaInfo>(null),
+                () => unloaded = true,
+                p => { recycled = true; return true; },
+                File.Move, null, null, CancellationToken.None, maxRetries: 2, retryDelayMs: 0).GetAwaiter().GetResult();
+            Ok(!rNoProbe.Ok && !unloaded && !recycled, "ffprobe failure leaves original intact");
+            Eq("ORIGINAL_CONTENT", File.ReadAllText(orig), "original intact after ffprobe failure");
+            Eq(1, Directory.GetFiles(dir).Length, "temp file cleaned up after ffprobe failure");
+
+            // ---- 4. Happy path with brief lock retry on recycle
+            int recycleTries = 0;
+            var rOk = SafeReplace.ExecuteAsync(
+                reqFail,
+                (r, ct) => { File.WriteAllText(r.OutputPath, "NEW_SAVED_VIDEO"); return Task.FromResult(new ExportResult { Ok = true, OutputPath = r.OutputPath }); },
+                (p, ct) => Task.FromResult(new MediaInfo { Duration = 40.4 }),
+                () => unloaded = true,
+                p => { recycleTries++; if (recycleTries == 1) return false; File.Delete(p); return true; },
+                File.Move, null, null, CancellationToken.None, maxRetries: 3, retryDelayMs: 0).GetAwaiter().GetResult();
+            Ok(rOk.Ok && unloaded && recycleTries == 2 && !rOk.ExtensionChanged, "safe replace unloads, retries lock, and replaces in place");
+            Eq(orig, rOk.FinalPath, "final path matches original");
+            Eq("NEW_SAVED_VIDEO", File.ReadAllText(orig), "original replaced with verified new bytes");
+            Eq(1, Directory.GetFiles(dir).Length, "no temp file left behind after replace");
+
+            // ---- 5. Happy path with container extension change (.mkv -> .mp4)
+            string mkv = Path.Combine(dir, "anime.mkv");
+            File.WriteAllText(mkv, "OLD_MKV");
+            var reqMkvSave = new ExportRequest
+            {
+                SourcePath = mkv,
+                Mode = ExportMode.Quality,
+                SourceDuration = 30,
+                Segments = new List<EditSegment> { new EditSegment { Start = 0, End = 30, Keep = true } },
+            };
+            var rExt = SafeReplace.ExecuteAsync(
+                reqMkvSave,
+                (r, ct) => { File.WriteAllText(r.OutputPath, "NEW_MP4"); return Task.FromResult(new ExportResult { Ok = true, OutputPath = r.OutputPath }); },
+                (p, ct) => Task.FromResult(new MediaInfo { Duration = 29.8 }),
+                () => { },
+                p => { File.Delete(p); return true; },
+                File.Move, null, null, CancellationToken.None, maxRetries: 2, retryDelayMs: 0).GetAwaiter().GetResult();
+            Ok(rExt.Ok && rExt.ExtensionChanged, "mkv re-encode flags extension change");
+            Eq(Path.Combine(dir, "anime.mp4"), rExt.FinalPath, "mkv re-encode writes anime.mp4");
+            Ok(!File.Exists(mkv) && File.Exists(rExt.FinalPath), "old mkv recycled and new mp4 in place");
+
+            // ---- 6. Queue ReplacePath and ResumeStore RemoveAllForPath
+            var q = new UpNextQueue();
+            q.Sync(mkv, new[] { mkv, orig });
+            q.UpdateMetadata(mkv, 30, new Bitmap(16, 9));
+            q.ReplacePath(mkv, rExt.FinalPath, 29.8);
+            Eq(rExt.FinalPath, q.CurrentPath, "queue CurrentPath updated after Save");
+            var qItem = q.Items.FirstOrDefault(x => string.Equals(x.Path, rExt.FinalPath, StringComparison.OrdinalIgnoreCase));
+            Ok(qItem != null && qItem.Thumbnail == null && Math.Abs(qItem.Duration - 29.8) < 0.01, "queue item updated path, duration, and cleared stale thumbnail");
+
+            var rs = new ResumeStore { SizeLookup = p => 1000 };
+            rs.RecordProgress(orig, 45.0, 120.0, null);
+            Ok(rs.GetPosition(orig).HasValue, "resume position recorded before save");
+            rs.RemoveAllForPath(orig);
+            Ok(!rs.GetPosition(orig).HasValue, "RemoveAllForPath clears old resume entry");
+
+            // ---- 7. EditExportForm Save button disabled when no edits, enabled when edited
+            var tlClean = new EditTimeline(); tlClean.Reset(120);
+            var infoClean = new MediaInfo { Path = orig, Duration = 120, Width = 1920, Height = 1080, HasVideo = true, HasAudio = true };
+            using (var ef = new EditExportForm(1f, new Settings(), orig, tlClean, infoClean, new double[0], null, 0, null, null, _ => true))
+            {
+                Ok(!ef.SaveEnabledForTest, "Save button is disabled when opened with no edits");
+                ef.Press("rot:90");
+                Ok(ef.SaveEnabledForTest, "Save button enables after rotating");
+                ef.Press("rot:0");
+                ef.Press("mode:copy");
+                Ok(!ef.SaveEnabledForTest, "Save button disables again when edits are cleared in Lossless Cut");
+                ef.Press("mute");
+                Ok(ef.SaveEnabledForTest, "Save button enables when audio is muted");
+                ef.Press("mute");
+                Ok(!ef.SaveEnabledForTest, "Save button disables when mute is turned back off");
+                ef.Press("mode:size");
+                Ok(ef.SaveEnabledForTest, "Save button enables when user chooses Shrink Size");
+            }
+
+            var tlTrim = new EditTimeline(); tlTrim.Reset(120); tlTrim.SetIn(10);
+            using (var efTrim = new EditExportForm(1f, new Settings(), orig, tlTrim, infoClean, new double[0], null, 0, null, null, _ => true))
+            {
+                Ok(efTrim.SaveEnabledForTest, "Save button is enabled immediately when timeline is trimmed");
+            }
+        }
     }
 }
