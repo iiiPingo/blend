@@ -40,6 +40,8 @@ namespace Blend
         public int Id;
         public string Type, Title, Lang, Codec;     // Type: video | audio | sub
         public bool Selected, External, Default, Forced;
+        public int FfIndex = -1;                    // the stream's index in the file, for ffmpeg's -map 0:N
+        public string ExternalFile;                 // a loaded subtitle or audio file
         public bool IsAss => Codec != null && (Codec.Equals("ass", System.StringComparison.OrdinalIgnoreCase) || Codec.Equals("ssa", System.StringComparison.OrdinalIgnoreCase));
     }
 

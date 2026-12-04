@@ -315,7 +315,7 @@ namespace Blend
                     { "general", new[] { "theme:dark", "register" } },
                     { "bar", new[] { "showskip", "showanime4k", "showcompare", "showbars", "showcopy", "showspeed", "chapterticks", "hidedelay" } },
                     { "playback", new[] { "anime4k:off", "anime4k:hq", "blackbars", "hold2x", "scrollstep", "autoskipintro", "autoskipoutro", "introskip", "watch:sub", "watch:dub", "watch:custom", "audiolang", "sublang" } },
-                    { "subtitles", new[] { "subfont", "subsize", "subpos", "subcolor:0", "suboutline", "subshadow", "subbox", "forceass", "subreset" } },
+                    { "subtitles", new[] { "subfont", "subsize", "subpos", "subcolor:0", "suboutline", "subshadow", "subbox", "forceass", "subreset", "autosyncsubs" } },
                     { "shortcuts", ShortcutMap.Actions.Select(a => "key:" + a.Id).Concat(new[] { "keysreset" }).ToArray() },
                 };
                 foreach (var page in SettingsForm.PageNames)
@@ -359,6 +359,8 @@ namespace Blend
                 Ok(st.Subs.Size == 60 && changes == 1 && Settings.Load().Subs.Size == 44, "while dragging: live, not yet saved");
                 f.SetValue("subsize", 60);
                 Eq(60, Settings.Load().Subs.Size, "saved on release");
+                Ok(!st.AutoSyncSubs && !Settings.Load().AutoSyncSubs, "auto-sync starts off"); f.Press("autosyncsubs");
+                Ok(st.AutoSyncSubs && Settings.Load().AutoSyncSubs, "auto-sync turns on and saves");
                 f.Press("subcolor:1"); f.Press("subbox"); f.Press("forceass"); f.SetValue("subpos", 120); f.SetValue("suboutline", 3.5); f.SetValue("subshadow", 1.5);
                 f.FontPage().First(i => i.Text == "Arial").Click();
                 s = Settings.Load();

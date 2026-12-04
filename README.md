@@ -12,6 +12,7 @@ A fast, minimal video player for Windows 11, built on libmpv and ffmpeg. Open a 
 - Zoom into the picture (Ctrl+= / Ctrl+-, or Ctrl and the wheel), back to 100% with Ctrl+0
 - Right-click the video for Blend's own menu, with every action's key beside it
 - Subtitles: styled .ASS is left as made, plain subtitles can be restyled, sync in 0.1s steps, drag and drop to load
+- Auto-sync subtitles (off by default): listens to the first 15 minutes and lines the subtitles up with the speech, with Undo. Also in the Subtitles popup as Auto-sync now. Only the timing moves, never the file
 - Audio sync in 50ms steps, Sub, Dub or Custom track picking by language
 - Anime4K upscaling (Off, Fast, Balanced, HQ) with Hold to compare
 - Removes baked-in black bars with one click

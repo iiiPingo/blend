@@ -340,23 +340,23 @@ namespace Blend
                 if (Keyframes != null && Keyframes.Length > 0)
                 {
                     int step = Keyframes.Length > 140 ? (int)Math.Ceiling(Keyframes.Length / 140.0) : 1;
-                    using (var b = new SolidBrush(Theme.Sub))
+                    // keyframes: faint short ticks under the track, so they never compete with the playhead
+                    using (var b = new SolidBrush(Color.FromArgb(120, Theme.Sub)))
                         for (int i = 0; i < Keyframes.Length; i += step)
                         {
                             double kf = Keyframes[i];
                             if (kf <= 0.05 || kf >= Duration - 0.05) continue;
                             float kx = track.X + track.Width * (float)(kf / Duration);
-                            g.FillRectangle(b, kx - 0.5f, track.Bottom + S(1), Math.Max(1, s), S(3));
+                            g.FillRectangle(b, kx - 0.5f, track.Bottom + S(1.5f), Math.Max(1, s), S(2.5f));
                         }
                 }
-                // playhead vertical marker inside edit timeline
-                float pxPos = track.X + track.Width * frac;
-                using (var b = new SolidBrush(Theme.Text)) g.FillRectangle(b, pxPos - S(1), track.Y - S(3), S(2), track.Height + S(6));
                 if (hits.TryGetValue("in", out var inh) && hits.TryGetValue("out", out var outh))
                 {
                     DrawHandle(g, inh, true, hover == "in" || pressed == "in");
                     DrawHandle(g, outh, false, hover == "out" || pressed == "out");
                 }
+                // the playhead last, on top of everything: a pointer cap above the bar and a needle through it
+                DrawPlayhead(g, track.X + track.Width * frac, track);
             }
             else
             {
@@ -512,6 +512,31 @@ namespace Blend
         }
 
         void Outline(Graphics g, Rectangle r, Color c) => Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), c, r.Height / 2f, Math.Max(1, s));
+
+        // editor playhead: a bright needle taller than the track with an upside-down triangle cap, all behind a dark
+        // halo, so it reads on the bright selected part, on dim parts and on the bar alike
+        public static readonly Color PlayheadHalo = Color.FromArgb(235, 6, 6, 8);
+
+        public RectangleF PlayheadRect { get; private set; }
+
+        void DrawPlayhead(Graphics g, float x, RectangleF track)
+        {
+            float capW = S(11), capH = S(6.5f), top = Math.Max(S(2.5f), track.Y - S(9.5f));
+            float stemW = S(2), bottom = track.Bottom + S(4);
+            using (var path = new GraphicsPath())
+            {
+                path.AddPolygon(new[]
+                {
+                    new PointF(x - capW / 2, top), new PointF(x + capW / 2, top), new PointF(x + stemW / 2, top + capH),
+                    new PointF(x + stemW / 2, bottom), new PointF(x - stemW / 2, bottom), new PointF(x - stemW / 2, top + capH),
+                });
+                using (var halo = new Pen(PlayheadHalo, S(3.5f)) { LineJoin = LineJoin.Round })
+                    g.DrawPath(halo, path);
+                using (var b = new SolidBrush(Theme.Text))
+                    g.FillPath(b, path);
+            }
+            PlayheadRect = RectangleF.FromLTRB(x - capW / 2 - S(1.75f), top - S(1.75f), x + capW / 2 + S(1.75f), bottom + S(1.75f));
+        }
 
         void DrawHandle(Graphics g, Rectangle hit, bool isIn, bool hot)
         {

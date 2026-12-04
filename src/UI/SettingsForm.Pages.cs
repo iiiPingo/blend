@@ -69,6 +69,7 @@ namespace Blend
                     { "autoskipoutro", On(() => st.AutoSkipOutro, v => st.AutoSkipOutro = v) },
                     { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
+                    { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
                 };
             }
         }
@@ -168,6 +169,9 @@ namespace Blend
                         Toggle_("forceass", "Force style on .ASS"),
                         Note(() => "Off keeps styled anime subtitles and signs exactly as they were made."),
                         Buttons(Btn("subreset", "Reset style")));
+                    yield return Card("Timing",
+                        Toggle_("autosyncsubs", "Auto-sync subtitles", "Lines subtitles up with the speech when a video opens, with Undo"),
+                        Note(() => "Listens to the first 15 minutes with ffmpeg and only moves the timing (the file is never changed). Off by default."));
                     break;
 
                 case "shortcuts":

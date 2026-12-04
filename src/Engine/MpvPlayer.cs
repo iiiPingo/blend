@@ -223,6 +223,7 @@ namespace Blend
                     Id = id, Type = get(k + "type"), Title = get(k + "title"), Lang = get(k + "lang"), Codec = get(k + "codec"),
                     Selected = get(k + "selected") == "yes", External = get(k + "external") == "yes",
                     Default = get(k + "default") == "yes", Forced = get(k + "forced") == "yes",
+                    FfIndex = int.TryParse(get(k + "ff-index"), out int ff) ? ff : -1, ExternalFile = get(k + "external-filename"),
                 });
             }
             return list;

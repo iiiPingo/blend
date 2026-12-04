@@ -80,6 +80,11 @@ namespace Blend
             list.Add(PopupItem.Line());
             list.Add(PopupItem.Stepper("Subtitle sync", () => Subtitles.SubDelayText(Delay("sub-delay")), "-0.1s", "+0.1s",
                 () => Nudge("sub-delay", -0.1), () => Nudge("sub-delay", 0.1), () => ResetDelay("sub-delay"), () => Math.Abs(Delay("sub-delay")) > 0.0005));
+            list.Add(new PopupItem
+            {
+                Text = "Auto-sync now", Detail = SubSyncRunning ? "Working..." : null,
+                Disabled = SubSyncRunning || !tracks.Any(t => t.Selected), Click = () => _ = SyncSubtitlesNow(),
+            });
             list.Add(PopupItem.Link("Style", st.Subs.IsDefault ? "Default" : "Custom", () => turn(StylePage(turn, () => turn(SubsPage(turn, back))))));
             return list;
         }

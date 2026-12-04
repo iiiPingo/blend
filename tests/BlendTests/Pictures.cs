@@ -103,6 +103,9 @@ namespace Blend
                 var skipped = new Toast(Dpi, true);
                 skipped.Prepare("Skipped intro", "Undo", () => { });
                 Snap(skipped, dir, t + "-toast-skip.png");
+                var synced = new Toast(Dpi, true);
+                synced.Prepare("Synced subtitles (+1.4s)", "Undo", () => { });
+                Snap(synced, dir, t + "-toast-synced.png");
                 Floating(dir, t + "-player-hud.png", new Size(1100, 620), 65, false);
                 Floating(dir, t + "-player-hud-boost.png", new Size(480, 270), 135, false);
                 foreach (var v in new[] { Tuple.Create("0", 0.0, false), Tuple.Create("muted", 80.0, true), Tuple.Create("max", 150.0, false) })

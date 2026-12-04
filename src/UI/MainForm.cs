@@ -224,6 +224,7 @@ namespace Blend
             queue.SetCurrent(player.State.Path, player.State.Duration);
             if (editMode) _ = LoadKeyframesAsync(player.State.Path);
             autoSkip.Arm(player.State.Path);
+            if (st.AutoSyncSubs) _ = AutoSyncAfterLoad(player.State.Path);
             ApplyTrackPreference();
             var subs = pendingSubs;
             pendingSubs = new List<string>();
@@ -284,6 +285,7 @@ namespace Blend
             if (FolderList.IsSubtitle(path)) { AddSubtitles(new[] { path }); return; }
             EndBoost();
             autoSkip.Disarm();
+            CancelSubSync();                 // a sync for the old video is no use now
             skipToast.Dismiss();
             // per-video tweaks start fresh, track picks included
             player.Set("aid", "auto");
@@ -1247,6 +1249,7 @@ namespace Blend
             if (e.Cancel) return;
             gestures.Cancel();
             EndBoost();
+            CancelSubSync();
             closing = true;
             ticker.Stop();
             setupCts?.Cancel();
