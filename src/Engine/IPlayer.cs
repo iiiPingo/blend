@@ -24,6 +24,13 @@ namespace Blend
         RawFrame Screenshot(string flags);
     }
 
+    static class PlayerSubs
+    {
+        // mpv's secondary-sid: the id of the second subtitle track (shown at the top), "no" when there is none
+        public const string Secondary = "secondary-sid";
+        public static string SecondarySid(this IPlayer p) => p?.Get(Secondary) is string v && v.Length > 0 ? v : "no";
+    }
+
     sealed class PlayState
     {
         public string Path, Title;
@@ -42,7 +49,8 @@ namespace Blend
     {
         public int Id;
         public string Type, Title, Lang, Codec;     // Type: video | audio | sub
-        public bool Selected, External, Default, Forced;
+        public bool Selected, External, Default, Forced;    // Selected: playing; for subtitles, the main one
+        public bool Secondary;                      // subtitles: shown as the second one (mpv's secondary-sid)
         public int FfIndex = -1;                    // the stream's index in the file, for ffmpeg's -map 0:N
         public string ExternalFile;                 // a loaded subtitle or audio file
         public bool IsAss => Codec != null && (Codec.Equals("ass", System.StringComparison.OrdinalIgnoreCase) || Codec.Equals("ssa", System.StringComparison.OrdinalIgnoreCase));

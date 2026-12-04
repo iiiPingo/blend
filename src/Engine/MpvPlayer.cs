@@ -48,6 +48,7 @@ namespace Blend
             { "hdr-compute-peak", "auto" },
             { "target-colorspace-hint", "yes" },
             { "screenshot-format", "png" },
+            { "secondary-sid", "no" },           // a second subtitle only when picked in the Subtitles popup
             { "sub-auto", "fuzzy" },
             { "sub-file-paths", "Subs;subs;Subtitles;subtitles;Sub;sub" },
             { "sub-ass-override", "no" },        // styled .ASS typesetting stays as written (Force style on .ASS changes this)
@@ -110,6 +111,7 @@ namespace Blend
             LibMpv.Observe(ctx, (ulong)Prop.Tracks, "track-list", LibMpv.FmtNone);
             LibMpv.Observe(ctx, (ulong)Prop.Tracks, "aid", LibMpv.FmtNone);
             LibMpv.Observe(ctx, (ulong)Prop.Tracks, "sid", LibMpv.FmtNone);
+            LibMpv.Observe(ctx, (ulong)Prop.Tracks, "secondary-sid", LibMpv.FmtNone);
             LibMpv.Observe(ctx, (ulong)Prop.Seeking, "seeking", LibMpv.FmtFlag);
         }
 
@@ -252,14 +254,18 @@ namespace Blend
         {
             var list = new List<MediaTrack>();
             if (!int.TryParse(get("track-list/count"), out int count)) return list;
+            string second = get(PlayerSubs.Secondary);
             for (int i = 0; i < count && i < 200; i++)
             {
                 string k = "track-list/" + i + "/";
                 if (!int.TryParse(get(k + "id"), out int id)) continue;
+                string type = get(k + "type");
+                // mpv calls the second subtitle "selected" too; Selected stays the main one everywhere in Blend
+                bool secondary = type == "sub" && (get(k + "main-selection") == "1" || second == id.ToString(CultureInfo.InvariantCulture));
                 list.Add(new MediaTrack
                 {
-                    Id = id, Type = get(k + "type"), Title = get(k + "title"), Lang = get(k + "lang"), Codec = get(k + "codec"),
-                    Selected = get(k + "selected") == "yes", External = get(k + "external") == "yes",
+                    Id = id, Type = type, Title = get(k + "title"), Lang = get(k + "lang"), Codec = get(k + "codec"),
+                    Selected = !secondary && get(k + "selected") == "yes", Secondary = secondary, External = get(k + "external") == "yes",
                     Default = get(k + "default") == "yes", Forced = get(k + "forced") == "yes",
                     FfIndex = int.TryParse(get(k + "ff-index"), out int ff) ? ff : -1, ExternalFile = get(k + "external-filename"),
                 });

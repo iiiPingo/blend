@@ -365,9 +365,11 @@ namespace Blend
                     if (PlayerFactory != null) player.Refresh();
                 }
             }
-            ApplyTrackPreference();
+            int mainSub = ApplyTrackPreference();
             if (subs.Count > 0) AddSubtitles(subs);        // dropped subtitles win over the preference
-            if (st.AutoSyncSubs) _ = AutoSyncAfterLoad(loadedPath);
+            CarrySecondarySub(mainSub);
+            bool folderOffset = ApplyFolderSubOffset(loadedPath);
+            if (st.AutoSyncSubs && !folderOffset) _ = AutoSyncAfterLoad(loadedPath);     // a saved offset is the user's choice
             pendingResumePath = null;
             pendingResumeFromSave = false;
             if (!string.IsNullOrEmpty(pendingSaveReopenPath) && string.Equals(loadedPath, pendingSaveReopenPath, StringComparison.OrdinalIgnoreCase))
@@ -683,6 +685,7 @@ namespace Blend
             skipToast.Dismiss();
             // per-video tweaks start fresh, track picks included
             player.Set("aid", "auto");
+            player.Set(PlayerSubs.Secondary, "no");      // carried over after loading, if the new video has it
             player.Set("sid", "auto");
             player.Set("audio-delay", "0");
             player.Set("sub-delay", "0");
@@ -718,6 +721,7 @@ namespace Blend
             autoSkip.Disarm();
             skipToast.Dismiss();
             ResetZoom(false);
+            SetSecondarySub(null);
             lastLockedVideoShape = Size.Empty;
             shownPath = null;
             loadingPath = null;
@@ -974,9 +978,10 @@ namespace Blend
         string TrackPrefs => TrackPicker.ModeName(st.Watch) + "|" + st.AudioLang + "|" + st.SubLang;
 
         // on every new video (and when the preference changes); picking a track in a popup afterwards stays
-        void ApplyTrackPreference()
+        // returns the id of the main subtitle track once applied, -1 for none
+        int ApplyTrackPreference()
         {
-            if (player == null) return;
+            if (player == null) return -1;
             var ps = player.State;
             List<MediaTrack> tracks;
             lock (ps) tracks = ps.Tracks.ToList();
@@ -984,10 +989,11 @@ namespace Blend
             if (pick.Audio != null) player.Set("aid", pick.Audio.Id.ToString(CultureInfo.InvariantCulture));
             if (pick.SetSubs)
             {
-                player.Set("sid", pick.Subs == null ? "no" : pick.Subs.Id.ToString(CultureInfo.InvariantCulture));
+                SetMainSub(pick.Subs == null ? "no" : pick.Subs.Id.ToString(CultureInfo.InvariantCulture));
                 if (pick.Subs != null) player.Set("sub-visibility", "yes");
             }
             if (pick.Note != null) ShowToast(pick.Note);
+            return pick.SetSubs ? pick.Subs?.Id ?? -1 : tracks.FirstOrDefault(t => t.Type == "sub" && t.Selected)?.Id ?? -1;
         }
 
         void SetAnime4K(Anime4KMode m)

@@ -12,6 +12,7 @@ namespace Blend
         public static string Settings => Path.Combine(Dir, "settings.ini");
         public static string Resume => Path.Combine(Dir, "resume.ini");
         public static string AniSkip => Path.Combine(Dir, "aniskip.ini");
+        public static string SubOffsets => Path.Combine(Dir, "suboffsets.ini");
         public static string CrashLog => Path.Combine(Dir, "crash.log");
         public static string LibMpv => Path.Combine(Tools, "libmpv-2.dll");
         public static string Shaders => Path.Combine(Tools, "anime4k");

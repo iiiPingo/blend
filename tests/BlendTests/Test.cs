@@ -105,6 +105,7 @@ namespace Blend
                 Run("SpeedReset", SpeedReset_);
                 Run("QueueStayOpenLogic", QueueStayOpenLogic_);
                 Run("PictureValues", PictureValues_);
+                Run("Blend11Extras", Blend11Extras_);
                 if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); Run("Stage1Window", Stage1Window_); Run("Stage2Window", Stage2Window_); Run("StageAFollowUp", StageAFollowUp_); Run("SpeedAndSmoothWindow", SpeedAndSmoothWindow_); Run("MultiWindowAccentIcon", MultiWindowAccentIcon_); Run("PerMonitorDpiDialogs", PerMonitorDpiDialogs_); Run("QueueReliability", QueueReliability_); Run("QueueOrderShuffleRepeat", QueueOrderShuffleRepeat_); Run("LockVideoShapeWindow", LockVideoShapeWindow_); Run("CloseVideoAndSkipLabelWindow", CloseVideoAndSkipLabelWindow_); Run("QueueStayOpen", QueueStayOpen_); Run("PictureWindow", PictureWindow_); }
                 else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
                 Say(pass + " checks, " + fail + " failed");

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -22,6 +23,76 @@ namespace Blend
             var c = syncCts;
             syncCts = null;
             if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
+        }
+
+        // ---------------------------------------------------------------- the second subtitle
+        MediaTrack secondWanted;                       // carried to the next video that has the same track
+
+        void SetSecondarySub(MediaTrack t)
+        {
+            if (player == null) return;
+            secondWanted = t;
+            player.Set(PlayerSubs.Secondary, t == null ? "no" : t.Id.ToString(CultureInfo.InvariantCulture));
+            if (t != null) player.Set("secondary-sub-visibility", "yes");
+        }
+
+        // mpv won't give one track both places: picking the second one as the main one frees it first
+        void SetMainSub(string sid)
+        {
+            if (player == null) return;
+            if (player.SecondarySid() == sid && sid != "no") SetSecondarySub(null);
+            player.Set("sid", sid);
+        }
+
+        void CarrySecondarySub(int mainId)
+        {
+            if (secondWanted != null) SetSecondarySub(TrackPicker.SameSubtitle(secondWanted, Tracks("sub"), mainId));
+        }
+
+        // ---------------------------------------------------------------- offsets remembered per folder
+        readonly SubOffsetStore subOffsets = new SubOffsetStore(Paths.SubOffsets);
+
+        static bool Shifted(double delay) => Math.Abs(delay) > 0.0005;
+
+        void StepSubDelay(double? by, PageTurn turn, Action back)
+        {
+            if (player == null) return;
+            bool had = Shifted(Delay("sub-delay"));
+            double now = 0;
+            if (by.HasValue) now = Subtitles.Nudge(player, "sub-delay", by.Value);
+            else ResetDelay("sub-delay");
+            if (had != Shifted(now)) turn?.Invoke(SubsPage(turn, back, now), true);     // the folder row comes or goes
+        }
+
+        void AddFolderOffsetRows(List<PopupItem> list, double delay)
+        {
+            string folder = player?.State.HasFile == true ? SubOffsetStore.FolderOf(player.State.Path) : null;
+            if (folder == null) return;
+            if (Shifted(delay))
+                list.Add(new PopupItem { Text = "Apply offset to this folder", Detail = Subtitles.SubDelayText(delay), Click = () => SaveFolderOffset(folder, delay) });
+            double? saved = subOffsets.Get(folder);
+            if (saved.HasValue)
+                list.Add(new PopupItem { Text = "Clear folder offset", Detail = Subtitles.SubDelayText(saved.Value), Click = () => ClearFolderOffset(folder) });
+        }
+
+        void SaveFolderOffset(string folder, double delay) =>
+            ShowToast(subOffsets.Set(folder, delay) ? "Saved " + Subtitles.SubDelayText(delay) + " offset for this folder" : "Couldn't save the offset");
+
+        void ClearFolderOffset(string folder)
+        {
+            if (!subOffsets.Remove(folder)) { ShowToast("Couldn't clear the offset"); return; }
+            ResetDelay("sub-delay");
+            ShowToast("Folder offset cleared");
+        }
+
+        // on every new video: true when its folder has a saved offset, now applied
+        bool ApplyFolderSubOffset(string path)
+        {
+            double? saved = subOffsets.Get(SubOffsetStore.FolderOf(path));
+            if (!saved.HasValue || player == null) return false;
+            player.Set("sub-delay", saved.Value.ToString("0.###", CultureInfo.InvariantCulture));
+            ShowToast("Folder sub offset: " + Subtitles.SubDelayText(saved.Value));
+            return true;
         }
 
         MediaTrack SelectedTrack(string type) => Tracks(type).FirstOrDefault(t => t.Selected);

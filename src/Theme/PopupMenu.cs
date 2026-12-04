@@ -148,9 +148,15 @@ namespace Blend
         // swap the rows (a sub page, or back). keepScroll: the same page rebuilt
         public void SetItems(IEnumerable<PopupItem> entries, bool keepScroll = false)
         {
-            int at = sc.Value;
+            int at = sc.Value, content = ContentH, height = Height;
+            var key = keyIdx >= 0 && keyIdx < items.Count ? items[keyIdx] : null;
             Load_(entries, !keepScroll);
-            if (keepScroll) sc.JumpTo(at);
+            if (keepScroll)
+            {
+                // the rows keep their distance from the bottom edge when one comes or goes above them
+                sc.JumpTo(at + (ContentH - content) - (Height - height));
+                if (key != null) keyIdx = items.FindIndex(x => x.Kind == key.Kind && x.Text == key.Text);
+            }
             Place();
             Invalidate();
         }

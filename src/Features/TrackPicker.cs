@@ -82,6 +82,22 @@ namespace Blend
             return null;
         }
 
+        // the subtitle tracks that can run as the second one: any but the main one
+        public static List<MediaTrack> SecondaryChoices(IEnumerable<MediaTrack> tracks) => tracks.Where(t => t.Type == "sub" && !t.Selected).ToList();
+
+        // the track of a newly loaded video that matches the second subtitle picked before (never the main one);
+        // null when the video doesn't have it
+        public static MediaTrack SameSubtitle(MediaTrack wanted, IEnumerable<MediaTrack> tracks, int mainId)
+        {
+            if (wanted == null || tracks == null || (string.IsNullOrEmpty(wanted.Lang) && string.IsNullOrEmpty(wanted.Title))) return null;
+            bool Same(string a, string b) => string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase);
+            // an external file's title is its name, which changes with every episode: its language is enough
+            bool anyTitle = wanted.External && !string.IsNullOrEmpty(wanted.Lang);
+            return tracks.Where(t => t.Type == "sub" && t.Id != mainId && t.External == wanted.External && t.Forced == wanted.Forced
+                    && Same(t.Lang, wanted.Lang) && (anyTitle || Same(t.Title, wanted.Title)))
+                .OrderByDescending(t => t.Id == wanted.Id).FirstOrDefault();
+        }
+
         public static TrackChoice Pick(WatchMode mode, string audioLang, string subLang, IList<MediaTrack> tracks)
         {
             var audio = tracks.Where(t => t.Type == "audio").ToList();

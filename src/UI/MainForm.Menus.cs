@@ -72,30 +72,61 @@ namespace Blend
         void ResetDelay(string prop) { if (player != null) Subtitles.ResetDelay(player, prop); }
 
         // ---------------------------------------------------------------- subtitles
-        public List<PopupItem> SubsPage(PageTurn turn, Action back)
+        public List<PopupItem> SubsPage(PageTurn turn, Action back) => SubsPage(turn, back, null);
+
+        // delayNow: the sub-delay just set, which the player may not report yet
+        List<PopupItem> SubsPage(PageTurn turn, Action back, double? delayNow)
         {
             var list = new List<PopupItem> { Title("Subtitles", back) };
             var tracks = Tracks("sub");
-            list.Add(new PopupItem { Text = "Off", Selected = !tracks.Any(t => t.Selected), Click = () => player?.Set("sid", "no") });
+            list.Add(new PopupItem { Text = "Off", Selected = !tracks.Any(t => t.Selected), Click = () => SetMainSub("no") });
             foreach (var t in tracks)
             {
                 int id = t.Id;
                 list.Add(new PopupItem
                 {
                     Text = Languages.TrackName(t), Detail = Languages.TrackDetail(t), Selected = t.Selected,
-                    Click = () => { player?.Set("sid", id.ToString(CultureInfo.InvariantCulture)); player?.Set("sub-visibility", "yes"); },
+                    Click = () => { SetMainSub(id.ToString(CultureInfo.InvariantCulture)); player?.Set("sub-visibility", "yes"); },
                 });
             }
             list.Add(new PopupItem { Text = "Load a subtitle file...", Click = () => BeginInvoke((Action)PickSubtitle) });
+            if (tracks.Count > 0)
+            {
+                string second = player.SecondarySid();
+                var on = tracks.FirstOrDefault(t => t.Id.ToString(CultureInfo.InvariantCulture) == second);
+                list.Add(PopupItem.Link("Secondary subtitle", on == null ? "Off" : Languages.TrackName(on),
+                    () => turn(SecondarySubsPage(() => turn(SubsPage(turn, back))))));
+            }
             list.Add(PopupItem.Line());
+            // above the stepper: the popup hangs from its bottom edge, so a row appearing here leaves the stepper in place
+            AddFolderOffsetRows(list, delayNow ?? Delay("sub-delay"));
             list.Add(PopupItem.Stepper("Subtitle sync", () => Subtitles.SubDelayText(Delay("sub-delay")), "-0.1s", "+0.1s",
-                () => Nudge("sub-delay", -0.1), () => Nudge("sub-delay", 0.1), () => ResetDelay("sub-delay"), () => Math.Abs(Delay("sub-delay")) > 0.0005));
+                () => StepSubDelay(-0.1, turn, back), () => StepSubDelay(0.1, turn, back), () => StepSubDelay(null, turn, back), () => Shifted(Delay("sub-delay"))));
             list.Add(new PopupItem
             {
                 Text = "Auto-sync now", Detail = SubSyncRunning ? "Working..." : null,
                 Disabled = SubSyncRunning || !tracks.Any(t => t.Selected), Click = () => _ = SyncSubtitlesNow(),
             });
             list.Add(PopupItem.Link("Style", st.Subs.IsDefault ? "Default" : "Custom", () => turn(StylePage(turn, () => turn(SubsPage(turn, back))))));
+            return list;
+        }
+
+        public List<PopupItem> SecondarySubsPage(Action back)
+        {
+            var list = new List<PopupItem> { Title("Secondary subtitle", back) };
+            string now = player?.SecondarySid() ?? "no";
+            var choices = TrackPicker.SecondaryChoices(Tracks("sub"));
+            list.Add(new PopupItem { Text = "Off", Selected = !choices.Any(t => t.Id.ToString(CultureInfo.InvariantCulture) == now), Click = () => SetSecondarySub(null) });
+            foreach (var t in choices)
+            {
+                var track = t;
+                list.Add(new PopupItem
+                {
+                    Text = Languages.TrackName(t), Detail = Languages.TrackDetail(t), Selected = t.Id.ToString(CultureInfo.InvariantCulture) == now,
+                    Click = () => SetSecondarySub(track),
+                });
+            }
+            list.Add(PopupItem.Note(choices.Count == 0 ? "This video has no other subtitle track." : "Shows at the top, the main subtitle stays at the bottom."));
             return list;
         }
 
