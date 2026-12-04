@@ -32,11 +32,17 @@ namespace Blend
         public const int MinScrollStep = 1, MaxScrollStep = 25, MinSkipSeconds = 10, MaxSkipSeconds = 240;
         public double HideDelay = DefaultHideDelay;      // hidedelay: seconds the bars stay after the mouse rests
         public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
-        public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowCopy = true, ShowSpeed = true;
+        public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowCopy = true, ShowSpeed = true;
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
         public int ScrollStep = 5;                       // scrollstep: volume per wheel notch over the video
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public int SkipSeconds = 85;                     // introskip: how far to jump in a video without chapters
+        public bool SnapKeyframes = true;                // snapkeyframes=0: free trim without snapping to keyframes
+        public bool ExportCopyFile;                      // exportcopy=1: copy finished export file to clipboard
+        public string ExportFolder = "";                 // exportfolder: empty = next to source video
+        public int ExportTargetMb = 25;                  // exportmb: last picked target file size in MB
+        public int ExportResCap = 0;                     // exportcap: 0 | 1080 | 720 | 480
+        public string ExportEncoder = "auto";            // exportenc: auto | nvenc | qsv | amf | x264
         public readonly ShortcutMap Shortcuts = new ShortcutMap();  // key.<action>=Shift+Left,J (only changed ones are written)
 
         public void Clamp()
@@ -44,6 +50,8 @@ namespace Blend
             HideDelay = double.IsNaN(HideDelay) ? DefaultHideDelay : Math.Max(MinHideDelay, Math.Min(MaxHideDelay, HideDelay));
             ScrollStep = Math.Max(MinScrollStep, Math.Min(MaxScrollStep, ScrollStep));
             SkipSeconds = Math.Max(MinSkipSeconds, Math.Min(MaxSkipSeconds, SkipSeconds));
+            ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
+            if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             Subs.Clamp();
         }
 
@@ -87,6 +95,7 @@ namespace Blend
                         case "showanime4k": s.ShowAnime4K = v != "0"; break;
                         case "showcompare": s.ShowCompare = v != "0"; break;
                         case "showbars": s.ShowBarsButton = v != "0"; break;
+                        case "showedit": s.ShowEdit = v != "0"; break;
                         case "showcopy": s.ShowCopy = v != "0"; break;
                         case "showspeed": s.ShowSpeed = v != "0"; break;
                         case "chapterticks": s.ChapterTicks = v != "0"; break;
@@ -94,6 +103,12 @@ namespace Blend
                         case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "introskip": if (int.TryParse(v, out int secs)) s.SkipSeconds = secs; break;
+                        case "snapkeyframes": s.SnapKeyframes = v != "0"; break;
+                        case "exportcopy": s.ExportCopyFile = v == "1"; break;
+                        case "exportfolder": s.ExportFolder = v; break;
+                        case "exportmb": if (int.TryParse(v, out int emb)) s.ExportTargetMb = emb; break;
+                        case "exportcap": if (int.TryParse(v, out int cap)) s.ExportResCap = cap; break;
+                        case "exportenc": s.ExportEncoder = v; break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
                         case "mini": s.Mini = v == "1"; break;
                         case "hold2x": s.Hold2x = v != "0"; break;
@@ -157,6 +172,7 @@ namespace Blend
                     sb.AppendLine("showanime4k=" + Flag(ShowAnime4K));
                     sb.AppendLine("showcompare=" + Flag(ShowCompare));
                     sb.AppendLine("showbars=" + Flag(ShowBarsButton));
+                    sb.AppendLine("showedit=" + Flag(ShowEdit));
                     sb.AppendLine("showcopy=" + Flag(ShowCopy));
                     sb.AppendLine("showspeed=" + Flag(ShowSpeed));
                     sb.AppendLine("chapterticks=" + Flag(ChapterTicks));
@@ -164,6 +180,12 @@ namespace Blend
                     sb.AppendLine("autoskipintro=" + Flag(AutoSkipIntro));
                     sb.AppendLine("autoskipoutro=" + Flag(AutoSkipOutro));
                     sb.AppendLine("introskip=" + SkipSeconds);
+                    sb.AppendLine("snapkeyframes=" + Flag(SnapKeyframes));
+                    sb.AppendLine("exportcopy=" + Flag(ExportCopyFile));
+                    if (!string.IsNullOrWhiteSpace(ExportFolder)) sb.AppendLine("exportfolder=" + ExportFolder);
+                    sb.AppendLine("exportmb=" + ExportTargetMb);
+                    sb.AppendLine("exportcap=" + ExportResCap);
+                    sb.AppendLine("exportenc=" + ExportEncoder);
                     sb.AppendLine("watch=" + TrackPicker.ModeName(Watch));
                     sb.AppendLine("audiolang=" + AudioLang);
                     sb.AppendLine("sublang=" + SubLang);

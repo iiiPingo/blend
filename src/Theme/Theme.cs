@@ -136,7 +136,8 @@ namespace Blend
 
         // Segoe Fluent Icons glyphs
         public const string GPlay = "", GPause = "", GVolume = "", GMute = "", GCamera = "",
-            GSettings = "", GCrop = "", GCompare = "", GOpen = "", GRefresh = "", GCheck = "";
+            GSettings = "", GCrop = "", GCompare = "", GOpen = "", GRefresh = "", GCheck = "",
+            GCut = "\uE8C6";
 
         public const string GMinimize = "", GMaximize = "", GRestore = "", GClose = "",
             GFull = "", GExitFull = "", GAudio = "", GSubs = "", GMore = "", GSkip = "",

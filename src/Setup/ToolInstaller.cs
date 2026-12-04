@@ -69,17 +69,30 @@ namespace Blend
             progress(new SetupProgress { Text = "Ready", Fraction = 1 });
         }
 
-        // ---------------------------------------------------------------- ffmpeg (black-bar detection)
+        // ---------------------------------------------------------------- ffmpeg + ffprobe (black-bar detection, probing, export)
         public static string PourFfmpeg => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pour", "bin", "ffmpeg.exe");
+        public static string PourFfprobe => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pour", "bin", "ffprobe.exe");
         public string OwnFfmpeg => Path.Combine(Dir, "ffmpeg.exe");
+        public string OwnFfprobe => Path.Combine(Dir, "ffprobe.exe");
 
-        public string FindFfmpeg()
+        public string FindFfmpeg() => FindTool("ffmpeg.exe", OwnFfmpeg, PourFfmpeg);
+
+        public string FindFfprobe(string nearFfmpeg = null)
         {
-            if (File.Exists(OwnFfmpeg)) return OwnFfmpeg;
-            if (File.Exists(PourFfmpeg)) return PourFfmpeg;
+            if (!string.IsNullOrEmpty(nearFfmpeg))
+            {
+                try { string sibling = Path.Combine(Path.GetDirectoryName(nearFfmpeg), "ffprobe.exe"); if (File.Exists(sibling)) return sibling; } catch { }
+            }
+            return FindTool("ffprobe.exe", OwnFfprobe, PourFfprobe);
+        }
+
+        static string FindTool(string exeName, string own, string pour)
+        {
+            if (File.Exists(own)) return own;
+            if (File.Exists(pour)) return pour;
             foreach (var d in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
             {
-                try { string f = Path.Combine(d.Trim().Trim('"'), "ffmpeg.exe"); if (d.Trim().Length > 0 && File.Exists(f)) return f; } catch { }
+                try { string f = Path.Combine(d.Trim().Trim('"'), exeName); if (d.Trim().Length > 0 && File.Exists(f)) return f; } catch { }
             }
             return null;
         }
@@ -88,6 +101,21 @@ namespace Blend
         {
             string found = FindFfmpeg();
             if (found != null) return found;
+            await DownloadFfmpegArchiveAsync(new[] { "ffmpeg.exe" }, new[] { "ffprobe.exe" }, progress, ct);
+            if (!File.Exists(OwnFfmpeg)) throw new InvalidOperationException("couldn't unpack ffmpeg");
+            return OwnFfmpeg;
+        }
+
+        public async Task<string> EnsureFfprobeAsync(Action<SetupProgress> progress, CancellationToken ct)
+        {
+            string found = FindFfprobe(FindFfmpeg());
+            if (found != null) return found;
+            await DownloadFfmpegArchiveAsync(new[] { "ffprobe.exe" }, File.Exists(OwnFfmpeg) ? null : new[] { "ffmpeg.exe" }, progress, ct);
+            return FindFfprobe(FindFfmpeg());
+        }
+
+        async Task DownloadFfmpegArchiveAsync(string[] wanted, string[] optional, Action<SetupProgress> progress, CancellationToken ct)
+        {
             Directory.CreateDirectory(Dir);
             await Retry(async () =>
             {
@@ -96,12 +124,10 @@ namespace Blend
                 {
                     await Download(GitHubRelease.FfmpegZip, zip, "Getting ffmpeg", progress, ct);
                     progress(new SetupProgress { Text = "Unpacking ffmpeg" });
-                    await Task.Run(() => ExtractFiles(zip, Dir, new[] { "ffmpeg.exe" }), ct);
+                    await Task.Run(() => ExtractFiles(zip, Dir, wanted, optional), ct);
                 }
                 finally { TryDelete(zip); }
-                if (!File.Exists(OwnFfmpeg)) throw new InvalidOperationException("couldn't unpack ffmpeg");
             }, ct);
-            return OwnFfmpeg;
         }
 
         // ---------------------------------------------------------------- plumbing
@@ -167,7 +193,7 @@ namespace Blend
 
         // unpack with Windows' tar.exe (reads zip and 7z), PowerShell Expand-Archive as a zip fallback,
         // then move just the wanted files (found anywhere inside) into place
-        public static void ExtractFiles(string archive, string destDir, string[] wanted)
+        public static void ExtractFiles(string archive, string destDir, string[] wanted, string[] optional = null)
         {
             string tmp = Path.Combine(Path.GetDirectoryName(archive), "unpack-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
@@ -187,6 +213,15 @@ namespace Blend
                     TryDelete(target);
                     File.Move(found[i], target);
                 }
+                if (optional != null)
+                    foreach (var opt in optional)
+                    {
+                        var src = FindIn(tmp, opt);
+                        if (src == null) continue;
+                        string target = Path.Combine(destDir, opt);
+                        TryDelete(target);
+                        File.Move(src, target);
+                    }
             }
             finally { try { Directory.Delete(tmp, true); } catch { } }
         }

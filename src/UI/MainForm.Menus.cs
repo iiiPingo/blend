@@ -177,6 +177,9 @@ namespace Blend
             if (!bar.Shows("anime4k")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             if (file)
             {
+                list.Add(new PopupItem { Text = editMode ? "Close edit timeline" : "Edit and cut timeline", Detail = st.Shortcuts.Text("edit"), Click = ToggleEditMode });
+                list.Add(new PopupItem { Text = "Export or shrink...", Detail = st.Shortcuts.Text("export"), Click = () => BeginInvoke((Action)OpenExport) });
+                list.Add(PopupItem.Line());
                 list.Add(new PopupItem
                 {
                     Text = "Rotate 90°", Detail = Rotation + "°", KeepOpen = true,

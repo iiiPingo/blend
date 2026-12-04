@@ -231,21 +231,21 @@ namespace Blend
 
         // ---------------------------------------------------------------- the floating bars
         // where the bars sit over a client area (screen or picture coordinates; also used by the tests)
-        public static void OverlayLayout(Rectangle area, float s, out Rectangle topRect, out Rectangle bottomRect)
+        public static void OverlayLayout(Rectangle area, float s, out Rectangle topRect, out Rectangle bottomRect, bool editMode = false)
         {
             int S_(float v) => (int)Math.Round(v * s);
             topRect = new Rectangle(area.X, area.Y, area.Width, S_(TopBar.BarHeight));
             int margin = area.Width < S_(600) ? S_(8) : S_(14);
-            int w = Math.Min(area.Width - 2 * margin, S_(BottomBar.MaxWidth)), h = S_(BottomBar.BarHeight);
+            int w = Math.Min(area.Width - 2 * margin, S_(BottomBar.MaxWidth)), h = S_(editMode ? BottomBar.BarHeightEdit : BottomBar.BarHeight);
             bottomRect = new Rectangle(area.X + (area.Width - w) / 2, area.Bottom - h - margin, w, h);
         }
 
         void LayoutOverlays()
         {
             if (!overlaysReady || closing || WindowState == FormWindowState.Minimized) return;
-            OverlayLayout(RectangleToScreen(ClientRectangle), s, out var t, out var b);
+            OverlayLayout(RectangleToScreen(ClientRectangle), s, out var t, out var b, editMode);
             if (topWin.Bounds != t) topWin.Bounds = t;
-            if (barWin.Bounds != b) barWin.Bounds = b;
+            if (barWin.Bounds != b) { barWin.Bounds = b; bar.Invalidate(); }
         }
 
         void UpdateBars(long now)
@@ -331,9 +331,11 @@ namespace Blend
             bar.ShowAnime4K = st.ShowAnime4K;
             bar.ShowCompare = st.ShowCompare;
             bar.ShowBarsButton = st.ShowBarsButton;
+            bar.ShowEdit = st.ShowEdit;
             bar.ShowCopy = st.ShowCopy;
             bar.ShowSpeed = st.ShowSpeed;
             bar.ChapterTicks = st.ChapterTicks;
+            bar.SnapKeyframes = st.SnapKeyframes;
             bar.WheelStep = st.ScrollStep;
             bar.Shortcuts = st.Shortcuts;
             autoHide.IdleMs = (long)Math.Round(st.HideDelay * 1000);

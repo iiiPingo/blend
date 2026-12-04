@@ -69,6 +69,11 @@ namespace Blend
                 Run("AutoRegister", AutoRegister_);
                 Run("PopupMenu", PopupMenu_);
                 Run("SettingsWindow", SettingsWindow_);
+                Run("MediaProbe", MediaProbe_);
+                Run("EditTimeline", EditTimeline_);
+                Run("ExportPlan", ExportPlan_);
+                Run("VideoExporter", VideoExporter_);
+                Run("EditUI", EditUI_);
                 Run("Logo", Logo_);
                 if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); }
                 else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }

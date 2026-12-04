@@ -123,6 +123,16 @@ namespace Blend
                 player.Set("panscan", CropDetect.Panscan(Current.Value.W, Current.Value.H, winW, winH).ToString(CultureInfo.InvariantCulture));
         }
 
+        public async Task<CropRect?> DetectForFileAsync(string file, double duration, int videoW, int videoH)
+        {
+            if (string.IsNullOrEmpty(file)) return null;
+            if (cache.TryGetValue(file, out CropRect? cached)) return cached;
+            var samples = await Sample(file, duration);
+            var picked = CropDetect.Pick(samples, videoW, videoH);
+            cache[file] = picked;
+            return picked;
+        }
+
         void Clear()
         {
             Current = null;

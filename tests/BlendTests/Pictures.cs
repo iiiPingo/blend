@@ -50,6 +50,26 @@ namespace Blend
                 using (var top = new TopBar(Dpi))
                     Scene(dir, t + "-empty.png", new Size(900, 540), top, bar, blank: true);
 
+                var tl = new EditTimeline();
+                tl.Reset(1440);
+                tl.SplitAt(90);
+                tl.SplitAt(600);
+                tl.SelectIndex(1);
+                tl.ToggleKeep();
+                tl.SelectIndex(2);
+                tl.SetIn(612);
+                tl.SetOut(1290);
+                using (var ebar = new BottomBar(Dpi)
+                {
+                    HasFile = true, Paused = true, Position = 780, Duration = 1440, EditMode = true,
+                    Timeline = tl, Keyframes = Enumerable.Range(0, 48).Select(i => i * 30.0).ToArray(),
+                    Chapters = chapters, BlackBars = true,
+                })
+                using (var top = new TopBar(Dpi) { Title = "[Group] Frieren - 12 (BD 1080p).mkv" })
+                    Scene(dir, t + "-edit-bar.png", new Size(1400, 788), top, ebar);
+
+                ExportPictures(dir, t);
+
                 var sv = new SetupView(Dpi) { Size = new Size(700, 420) };
                 sv.Show(new SetupProgress { Text = "Getting the player engine", Fraction = 0.42, Bytes = 13 * 1048576, Total = 31 * 1048576 });
                 Snap(sv, dir, t + "-setup.png");
@@ -174,10 +194,41 @@ namespace Blend
             KeepAwake.SetOverride = null;
         }
 
+        static void ExportPictures(string dir, string t)
+        {
+            var tl = new EditTimeline();
+            tl.Reset(1440);
+            tl.SplitAt(90);
+            tl.SelectIndex(0);
+            tl.ToggleKeep();
+            tl.SelectIndex(1);
+            tl.SetOut(1300);
+            var info = new MediaInfo { Path = @"C:\v\Frieren - 12.mkv", Duration = 1440, Width = 1920, Height = 1080, HasVideo = true, HasAudio = true, VideoCodec = "hevc", AudioCodec = "flac", SizeBytes = 480L * 1024 * 1024 };
+            var st = new Settings();
+
+            EditExportForm Make(ExportMode m, int mb = 25, bool crop = false)
+            {
+                var ef = new EditExportForm(Dpi, st, info.Path, tl, info, new[] { 0.0, 90.0, 600.0, 1300.0 },
+                    crop ? new CropRect(1920, 804, 0, 138) : (CropRect?)null, 0,
+                    () => System.Threading.Tasks.Task.FromResult<string>(null), null, _ => true)
+                { ShowInTaskbar = false, Opacity = 0 };
+                ef.SetDetectedGpuForTest("h264_nvenc");
+                st.ExportTargetMb = mb;
+                if (mb != 25) ef.Press("mb:" + mb);
+                ef.SetModeForTest(m);
+                Handles(ef);
+                return ef;
+            }
+
+            Snap(Make(ExportMode.LosslessCopy, 25, false), dir, t + "-export-cut.png");
+            Snap(Make(ExportMode.TargetSize, 25, true), dir, t + "-export-shrink.png");
+            Snap(Make(ExportMode.TargetSize, 10, false), dir, t + "-export-warn.png");
+        }
+
         static void Scene(string dir, string name, Size logical, TopBar top, BottomBar bar, bool blank = false)
         {
             var area = new Rectangle(0, 0, (int)(logical.Width * Dpi), (int)(logical.Height * Dpi));
-            MainForm.OverlayLayout(area, Dpi, out var tr, out var br);
+            MainForm.OverlayLayout(area, Dpi, out var tr, out var br, bar.EditMode);
             top.Size = tr.Size; bar.Size = br.Size;
             using (var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb))
             {
