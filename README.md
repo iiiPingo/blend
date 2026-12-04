@@ -5,22 +5,12 @@
 
 ## Features
 - Plays local videos with hardware decoding, HDR tone mapping and volume up to 150%. The controls hide while you watch.
-- Anime4K upscaling, smooth motion, dialogue boost, skip intro and outro, Sub or Dub track picking and auto-sync for subtitles.
-- Resume where you left off, watched ticks in Up next, seekbar thumbnail preview and stop after this episode.
+- Anime4K upscaling, smooth motion, dialogue boost, skip intro and outro (chapters first, optional AniSkip lookup), Sub or Dub track picking and auto-sync for subtitles.
+- Resume where you left off, watched ticks in Up next, HDR-safe seekbar thumbnail preview and stop after this episode.
 - Editor in the bar: cut, split, merge and crop with undo, then export or shrink to a target size.
-- Pin as a mini-player, zoom, hold for 2x speed, copy a frame, remove black bars and optional multi-window mode.
-- Up next queue, customizable seek steps and shortcuts, Windows media keys, Dark and OLED themes.
+- Pin as a mini-player, configurable zoom steps, hold for 2x speed, copy a frame, remove black bars, Per-Monitor v2 DPI scaling and optional multi-window mode.
+- Up next queue, customizable seek steps and shortcuts, Windows media keys, optional Discord status, Dark and OLED themes with custom accent colour picker.
 - No tray icon and nothing left running.
-
-## New in 1.1.0
-- Fixed seekbar scrubbing while paused (smooth mouse tracking, exact seek on release, silent audio while dragging).
-- Fixed Remove black bars in fullscreen and on 4:3 content (crops baked-in side bars without cutting off subtitles).
-- Fixed Auto subtitle sync on anime with background music and Subtitle-styled .ass tracks.
-- External subtitles now also load from Subs/Subtitles/Sub subfolders, with unique episode-number matching as a fallback.
-- Added Resume where you left off (with a Start over toast) and watched ticks in Up next (right-click to mark unwatched).
-- Added Auto-skip intro/outro checkboxes and Stop after this episode in the right-click menu.
-- Added Smooth motion in Settings and Dialogue boost in the Audio menu.
-- Added custom short/long seek steps, optional Open each video in its own window, and seekbar thumbnail previews.
 
 ## Install
 Download the zip from [Releases](../../releases/latest), unzip it into its own folder and run `Blend.exe`. If SmartScreen warns, click **More info > Run anyway** (the exe is unsigned).

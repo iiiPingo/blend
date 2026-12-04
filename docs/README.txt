@@ -9,14 +9,16 @@ Blend adds itself to Open with and Default apps. Unregister in Settings undoes t
 This is a beta. Things may still break.
 
 NEW IN 1.1.0:
-- Fixed seekbar scrubbing while paused: the slider and clock follow your mouse cleanly, audio stays silent while dragging, and releasing lands on the exact frame.
+- Fixed seekbar scrubbing and hover thumbnails on heavy 4K HEVC HDR / Dolby Vision files: smooth mouse tracking with single-in-flight keyframe seeks, exact seek on release, silent audio while dragging, HDR tone-mapped PNG thumbnails (or time-only if a frame can't be decoded), and non-blocking async player commands.
+- Fixed resume on heavy files (waits for file-loaded and playback-restart before seeking) and added watched ticks in Up next (right-click to mark unwatched).
+- Fixed clicking the top bar to drag the window, double-click to maximize/restore, and right-click for the Windows window menu (nothing drags in fullscreen).
+- Added a clean "No media" empty screen with a themed Browse button; with no media open, only Ctrl+O and Browse open the file picker, and Space, Shift, Enter and arrow keys do nothing.
+- Switched to Per-Monitor v2 DPI awareness so Win+Shift+Left/Right moves Blend smoothly across monitors with different scaling (including staying fullscreen on the other monitor).
 - Fixed Remove black bars in fullscreen and on 4:3 videos so baked-in side bars are cropped without zooming over subtitles.
-- Improved Auto subtitle sync for anime with background music and Subtitle-styled .ass tracks.
-- External subtitles now also load from Subs, Subtitles and Sub subfolders, or match uniquely by episode number.
-- Added Resume where you left off (saved in resume.ini) with a Start over button, plus watched ticks in Up next (right-click to mark unwatched).
-- Added Auto-skip intro, Auto-skip outro and Stop after this episode to the right-click menu.
-- Added Smooth motion in Settings and Dialogue boost in the Audio menu.
-- Added customizable short/long seek steps, an Open each video in its own window toggle, and seekbar thumbnail previews.
+- Improved Auto subtitle sync for anime with background music and Subtitle-styled .ass tracks, and added external subtitle loading from Subs/Subtitles/Sub subfolders or unique episode-number matching.
+- Added Zoom step (2%, 5%, 10%, 25%), custom dark accent colour picker with automatic readable text contrast, dark grey-blue default accent matching the logo, and accent-tinted in-app logo and window icon for other accents.
+- Added optional AniSkip intro/outro lookup (off by default; chapters stay first) with Skip intro / Skip outro buttons, plus optional Discord status support (off by default, needs Discord app Client ID setup).
+- Added Auto-skip intro/outro and Stop after this episode in the right-click menu, Smooth motion in Settings, Dialogue boost in Audio, customizable short/long seek steps, and optional multi-window mode.
 
 What's in it:
 - Hardware decoding, HDR tone mapping, volume up to 150%, Smooth motion, Dialogue boost
