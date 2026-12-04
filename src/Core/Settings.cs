@@ -51,6 +51,9 @@ namespace Blend
         public bool DialogueBoost;                       // dialogueboost=1: dynaudnorm audio filter
         public int SkipSeconds = 85;                     // introskip: how far to jump in a video without chapters
         public bool AutoPlayNext = true;                 // autoplaynext=0: stop after a video ends instead of advancing Up Next
+        public QueueOrder QueueOrder = QueueOrder.Auto;  // queueorder=auto|name-asc|name-desc|created-asc|created-desc|modified-asc|modified-desc
+        public bool QueueShuffle;                        // queueshuffle=1: play Up Next in random order
+        public RepeatMode QueueRepeat = RepeatMode.Off;  // queuerepeat=off|all|one
         public bool SnapKeyframes = true;                // snapkeyframes=0: free trim without snapping to keyframes
         public bool ExportCopyFile;                      // exportcopy=1: copy finished export file to clipboard
         public string ExportFolder = "";                 // exportfolder: empty = next to source video
@@ -136,6 +139,9 @@ namespace Blend
                         case "dialogueboost": s.DialogueBoost = v == "1"; break;
                         case "introskip": if (int.TryParse(v, out int secs)) s.SkipSeconds = secs; break;
                         case "autoplaynext": s.AutoPlayNext = v != "0"; break;
+                        case "queueorder": s.QueueOrder = QueueMeta.ParseOrder(v); break;
+                        case "queueshuffle": s.QueueShuffle = v == "1"; break;
+                        case "queuerepeat": s.QueueRepeat = QueueMeta.ParseRepeat(v); break;
                         case "snapkeyframes": s.SnapKeyframes = v != "0"; break;
                         case "exportcopy": s.ExportCopyFile = v == "1"; break;
                         case "exportfolder": s.ExportFolder = v; break;
@@ -218,6 +224,9 @@ namespace Blend
                 ["dialogueboost"] = Flag(DialogueBoost),
                 ["introskip"] = SkipSeconds.ToString(CultureInfo.InvariantCulture),
                 ["autoplaynext"] = Flag(AutoPlayNext),
+                ["queueorder"] = QueueMeta.OrderName(QueueOrder),
+                ["queueshuffle"] = Flag(QueueShuffle),
+                ["queuerepeat"] = QueueMeta.RepeatName(QueueRepeat),
                 ["snapkeyframes"] = Flag(SnapKeyframes),
                 ["exportcopy"] = Flag(ExportCopyFile),
                 ["exportmb"] = ExportTargetMb.ToString(CultureInfo.InvariantCulture),
@@ -250,7 +259,7 @@ namespace Blend
             "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "discordrpc", "autosyncsubs", "resume",
-            "smoothmotion", "dialogueboost", "introskip", "autoplaynext", "snapkeyframes", "exportcopy",
+            "smoothmotion", "dialogueboost", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };

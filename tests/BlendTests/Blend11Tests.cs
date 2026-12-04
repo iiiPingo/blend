@@ -1273,5 +1273,194 @@ namespace Blend
                 Ok(f.QueueForTest.Items.Count >= 2, "FileFailed never wipes the queue");
             }
         }
+
+        static void QueueOrderShuffleRepeat_()
+        {
+            // 1. Every sort order + date ties + dropped-in videos + switching order while playing
+            var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var dates = new Dictionary<string, (DateTime C, DateTime M)>(StringComparer.OrdinalIgnoreCase)
+            {
+                [@"C:\ord\Ep 1.mkv"] = (t0.AddDays(3), t0.AddDays(1)),
+                [@"C:\ord\Ep 2.mkv"] = (t0.AddDays(1), t0.AddDays(3)),
+                [@"C:\ord\Ep 10.mkv"] = (t0.AddDays(1), t0.AddDays(3)), // same created & modified as Ep 2 -> tie must keep Ep 2 before Ep 10
+                [@"C:\other\Alpha.mkv"] = (t0.AddDays(2), t0.AddDays(2)),
+            };
+            var files = new[] { @"C:\ord\Ep 10.mkv", @"C:\ord\Ep 2.mkv", @"C:\ord\Ep 1.mkv" };
+
+            var q = new UpNextQueue { DateProvider = p => dates.TryGetValue(p, out var d) ? d : (t0, t0), Rng = new Random(42) };
+            q.Sync(@"C:\ord\Ep 2.mkv", files);
+            q.Enqueue(new[] { @"C:\other\Alpha.mkv" }); // dropped-in video sorted alongside folder videos
+            // Re-sync with explicit folder list + extra so dates and all 4 items are present
+            q.Sync(@"C:\ord\Ep 2.mkv", files);
+            Eq(4, q.Items.Count, "folder videos + dropped-in video in queue");
+
+            // Auto (natural order): Alpha, Ep 1, Ep 2, Ep 10
+            q.SetOrder(QueueOrder.Auto);
+            Eq(@"C:\other\Alpha.mkv", q.Items[0].Path, "Auto[0] = Alpha");
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[1].Path, "Auto[1] = Ep 1");
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[2].Path, "Auto[2] = Ep 2");
+            Eq(@"C:\ord\Ep 10.mkv", q.Items[3].Path, "Auto[3] = Ep 10");
+
+            // Name A to Z (ordinal case-insensitive): Alpha, Ep 1, Ep 10, Ep 2
+            q.SetOrder(QueueOrder.NameAsc);
+            Eq(@"C:\other\Alpha.mkv", q.Items[0].Path, "NameAsc[0] = Alpha");
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[1].Path, "NameAsc[1] = Ep 1");
+            Eq(@"C:\ord\Ep 10.mkv", q.Items[2].Path, "NameAsc[2] = Ep 10");
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[3].Path, "NameAsc[3] = Ep 2");
+            Ok(q.Items[3].IsCurrent, "switching order keeps current video marked current");
+            Eq(@"C:\ord\Ep 10.mkv", q.Previous().Path, "Previous follows new NameAsc order");
+
+            // Name Z to A: Ep 2, Ep 10, Ep 1, Alpha
+            q.SetOrder(QueueOrder.NameDesc);
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[0].Path, "NameDesc[0] = Ep 2");
+            Eq(@"C:\ord\Ep 10.mkv", q.Items[1].Path, "NameDesc[1] = Ep 10");
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[2].Path, "NameDesc[2] = Ep 1");
+            Eq(@"C:\other\Alpha.mkv", q.Items[3].Path, "NameDesc[3] = Alpha");
+            Eq(@"C:\ord\Ep 10.mkv", q.Next().Path, "Next follows new NameDesc order");
+
+            // Date created (oldest first): Ep 2 & Ep 10 tied (day 1) -> Ep 2 before Ep 10 via Auto tie-break, then Alpha (day 2), then Ep 1 (day 3)
+            q.SetOrder(QueueOrder.CreatedAsc);
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[0].Path, "CreatedAsc[0] = Ep 2 (tie falls back to Auto)");
+            Eq(@"C:\ord\Ep 10.mkv", q.Items[1].Path, "CreatedAsc[1] = Ep 10");
+            Eq(@"C:\other\Alpha.mkv", q.Items[2].Path, "CreatedAsc[2] = Alpha");
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[3].Path, "CreatedAsc[3] = Ep 1");
+
+            // Date created (newest first): Ep 1 (day 3), Alpha (day 2), then Ep 2 & Ep 10 tied (day 1 -> Ep 2 before Ep 10)
+            q.SetOrder(QueueOrder.CreatedDesc);
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[0].Path, "CreatedDesc[0] = Ep 1");
+            Eq(@"C:\other\Alpha.mkv", q.Items[1].Path, "CreatedDesc[1] = Alpha");
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[2].Path, "CreatedDesc[2] = Ep 2 (tie falls back to Auto)");
+            Eq(@"C:\ord\Ep 10.mkv", q.Items[3].Path, "CreatedDesc[3] = Ep 10");
+
+            // Date modified (oldest first): Ep 1 (day 1), Alpha (day 2), Ep 2 & Ep 10 tied (day 3 -> Ep 2 before Ep 10)
+            q.SetOrder(QueueOrder.ModifiedAsc);
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[0].Path, "ModifiedAsc[0] = Ep 1");
+            Eq(@"C:\other\Alpha.mkv", q.Items[1].Path, "ModifiedAsc[1] = Alpha");
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[2].Path, "ModifiedAsc[2] = Ep 2 (tie falls back to Auto)");
+            Eq(@"C:\ord\Ep 10.mkv", q.Items[3].Path, "ModifiedAsc[3] = Ep 10");
+
+            // Date modified (newest first): Ep 2 & Ep 10 tied (day 3 -> Ep 2 before Ep 10), Alpha (day 2), Ep 1 (day 1)
+            q.SetOrder(QueueOrder.ModifiedDesc);
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[0].Path, "ModifiedDesc[0] = Ep 2 (tie falls back to Auto)");
+            Eq(@"C:\ord\Ep 10.mkv", q.Items[1].Path, "ModifiedDesc[1] = Ep 10");
+            Eq(@"C:\other\Alpha.mkv", q.Items[2].Path, "ModifiedDesc[2] = Alpha");
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[3].Path, "ModifiedDesc[3] = Ep 1");
+
+            // 2. Shuffle on/off, no repeats until all played, removing while shuffled
+            q.SetOrder(QueueOrder.Auto);
+            q.SetShuffle(true);
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[0].Path, "Shuffle keeps current video at index 0");
+            Ok(q.Items[0].IsCurrent, "current item remains current when shuffled");
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { q.Items[0].Path };
+            string cur = q.Items[0].Path;
+            for (int step = 0; step < 3; step++)
+            {
+                var nxt = q.Next(cur);
+                Ok(nxt != null && seen.Add(nxt.Path), "Shuffle step " + (step + 1) + " visits unique item");
+                cur = nxt.Path;
+            }
+            Eq(4, seen.Count, "Shuffle visits all 4 items with zero repeats");
+            Ok(q.Next(cur) == null, "Repeat Off stops after last shuffled item");
+            Eq(q.Items[2].Path, q.Previous(cur).Path, "Previous walks back through shuffled order");
+
+            // Removing a video while shuffled removes only that item and preserves order of remaining items
+            string toRemove = @"C:\ord\Ep 10.mkv";
+            var expectedRemaining = q.Items.Where(x => !string.Equals(x.Path, toRemove, StringComparison.OrdinalIgnoreCase)).Select(x => x.Path).ToList();
+            Ok(q.Remove(toRemove), "remove item while shuffled");
+            Eq(3, q.Items.Count, "3 items left after remove while shuffled");
+            Ok(q.Items.Select(x => x.Path).SequenceEqual(expectedRemaining), "remaining shuffled order preserved after remove");
+
+            // Turning shuffle off returns to chosen Order from current video
+            q.SetShuffle(false);
+            Eq(@"C:\other\Alpha.mkv", q.Items[0].Path, "Shuffle off restores Auto order[0]");
+            Eq(@"C:\ord\Ep 1.mkv", q.Items[1].Path, "Shuffle off restores Auto order[1]");
+            Eq(@"C:\ord\Ep 2.mkv", q.Items[2].Path, "Shuffle off restores Auto order[2]");
+            Eq(@"C:\ord\Ep 2.mkv", q.CurrentPath, "current video preserved when turning shuffle off");
+
+            // 3. Repeat cycling, Repeat All wrap-around, Repeat One
+            Eq(RepeatMode.Off, q.Repeat, "Repeat starts Off");
+            Eq(RepeatMode.All, q.CycleRepeat(), "CycleRepeat Off -> All");
+            string lastPath = q.Items[q.Items.Count - 1].Path;
+            string firstPath = q.Items[0].Path;
+            Eq(firstPath, q.Next(lastPath).Path, "Repeat All wraps last -> first");
+            Eq(lastPath, q.Previous(firstPath).Path, "Repeat All wraps first -> last");
+
+            Eq(RepeatMode.One, q.CycleRepeat(), "CycleRepeat All -> One");
+            Eq(firstPath, q.Next(firstPath).Path, "Repeat One replays current video on Next");
+            Eq(firstPath, q.Previous(firstPath).Path, "Repeat One replays current video on Previous");
+            Ok(!string.Equals(firstPath, q.ManualNext(firstPath).Path, StringComparison.OrdinalIgnoreCase), "ManualNext still advances during Repeat One");
+
+            Eq(RepeatMode.Off, q.CycleRepeat(), "CycleRepeat One -> Off");
+
+            // 4. Clearing the queue
+            q.Clear();
+            Eq(0, q.Items.Count, "Clear empties queue");
+            Ok(q.Next() == null && q.Previous() == null, "Next/Previous null on cleared queue");
+            q.Rescan(files);
+            Eq(0, q.Items.Count, "Rescan does not repopulate a cleared queue on the same video");
+
+            // 5. QueuePopup header layout with Order, Shuffle, Repeat, Clear across DPI scales (zero overlap)
+            var qPop = new UpNextQueue();
+            qPop.Sync(@"C:\p\Show - 01.mkv", new[] { @"C:\p\Show - 01.mkv", @"C:\p\Show - 02.mkv" });
+            foreach (float sc in new[] { 1.0f, 1.25f, 1.5f, 2.0f })
+            {
+                using (var qp = new QueuePopup(sc, qPop, () => true, () => { }))
+                {
+                    qp.DisableAutoCloseForTest();
+                    var h = qp.ComputeHeaderLayout();
+                    Ok(!h.Order.IntersectsWith(h.Shuffle), "Order and Shuffle do not overlap at " + sc + "x");
+                    Ok(!h.Shuffle.IntersectsWith(h.Repeat), "Shuffle and Repeat do not overlap at " + sc + "x");
+                    Ok(!h.Repeat.IntersectsWith(h.Clear), "Repeat and Clear do not overlap at " + sc + "x");
+                    Ok(h.Clear.Right <= qp.ClientSize.Width, "Clear stays inside popup at " + sc + "x");
+                    Ok(!h.Title.IntersectsWith(h.Order), "Row 1 Title and Row 2 Order do not overlap at " + sc + "x");
+                    Ok(!Overlaps(qp.Hits), "all QueuePopup hits non-overlapping at " + sc + "x");
+                }
+            }
+
+            // 6. Settings persistence + shortcuts + MainForm Repeat without AutoPlayNext
+            string ini = Path.Combine(sandbox, "queue-settings.ini");
+            var s1 = new Settings { QueueOrder = QueueOrder.ModifiedDesc, QueueShuffle = true, QueueRepeat = RepeatMode.One };
+            s1.Save(ini);
+            var s2 = Settings.Load(ini);
+            Eq(QueueOrder.ModifiedDesc, s2.QueueOrder, "QueueOrder persisted in settings.ini");
+            Eq(true, s2.QueueShuffle, "QueueShuffle persisted in settings.ini");
+            Eq(RepeatMode.One, s2.QueueRepeat, "QueueRepeat persisted in settings.ini");
+
+            var sm = new ShortcutMap();
+            Ok(!sm.Clashes("shuffle") && !sm.Clashes("repeat"), "shuffle and repeat shortcuts have no clashes");
+            Eq("Shift+S", sm.Text("shuffle"), "Shuffle bound to Shift+S");
+            Eq("R", sm.Text("repeat"), "Repeat bound to R");
+
+            var st = new Settings { AutoPlayNext = false, QueueRepeat = RepeatMode.Off };
+            FakePlayer fp = null;
+            using (var f = new MainForm(st, null) { PlayerFactory = _ => fp = new FakePlayer() })
+            {
+                f.Show();
+                Pump(80);
+                f.Open(@"C:\r\ep1.mkv");
+                Pump(40);
+                f.QueueForTest.Sync(@"C:\r\ep1.mkv", new[] { @"C:\r\ep1.mkv", @"C:\r\ep2.mkv" });
+
+                // Repeat All works even when AutoPlayNext is off
+                f.RunAction("repeat"); // Off -> All
+                Eq(RepeatMode.All, st.QueueRepeat, "repeat shortcut cycles to Repeat All");
+                Eq("no", fp.Get("loop-file"), "Repeat All keeps loop-file=no");
+                fp.Raise(); // EndOfFile on ep1 -> advances to ep2 even with AutoPlayNext=false
+                Pump(40);
+                Eq(@"C:\r\ep2.mkv", fp.State.Path, "Repeat All advances to ep2 even when AutoPlayNext is off");
+                fp.Raise(); // EndOfFile on ep2 -> wraps back to ep1
+                Pump(40);
+                Eq(@"C:\r\ep1.mkv", fp.State.Path, "Repeat All wraps from last back to first");
+
+                // Repeat One sets mpv loop-file=inf
+                f.RunAction("repeat"); // All -> One
+                Eq(RepeatMode.One, st.QueueRepeat, "repeat shortcut cycles to Repeat One");
+                Eq("inf", fp.Get("loop-file"), "Repeat One sets mpv loop-file=inf");
+
+                // Shuffle shortcut toggles shuffle
+                f.RunAction("shuffle");
+                Ok(st.QueueShuffle && f.QueueForTest.Shuffle, "shuffle shortcut enables shuffle");
+            }
+        }
     }
 }

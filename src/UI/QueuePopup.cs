@@ -17,6 +17,7 @@ namespace Blend
         {
             public Rectangle Title, Count, AutoPlay, AutoLabel;
             public RectangleF AutoPill;
+            public Rectangle Order, Shuffle, Repeat, Clear;
         }
 
         public struct RowRects
@@ -35,7 +36,7 @@ namespace Blend
         readonly HintWindow hint;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
-        Font fTitle, fBody, fSmall, fBadge, fIcon;
+        Font fTitle, fBody, fSmall, fBadge, fIcon, fOne;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
         readonly Dictionary<string, string> hitPaths = new Dictionary<string, string>();
 
@@ -44,7 +45,10 @@ namespace Blend
         Rectangle anchor;
         bool closing, allowDeactivateClose = true, subMenuOpen;
 
+        public string ShuffleShortcut, RepeatShortcut;
         public event Action<string> PlayVideo, RemoveVideo, MarkUnwatched;
+        public event Action<QueueOrder> OrderChanged;
+        public event Action ShuffleToggled, RepeatCycled, ClearQueue;
 
         public QueuePopup(float scale, UpNextQueue queue, Func<bool> getAutoPlay, Action toggleAutoPlay)
         {
@@ -72,13 +76,14 @@ namespace Blend
 
         void BuildFonts()
         {
-            var oTitle = fTitle; var oBody = fBody; var oSmall = fSmall; var oBadge = fBadge; var oIcon = fIcon;
+            var oTitle = fTitle; var oBody = fBody; var oSmall = fSmall; var oBadge = fBadge; var oIcon = fIcon; var oOne = fOne;
             fTitle = Theme.UiSemi(10.5f, s);
             fBody = Theme.Ui(9.25f, s);
             fSmall = Theme.Ui(8.25f, s);
             fBadge = Theme.UiSemi(7.75f, s);
             fIcon = Theme.Icons(9f, s);
-            oTitle?.Dispose(); oBody?.Dispose(); oSmall?.Dispose(); oBadge?.Dispose(); oIcon?.Dispose();
+            fOne = Theme.UiSemi(6.5f, s);
+            oTitle?.Dispose(); oBody?.Dispose(); oSmall?.Dispose(); oBadge?.Dispose(); oIcon?.Dispose(); oOne?.Dispose();
         }
 
         public float ScaleForTest => s;
@@ -95,7 +100,7 @@ namespace Blend
 
         int S(float v) => (int)Math.Round(v * s);
         int PopupWidth => S(408);
-        int HeaderH => S(44);
+        int HeaderH => S(76);
         int RowH => S(60);
         int ContentH => Math.Max(1, queue.Items.Count) * RowH;
         Rectangle ListRect() => new Rectangle(S(8), HeaderH + S(4), Width - S(16), Math.Max(RowH, Height - HeaderH - S(10)));
@@ -121,18 +126,31 @@ namespace Blend
             int pillW = S(34), pillH = S(18);
             int autoLabelW = MeasureTextW("Auto-play", fSmall) + S(2);
             int autoW = Math.Min(Math.Max(S(72), autoLabelW + pillW + S(20)), Math.Max(S(72), Width - padX * 2));
-            var autoRect = new Rectangle(Width - rightMargin - autoW, S(8), autoW, S(28));
+            var autoRect = new Rectangle(Width - rightMargin - autoW, S(8), autoW, S(26));
             var autoPill = new RectangleF(autoRect.Right - S(6) - pillW, autoRect.Y + (autoRect.Height - pillH) / 2f, pillW, pillH);
             int labelRight = (int)Math.Floor(autoPill.Left) - S(6);
             var autoLabel = new Rectangle(autoRect.X + S(6), autoRect.Y, Math.Max(0, labelRight - (autoRect.X + S(6))), autoRect.Height);
 
             int availLeft = Math.Max(0, autoRect.Left - S(8) - padX);
             int titleW = Math.Min(MeasureTextW("Up next", fTitle) + S(2), availLeft);
-            var titleRect = new Rectangle(padX, S(10), titleW, S(24));
+            var titleRect = new Rectangle(padX, S(9), titleW, S(24));
 
             int countX = titleRect.Right + S(8);
             int countW = Math.Max(0, autoRect.Left - S(8) - countX);
-            var countRect = new Rectangle(countX, S(10), countW, S(24));
+            var countRect = new Rectangle(countX, S(9), countW, S(24));
+
+            // Row 2: Order dropdown on left; Shuffle, Repeat, Clear on right
+            int row2Y = S(40), row2H = S(26);
+            int clearW = MeasureTextW("Clear", fSmall) + S(18);
+            var clearRect = new Rectangle(Width - rightMargin - clearW, row2Y, clearW, row2H);
+            int iconW = S(28);
+            var repeatRect = new Rectangle(clearRect.Left - S(6) - iconW, row2Y, iconW, row2H);
+            var shuffleRect = new Rectangle(repeatRect.Left - S(4) - iconW, row2Y, iconW, row2H);
+
+            string orderText = "Order: " + QueueMeta.OrderShort(queue.Order);
+            int maxOrderW = Math.Max(S(64), shuffleRect.Left - S(8) - padX);
+            int wantOrderW = MeasureTextW(orderText, fSmall) + S(28);
+            var orderRect = new Rectangle(padX, row2Y, Math.Min(wantOrderW, maxOrderW), row2H);
 
             return new HeaderRects
             {
@@ -141,6 +159,10 @@ namespace Blend
                 AutoPlay = autoRect,
                 AutoLabel = autoLabel,
                 AutoPill = autoPill,
+                Order = orderRect,
+                Shuffle = shuffleRect,
+                Repeat = repeatRect,
+                Clear = clearRect,
             };
         }
 
@@ -290,6 +312,10 @@ namespace Blend
             hitPaths.Clear();
             var hdr = ComputeHeaderLayout();
             hits["autoplay"] = hdr.AutoPlay;
+            hits["order"] = hdr.Order;
+            hits["shuffle"] = hdr.Shuffle;
+            hits["repeat"] = hdr.Repeat;
+            hits["clear"] = hdr.Clear;
             var lr = ListRect();
             int barPad = ContentH > lr.Height ? S(10) : 0;
             int y = lr.Y - sc.Value;
@@ -311,10 +337,13 @@ namespace Blend
             }
         }
 
+        static readonly string[] HeaderHitKeys = { "autoplay", "order", "shuffle", "repeat", "clear" };
+
         string HitAt(Point p, bool rebuild = true)
         {
             if (rebuild || hits.Count == 0) BuildHits();
-            if (hits.TryGetValue("autoplay", out var ar) && ar.Contains(p)) return "autoplay";
+            foreach (var hk in HeaderHitKeys)
+                if (hits.TryGetValue(hk, out var hr) && hr.Contains(p)) return hk;
             var lr = ListRect();
             if (!lr.Contains(p)) return null;
             foreach (var kv in hits)
@@ -328,6 +357,18 @@ namespace Blend
         {
             if (string.IsNullOrEmpty(key)) return null;
             if (key == "autoplay") return "Auto-play next video";
+            if (key == "order") return "Watch order: " + QueueMeta.OrderLabel(queue.Order);
+            if (key == "shuffle")
+            {
+                string t = queue.Shuffle ? "Shuffle: On" : "Shuffle: Off";
+                return string.IsNullOrEmpty(ShuffleShortcut) ? t : t + " (" + ShuffleShortcut + ")";
+            }
+            if (key == "repeat")
+            {
+                string t = QueueMeta.RepeatLabel(queue.Repeat);
+                return string.IsNullOrEmpty(RepeatShortcut) ? t : t + " (" + RepeatShortcut + ")";
+            }
+            if (key == "clear") return queue.Items.Count > 0 ? "Clear queue" : "Queue is empty";
             if (key.StartsWith("del:")) return "Remove from queue";
             if (key.StartsWith("play:") && hitPaths.TryGetValue(key, out string path))
             {
@@ -336,6 +377,37 @@ namespace Blend
                 return string.IsNullOrEmpty(full) ? it?.Title : full;
             }
             return null;
+        }
+
+        void ShowOrderMenu()
+        {
+            if (!hits.TryGetValue("order", out var anchorRect)) anchorRect = ComputeHeaderLayout().Order;
+            var items = new List<PopupItem>();
+            foreach (var ord in QueueMeta.AllOrders)
+            {
+                var picked = ord;
+                items.Add(new PopupItem
+                {
+                    Text = QueueMeta.OrderLabel(picked),
+                    Selected = queue.Order == picked,
+                    Click = () =>
+                    {
+                        if (OrderChanged != null) OrderChanged.Invoke(picked);
+                        else queue.SetOrder(picked);
+                        ScrollToCurrent();
+                        Invalidate();
+                    },
+                });
+            }
+            subMenuOpen = true;
+            hint.Cancel();
+            var menu = new PopupMenu(s, items, 7, S(220)) { SubPopup = true };
+            menu.FormClosed += (o, e) =>
+            {
+                subMenuOpen = false;
+                if (!closing && !IsDisposed) { Activate(); Focus(); Invalidate(); }
+            };
+            menu.OpenAt(this, anchorRect, "queue-order");
         }
 
         public void MarkUnwatchedForTest(int index)
@@ -396,6 +468,31 @@ namespace Blend
         {
             if (string.IsNullOrEmpty(key)) return;
             if (key == "autoplay") { toggleAutoPlay?.Invoke(); Invalidate(); return; }
+            if (key == "order") { ShowOrderMenu(); return; }
+            if (key == "shuffle")
+            {
+                if (ShuffleToggled != null) ShuffleToggled.Invoke();
+                else queue.SetShuffle(!queue.Shuffle);
+                ScrollToCurrent();
+                Invalidate();
+                return;
+            }
+            if (key == "repeat")
+            {
+                if (RepeatCycled != null) RepeatCycled.Invoke();
+                else queue.CycleRepeat();
+                Invalidate();
+                return;
+            }
+            if (key == "clear")
+            {
+                if (queue.Items.Count == 0) return;
+                if (ClearQueue != null) ClearQueue.Invoke();
+                else queue.Clear();
+                ResizeForItems();
+                Invalidate();
+                return;
+            }
             if (key.StartsWith("del:"))
             {
                 string p = ResolveHitPath(key, 4);
@@ -446,6 +543,35 @@ namespace Blend
             float d = autoOn ? S(12) : S(10);
             float kx = autoOn ? pill.Right - S(3) - d : pill.X + S(4);
             using (var b = new SolidBrush(autoOn ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+
+            // Row 2: Order dropdown, Shuffle, Repeat, Clear
+            var or = hdr.Order;
+            bool orderHot = hover == "order";
+            Theme.Fill(g, or, orderHot ? Theme.CardHi : Theme.Card, S(6));
+            Theme.Stroke(g, or, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(6), Math.Max(1, s));
+            string orderText = "Order: " + QueueMeta.OrderShort(queue.Order);
+            int chevW = S(16);
+            var orderTextR = new Rectangle(or.X + S(8), or.Y, Math.Max(0, or.Width - S(12) - chevW), or.Height);
+            TextRenderer.DrawText(g, orderText, fSmall, orderTextR, queue.Shuffle ? Theme.Dim : Theme.Text, Ux.L);
+            Theme.Glyph(g, Theme.GChevronDown, fIcon, new Rectangle(or.Right - chevW - S(4), or.Y, chevW, or.Height), Theme.Sub);
+
+            var shR = hdr.Shuffle;
+            bool shOn = queue.Shuffle, shHot = hover == "shuffle";
+            if (shOn) Theme.Fill(g, shR, Theme.AccentSoft, S(6));
+            else if (shHot) Theme.Fill(g, shR, Theme.CardHi, S(6));
+            DrawShuffleIcon(g, shR, shOn ? Theme.Accent : shHot ? Theme.Text : Theme.Sub);
+
+            var rpR = hdr.Repeat;
+            bool rpOn = queue.Repeat != RepeatMode.Off, rpHot = hover == "repeat";
+            if (rpOn) Theme.Fill(g, rpR, Theme.AccentSoft, S(6));
+            else if (rpHot) Theme.Fill(g, rpR, Theme.CardHi, S(6));
+            DrawRepeatIcon(g, rpR, rpOn ? Theme.Accent : rpHot ? Theme.Text : Theme.Sub, queue.Repeat == RepeatMode.One);
+
+            var clR = hdr.Clear;
+            bool canClear = queue.Items.Count > 0;
+            bool clHot = canClear && hover == "clear";
+            if (clHot) Theme.Fill(g, clR, Theme.CardHi, S(6));
+            TextRenderer.DrawText(g, "Clear", fSmall, clR, !canClear ? Theme.Dim : clHot ? Theme.Text : Theme.Sub, Ux.C);
 
             using (var sep = new Pen(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border))
                 g.DrawLine(sep, S(10), HeaderH, Width - S(10), HeaderH);
@@ -530,6 +656,49 @@ namespace Blend
             Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
         }
 
+        void DrawShuffleIcon(Graphics g, Rectangle box, Color c)
+        {
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+            float w = S(13), h = S(9);
+            float x0 = cx - w / 2f, x1 = cx + w / 2f, y0 = cy - h / 2f, y1 = cy + h / 2f;
+            float xm1 = cx - w * 0.14f, xm2 = cx + w * 0.14f;
+            float ah = S(2.4f);
+            using (var pen = new Pen(c, Math.Max(1.4f, 1.4f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                // Top-left -> bottom-right
+                g.DrawLines(pen, new[] { new PointF(x0, y0), new PointF(xm1, y0), new PointF(xm2, y1), new PointF(x1, y1) });
+                // Bottom-left -> top-right
+                g.DrawLines(pen, new[] { new PointF(x0, y1), new PointF(xm1, y1), new PointF(xm2, y0), new PointF(x1, y0) });
+                // Arrow heads on right
+                g.DrawLines(pen, new[] { new PointF(x1 - ah, y0 - ah), new PointF(x1, y0), new PointF(x1 - ah, y0 + ah) });
+                g.DrawLines(pen, new[] { new PointF(x1 - ah, y1 - ah), new PointF(x1, y1), new PointF(x1 - ah, y1 + ah) });
+            }
+        }
+
+        void DrawRepeatIcon(Graphics g, Rectangle box, Color c, bool one)
+        {
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+            float w = S(13), h = S(9);
+            float x0 = cx - w / 2f, x1 = cx + w / 2f, y0 = cy - h / 2f, y1 = cy + h / 2f;
+            float r = S(2.4f), ah = S(2.2f);
+            using (var pen = new Pen(c, Math.Max(1.4f, 1.4f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                // Top bar going right + right turn down
+                g.DrawLine(pen, x0 + r, y0, x1 - ah * 0.3f, y0);
+                g.DrawLines(pen, new[] { new PointF(x1 - ah, y0 - ah), new PointF(x1, y0), new PointF(x1 - ah, y0 + ah) });
+                g.DrawLine(pen, x0, y0 + r, x0, cy);
+                // Bottom bar going left + left turn up
+                g.DrawLine(pen, x1 - r, y1, x0 + ah * 0.3f, y1);
+                g.DrawLines(pen, new[] { new PointF(x0 + ah, y1 - ah), new PointF(x0, y1), new PointF(x0 + ah, y1 + ah) });
+                g.DrawLine(pen, x1, cy, x1, y1 - r);
+            }
+            if (one)
+            {
+                var oneR = new Rectangle((int)(cx - S(5)), (int)(cy - S(5)), S(10), S(10));
+                TextRenderer.DrawText(g, "1", fOne, oneR, c, Ux.C);
+            }
+        }
+
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); hint.Cancel(); sc.Wheel(e.Delta, S(64)); }
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -552,7 +721,7 @@ namespace Blend
                 Invalidate();
                 if (h != null && hits.TryGetValue(h, out var hr))
                 {
-                    var tipRect = h == "autoplay" ? hr : Rectangle.Intersect(hr, ListRect());
+                    var tipRect = HeaderHitKeys.Contains(h) ? hr : Rectangle.Intersect(hr, ListRect());
                     if (!tipRect.IsEmpty) hint.Point(this, tipRect, Tip(h), true);
                     else hint.Cancel();
                 }
@@ -576,7 +745,7 @@ namespace Blend
             }
             if (e.Button == MouseButtons.Left && pKey != null && h == pKey)
             {
-                if (pKey == "autoplay") { Press("autoplay"); return; }
+                if (HeaderHitKeys.Contains(pKey)) { Press(pKey); return; }
                 if (pKey.StartsWith("del:")) { RemoveByPath(pPath); return; }
                 if (pKey.StartsWith("play:")) { PlayByPath(pPath); return; }
             }
@@ -585,7 +754,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
+            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); fOne.Dispose(); }
             base.Dispose(disposing);
         }
     }

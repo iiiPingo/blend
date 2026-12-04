@@ -216,6 +216,10 @@ namespace Blend
             player.SeekCompleted += OnSeekCompleted;
             player.EndOfFile += OnEndOfFile;
             player.FileFailed += OnFileFailed;
+            queue.SetOrder(st.QueueOrder);
+            queue.SetShuffle(st.QueueShuffle);
+            queue.SetRepeat(st.QueueRepeat);
+            ApplyRepeatLoop();
             if (PlayerFactory == null)
             {
                 smtc = Smtc.Create(Handle, SynchronizationContext.Current, OnMediaButton);
@@ -525,6 +529,37 @@ namespace Blend
             catch { }
         }
 
+        void ApplyRepeatLoop() => player?.Set("loop-file", st.QueueRepeat == RepeatMode.One ? "inf" : "no");
+
+        void SetQueueOrder(QueueOrder order)
+        {
+            st.QueueOrder = order;
+            queue.SetOrder(order);
+            SaveSoon();
+        }
+
+        void ToggleShuffle()
+        {
+            st.QueueShuffle = !st.QueueShuffle;
+            queue.SetShuffle(st.QueueShuffle);
+            SaveSoon();
+            ShowToast(st.QueueShuffle ? "Shuffle on" : "Shuffle off");
+        }
+
+        void CycleRepeat()
+        {
+            st.QueueRepeat = queue.CycleRepeat();
+            ApplyRepeatLoop();
+            SaveSoon();
+            ShowToast(QueueMeta.RepeatLabel(st.QueueRepeat));
+        }
+
+        void ClearUpNextQueue()
+        {
+            queue.Clear();
+            ShowToast("Queue cleared");
+        }
+
         void OnEndOfFile()
         {
             if (closing || player == null) return;
@@ -533,8 +568,13 @@ namespace Blend
                 SaveResumeProgress(true);
             if (stopAfterCurrent) { DisarmStopAfter(true); return; }
             if (!string.IsNullOrEmpty(cur) && string.Equals(stoppedAfterPath, cur, StringComparison.OrdinalIgnoreCase)) return;
-            if (!st.AutoPlayNext) return;
             if (string.IsNullOrEmpty(cur)) return;
+            if (st.QueueRepeat == RepeatMode.One)
+            {
+                Open(cur);
+                return;
+            }
+            if (!st.AutoPlayNext && st.QueueRepeat != RepeatMode.All) return;
             queue.SetCurrent(cur, player.State.Duration);
             var next = queue.Next(cur);
             if (next == null) return;
@@ -546,8 +586,8 @@ namespace Blend
         {
             string cur = player.State.Path;
             queue.SetCurrent(cur, player.State.Duration);
-            var target = dir > 0 ? queue.Next(cur) : queue.Previous(cur);
-            string next = target?.Path ?? FolderList.Neighbour(cur, dir);
+            var target = dir > 0 ? queue.ManualNext(cur) : queue.ManualPrevious(cur);
+            string next = target?.Path ?? (queue.Items.Count > 0 ? null : FolderList.Neighbour(cur, dir));
             if (next != null) Open(next);
             else ShowToast(dir > 0 ? "This is the last video in the queue" : "This is the first video in the queue");
         }
@@ -1166,15 +1206,26 @@ namespace Blend
         {
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
             if (PopupMenu.ShouldSwallowTrigger(bar, "queue")) return;
+            queue.SetOrder(st.QueueOrder);
+            queue.SetShuffle(st.QueueShuffle);
+            queue.SetRepeat(st.QueueRepeat);
             queue.SetCurrent(player.State.Path, player.State.Duration);
             queue.Rescan();
             foreach (var it in queue.Items) it.Watched = resumeStore.IsWatched(it.Path);
 
             QueuePopup pop = null;
-            pop = new QueuePopup(s, queue, () => st.AutoPlayNext, () => { st.AutoPlayNext = !st.AutoPlayNext; SaveSoon(); });
+            pop = new QueuePopup(s, queue, () => st.AutoPlayNext, () => { st.AutoPlayNext = !st.AutoPlayNext; SaveSoon(); })
+            {
+                ShuffleShortcut = st.Shortcuts.Text("shuffle"),
+                RepeatShortcut = st.Shortcuts.Text("repeat"),
+            };
             pop.PlayVideo += path => OpenFromQueue(path);
             pop.RemoveVideo += path => { queue.Remove(path); };
             pop.MarkUnwatched += path => { resumeStore.MarkUnwatched(path); };
+            pop.OrderChanged += SetQueueOrder;
+            pop.ShuffleToggled += ToggleShuffle;
+            pop.RepeatCycled += CycleRepeat;
+            pop.ClearQueue += ClearUpNextQueue;
             pop.FormClosed += (o, e) => thumbCts?.Cancel();
             pop.OpenAt(bar, anchor, "queue");
 
@@ -1585,6 +1636,8 @@ namespace Blend
                 case "exitedit": SetEditMode(false); break;
                 case "reset": ResetEdits(); break;
                 case "queue": if (player.State.HasFile) BeginInvoke((Action)(() => OpenQueuePopup(bar.Hits.TryGetValue("queue", out var q) ? q : bar.ClientRectangle))); break;
+                case "shuffle": ToggleShuffle(); break;
+                case "repeat": CycleRepeat(); break;
                 case "settings": BeginInvoke((Action)ShowSettings); break;
                 case "zoomin": ZoomBy(1); break;
                 case "zoomout": ZoomBy(-1); break;

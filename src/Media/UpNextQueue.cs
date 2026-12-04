@@ -7,6 +7,124 @@ using System.Text.RegularExpressions;
 
 namespace Blend
 {
+    enum QueueOrder
+    {
+        Auto,
+        NameAsc,
+        NameDesc,
+        CreatedAsc,
+        CreatedDesc,
+        ModifiedAsc,
+        ModifiedDesc,
+    }
+
+    enum RepeatMode
+    {
+        Off,
+        All,
+        One,
+    }
+
+    static class QueueMeta
+    {
+        public static readonly QueueOrder[] AllOrders =
+        {
+            QueueOrder.Auto,
+            QueueOrder.NameAsc,
+            QueueOrder.NameDesc,
+            QueueOrder.CreatedAsc,
+            QueueOrder.CreatedDesc,
+            QueueOrder.ModifiedAsc,
+            QueueOrder.ModifiedDesc,
+        };
+
+        public static string OrderName(QueueOrder o)
+        {
+            switch (o)
+            {
+                case QueueOrder.NameAsc: return "name-asc";
+                case QueueOrder.NameDesc: return "name-desc";
+                case QueueOrder.CreatedAsc: return "created-asc";
+                case QueueOrder.CreatedDesc: return "created-desc";
+                case QueueOrder.ModifiedAsc: return "modified-asc";
+                case QueueOrder.ModifiedDesc: return "modified-desc";
+                default: return "auto";
+            }
+        }
+
+        public static QueueOrder ParseOrder(string s)
+        {
+            switch ((s ?? "").Trim().ToLowerInvariant())
+            {
+                case "name-asc": return QueueOrder.NameAsc;
+                case "name-desc": return QueueOrder.NameDesc;
+                case "created-asc": return QueueOrder.CreatedAsc;
+                case "created-desc": return QueueOrder.CreatedDesc;
+                case "modified-asc": return QueueOrder.ModifiedAsc;
+                case "modified-desc": return QueueOrder.ModifiedDesc;
+                default: return QueueOrder.Auto;
+            }
+        }
+
+        public static string OrderLabel(QueueOrder o)
+        {
+            switch (o)
+            {
+                case QueueOrder.NameAsc: return "Name A to Z";
+                case QueueOrder.NameDesc: return "Name Z to A";
+                case QueueOrder.CreatedAsc: return "Date created (oldest first)";
+                case QueueOrder.CreatedDesc: return "Date created (newest first)";
+                case QueueOrder.ModifiedAsc: return "Date modified (oldest first)";
+                case QueueOrder.ModifiedDesc: return "Date modified (newest first)";
+                default: return "Auto";
+            }
+        }
+
+        public static string OrderShort(QueueOrder o)
+        {
+            switch (o)
+            {
+                case QueueOrder.NameAsc: return "Name A-Z";
+                case QueueOrder.NameDesc: return "Name Z-A";
+                case QueueOrder.CreatedAsc: return "Created (oldest)";
+                case QueueOrder.CreatedDesc: return "Created (newest)";
+                case QueueOrder.ModifiedAsc: return "Modified (oldest)";
+                case QueueOrder.ModifiedDesc: return "Modified (newest)";
+                default: return "Auto";
+            }
+        }
+
+        public static string RepeatName(RepeatMode r)
+        {
+            switch (r)
+            {
+                case RepeatMode.All: return "all";
+                case RepeatMode.One: return "one";
+                default: return "off";
+            }
+        }
+
+        public static RepeatMode ParseRepeat(string s)
+        {
+            switch ((s ?? "").Trim().ToLowerInvariant())
+            {
+                case "all": return RepeatMode.All;
+                case "one": return RepeatMode.One;
+                default: return RepeatMode.Off;
+            }
+        }
+
+        public static string RepeatLabel(RepeatMode r)
+        {
+            switch (r)
+            {
+                case RepeatMode.All: return "Repeat all";
+                case RepeatMode.One: return "Repeat one";
+                default: return "Repeat off";
+            }
+        }
+    }
+
     sealed class QueueItem
     {
         public string Path;
@@ -16,6 +134,9 @@ namespace Blend
         public Image Thumbnail;
         public bool IsCurrent;
         public bool Watched;
+        public DateTime CreatedUtc;
+        public DateTime ModifiedUtc;
+        public bool DatesLoaded;
     }
 
     // Parses series episode badges (S01E02, 1x02, Ep 2, - 02, [02]) and builds a clean short display title.
@@ -91,12 +212,19 @@ namespace Blend
         readonly List<string> extraPaths = new List<string>();
         readonly HashSet<string> removedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string baseFolder;
+        bool cleared;
 
         public string CurrentPath { get; private set; }
+        public QueueOrder Order { get; private set; } = QueueOrder.Auto;
+        public bool Shuffle { get; private set; }
+        public RepeatMode Repeat { get; private set; } = RepeatMode.Off;
+        public Random Rng { get; set; } = new Random();
+        public Func<string, (DateTime CreatedUtc, DateTime ModifiedUtc)> DateProvider { get; set; }
 
         public void Sync(string currentPath, IEnumerable<string> folderFilesOverride = null)
         {
             CurrentPath = currentPath;
+            cleared = false;
             if (folderFilesOverride == null && !string.IsNullOrEmpty(currentPath))
             {
                 try { baseFolder = Path.GetDirectoryName(currentPath); }
@@ -107,6 +235,7 @@ namespace Blend
 
         public void Rescan(IEnumerable<string> folderFilesOverride = null, Func<string, bool> existsCheck = null)
         {
+            if (cleared && Items.Count == 0 && extraPaths.Count == 0) return;
             string dir = !string.IsNullOrEmpty(baseFolder) ? baseFolder : null;
             if (string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(CurrentPath))
             {
@@ -123,12 +252,28 @@ namespace Blend
             Rebuild(CurrentPath, folderFilesOverride, dir);
         }
 
+        (DateTime CreatedUtc, DateTime ModifiedUtc) ReadDates(string path)
+        {
+            if (DateProvider != null) return DateProvider(path);
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    return (File.GetCreationTimeUtc(path), File.GetLastWriteTimeUtc(path));
+            }
+            catch { }
+            return (DateTime.MinValue, DateTime.MinValue);
+        }
+
         void Rebuild(string currentPath, IEnumerable<string> folderFilesOverride, string folderOverride)
         {
             var oldByPath = new Dictionary<string, QueueItem>(StringComparer.OrdinalIgnoreCase);
+            var oldOrder = new List<string>(Items.Count);
             foreach (var it in Items)
                 if (!string.IsNullOrEmpty(it.Path) && !oldByPath.ContainsKey(it.Path))
+                {
                     oldByPath[it.Path] = it;
+                    oldOrder.Add(it.Path);
+                }
 
             var candidates = new List<string>();
             string dir = folderOverride;
@@ -156,14 +301,26 @@ namespace Blend
                 if (!string.IsNullOrEmpty(ex) && !candidates.Any(p => string.Equals(p, ex, StringComparison.OrdinalIgnoreCase)))
                     candidates.Add(ex);
 
-            Items.Clear();
+            var built = new List<QueueItem>();
             foreach (var p in candidates)
             {
                 bool isCur = !string.IsNullOrEmpty(currentPath) && string.Equals(p, currentPath, StringComparison.OrdinalIgnoreCase);
                 if (!isCur && removedPaths.Contains(p)) continue;
                 var parsed = EpisodeParser.Parse(p);
                 oldByPath.TryGetValue(p, out var prev);
-                Items.Add(new QueueItem
+                DateTime created, modified;
+                if (prev != null && prev.DatesLoaded)
+                {
+                    created = prev.CreatedUtc;
+                    modified = prev.ModifiedUtc;
+                }
+                else
+                {
+                    var d = ReadDates(p);
+                    created = d.CreatedUtc;
+                    modified = d.ModifiedUtc;
+                }
+                built.Add(new QueueItem
                 {
                     Path = p,
                     Title = parsed.CleanTitle,
@@ -172,13 +329,168 @@ namespace Blend
                     Thumbnail = prev?.Thumbnail,
                     Watched = prev?.Watched ?? false,
                     IsCurrent = isCur,
+                    CreatedUtc = created,
+                    ModifiedUtc = modified,
+                    DatesLoaded = true,
                 });
             }
+
+            Items.Clear();
+            Items.AddRange(built);
+            if (Shuffle)
+            {
+                if (oldOrder.Count > 0) PreserveShuffleOnRebuild(oldOrder);
+                else ApplyShuffle();
+            }
+            else
+            {
+                ApplyOrder();
+            }
+        }
+
+        void PreserveShuffleOnRebuild(List<string> oldOrder)
+        {
+            var byPath = new Dictionary<string, QueueItem>(StringComparer.OrdinalIgnoreCase);
+            foreach (var it in Items) byPath[it.Path] = it;
+
+            var kept = new List<QueueItem>(Items.Count);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in oldOrder)
+            {
+                if (byPath.TryGetValue(p, out var it))
+                {
+                    kept.Add(it);
+                    seen.Add(p);
+                }
+            }
+            var added = Items.Where(x => !seen.Contains(x.Path)).ToList();
+            ShuffleList(added);
+            kept.AddRange(added);
+            Items.Clear();
+            Items.AddRange(kept);
+        }
+
+        void ShuffleList(List<QueueItem> list)
+        {
+            var r = Rng ?? new Random();
+            for (int i = list.Count - 1; i > 0; i--)
+            {
+                int j = r.Next(i + 1);
+                var tmp = list[i];
+                list[i] = list[j];
+                list[j] = tmp;
+            }
+        }
+
+        void ApplyShuffle()
+        {
+            if (Items.Count <= 1) return;
+            QueueItem cur = null;
+            var rest = new List<QueueItem>(Items.Count);
+            foreach (var it in Items)
+            {
+                if (it.IsCurrent && cur == null) cur = it;
+                else rest.Add(it);
+            }
+            ShuffleList(rest);
+            Items.Clear();
+            if (cur != null) Items.Add(cur);
+            Items.AddRange(rest);
+        }
+
+        void ApplyOrder()
+        {
+            if (Items.Count <= 1) return;
+            // Ensure dates are loaded once if a date sort is active
+            if (Order == QueueOrder.CreatedAsc || Order == QueueOrder.CreatedDesc ||
+                Order == QueueOrder.ModifiedAsc || Order == QueueOrder.ModifiedDesc)
+            {
+                foreach (var it in Items)
+                {
+                    if (!it.DatesLoaded)
+                    {
+                        var d = ReadDates(it.Path);
+                        it.CreatedUtc = d.CreatedUtc;
+                        it.ModifiedUtc = d.ModifiedUtc;
+                        it.DatesLoaded = true;
+                    }
+                }
+            }
+            Items.Sort(CompareItems);
+        }
+
+        int CompareItems(QueueItem a, QueueItem b)
+        {
+            string fa = Path.GetFileName(a.Path ?? "") ?? "";
+            string fb = Path.GetFileName(b.Path ?? "") ?? "";
+            int c = 0;
+            switch (Order)
+            {
+                case QueueOrder.NameAsc:
+                    c = string.Compare(fa, fb, StringComparison.OrdinalIgnoreCase);
+                    break;
+                case QueueOrder.NameDesc:
+                    c = string.Compare(fb, fa, StringComparison.OrdinalIgnoreCase);
+                    break;
+                case QueueOrder.CreatedAsc:
+                    c = a.CreatedUtc.CompareTo(b.CreatedUtc);
+                    break;
+                case QueueOrder.CreatedDesc:
+                    c = b.CreatedUtc.CompareTo(a.CreatedUtc);
+                    break;
+                case QueueOrder.ModifiedAsc:
+                    c = a.ModifiedUtc.CompareTo(b.ModifiedUtc);
+                    break;
+                case QueueOrder.ModifiedDesc:
+                    c = b.ModifiedUtc.CompareTo(a.ModifiedUtc);
+                    break;
+                case QueueOrder.Auto:
+                default:
+                    c = FolderList.Compare(fa, fb);
+                    break;
+            }
+            if (c != 0) return c;
+            // Ties always fall back to Auto natural order so episodes never jumble
+            int nat = FolderList.Compare(fa, fb);
+            if (nat != 0) return nat;
+            return string.Compare(a.Path ?? "", b.Path ?? "", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public void SetOrder(QueueOrder order)
+        {
+            if (Order == order) return;
+            Order = order;
+            if (!Shuffle) ApplyOrder();
+        }
+
+        public void SetShuffle(bool on)
+        {
+            if (Shuffle == on) return;
+            Shuffle = on;
+            if (Shuffle) ApplyShuffle();
+            else ApplyOrder();
+        }
+
+        public void SetRepeat(RepeatMode mode) => Repeat = mode;
+
+        public RepeatMode CycleRepeat()
+        {
+            Repeat = Repeat == RepeatMode.Off ? RepeatMode.All : Repeat == RepeatMode.All ? RepeatMode.One : RepeatMode.Off;
+            return Repeat;
+        }
+
+        public void Clear()
+        {
+            Items.Clear();
+            extraPaths.Clear();
+            removedPaths.Clear();
+            cleared = true;
         }
 
         public void Enqueue(IEnumerable<string> paths)
         {
             if (paths == null) return;
+            cleared = false;
             foreach (var p in paths)
             {
                 if (string.IsNullOrEmpty(p) || !FolderList.IsVideo(p)) continue;
@@ -192,6 +504,8 @@ namespace Blend
         public void SetCurrent(string currentPath, double duration = 0)
         {
             if (!string.IsNullOrEmpty(currentPath)) removedPaths.Remove(currentPath);
+            if (cleared && string.Equals(CurrentPath, currentPath, StringComparison.OrdinalIgnoreCase))
+                return;
             bool alreadyInQueue = !string.IsNullOrEmpty(currentPath) &&
                 Items.Any(i => string.Equals(i.Path, currentPath, StringComparison.OrdinalIgnoreCase));
             if (Items.Count == 0 || !alreadyInQueue)
@@ -224,16 +538,22 @@ namespace Blend
             if (thumb != null) it.Thumbnail = thumb;
         }
 
-        public QueueItem Next(string fromPath = null) => Step(fromPath ?? CurrentPath, +1);
-        public QueueItem Previous(string fromPath = null) => Step(fromPath ?? CurrentPath, -1);
+        public QueueItem Next(string fromPath = null) => Step(fromPath ?? CurrentPath, +1, false);
+        public QueueItem Previous(string fromPath = null) => Step(fromPath ?? CurrentPath, -1, false);
+        public QueueItem ManualNext(string fromPath = null) => Step(fromPath ?? CurrentPath, +1, true);
+        public QueueItem ManualPrevious(string fromPath = null) => Step(fromPath ?? CurrentPath, -1, true);
 
-        QueueItem Step(string fromPath, int dir)
+        QueueItem Step(string fromPath, int dir, bool manual)
         {
             if (Items.Count == 0 || string.IsNullOrEmpty(fromPath)) return null;
             int idx = Items.FindIndex(x => string.Equals(x.Path, fromPath, StringComparison.OrdinalIgnoreCase));
             if (idx < 0) return dir > 0 ? Items.FirstOrDefault() : null;
+            if (Repeat == RepeatMode.One && !manual) return Items[idx];
             int target = idx + dir;
-            return target >= 0 && target < Items.Count ? Items[target] : null;
+            if (target >= 0 && target < Items.Count) return Items[target];
+            if (Repeat == RepeatMode.All)
+                return target < 0 ? Items[Items.Count - 1] : Items[0];
+            return null;
         }
     }
 }
