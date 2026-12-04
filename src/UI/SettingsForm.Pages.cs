@@ -21,7 +21,7 @@ namespace Blend
 
         enum RowKind { Switch, Segments, Pick, Slider, Swatches, Accents, Buttons, Shortcut, Note }
 
-        sealed class Button_ { public string Key, Text; public bool Primary; }
+        sealed class Button_ { public string Key, Text; public bool Primary; public Func<bool> Enabled; }
 
         sealed class Row
         {
@@ -43,7 +43,8 @@ namespace Blend
         }
 
         sealed class Switch_ { public Func<bool> Get; public Action<bool> Set; }
-        sealed class Slider_ { public double Min, Max, Step; public Func<double> Get; public Action<double> Set; }
+        // Centred: the fill grows from the middle (0) either way, and a double click goes back to it
+        sealed class Slider_ { public double Min, Max, Step; public Func<double> Get; public Action<double> Set; public bool Centred; }
 
         Dictionary<string, Switch_> switches;
         Dictionary<string, Slider_> sliders;
@@ -89,7 +90,7 @@ namespace Blend
             {
                 if (sliders != null) return sliders;
                 Slider_ Of(double min, double max, double step, Func<double> get, Action<double> set) => new Slider_ { Min = min, Max = max, Step = step, Get = get, Set = set };
-                return sliders = new Dictionary<string, Slider_>
+                sliders = new Dictionary<string, Slider_>
                 {
                     { "hidedelay", Of(Settings.MinHideDelay, Settings.MaxHideDelay, 0.5, () => st.HideDelay, v => st.HideDelay = v) },
                     { "scrollstep", Of(Settings.MinScrollStep, Settings.MaxScrollStep, 1, () => st.ScrollStep, v => st.ScrollStep = (int)v) },
@@ -101,6 +102,14 @@ namespace Blend
                     { "suboutline", Of(0, SubtitleStyle.MaxEdge, 0.5, () => st.Subs.Outline, v => st.Subs.Outline = v) },
                     { "subshadow", Of(0, SubtitleStyle.MaxEdge, 0.5, () => st.Subs.Shadow, v => st.Subs.Shadow = v) },
                 };
+                foreach (var name in PictureAdjust.Names)
+                {
+                    string n = name;
+                    var picture = Of(PictureAdjust.Min, PictureAdjust.Max, 1, () => PictureAdjust.Get(st, n), v => PictureAdjust.Set(st, n, (int)Math.Round(v)));
+                    picture.Centred = true;
+                    sliders.Add(n, picture);
+                }
+                return sliders;
             }
         }
 
@@ -112,6 +121,7 @@ namespace Blend
             new Row { Kind = RowKind.Segments, Key = key, Label = label, SegmentWidth = width, Value = chosen, Options = options };
         static Row Buttons(params Button_[] b) => new Row { Kind = RowKind.Buttons, Buttons = b };
         static Button_ Btn(string key, string text, bool primary = false) => new Button_ { Key = key, Text = text, Primary = primary };
+        Row PictureSlider(string key, string label) => Slide(key, label, () => PictureAdjust.Format(PictureAdjust.Get(st, key)));
         static Group Card(string title, params Row[] rows) => new Group { Title = title, Rows = rows.ToList() };
 
         static string Seconds(double v) => v.ToString("0.##", CultureInfo.InvariantCulture) + "s";
@@ -222,7 +232,7 @@ namespace Blend
                         Toggle_("showanime4k", "Anime4K pill"),
                         Toggle_("showcompare", "Hold to compare"),
                         Toggle_("showbars", "Remove black bars"),
-                        Toggle_("showedit", "Edit and cut"),
+                        Toggle_("showedit", "Edit video", "The film button beside Settings at the top; the keyboard shortcut still opens the editor"),
                         Toggle_("showqueue", "Up next queue"),
                         Toggle_("showcopy", "Copy frame"),
                         Toggle_("showspeed", "Speed"));
@@ -235,11 +245,19 @@ namespace Blend
                     break;
 
                 case "playback":
-                    yield return Card("Picture",
+                    yield return Card("Video",
                         Segments("anime4k", "Anime4K preset", 84, () => Anime4K.Name(st.Anime4K), Anime4K.All.Select(m => Pair(Anime4K.Name(m), Anime4K.Label(m))).ToArray()),
                         Toggle_("blackbars", "Remove black bars", "Applies to every video"),
                         Toggle_("smoothmotion", "Smooth motion", "Blends frames to match your screen"),
                         Note(() => "Works best while Blend is focused (Windows may throttle background windows)."));
+                    yield return Card("Picture",
+                        PictureSlider("brightness", "Brightness"),
+                        PictureSlider("contrast", "Contrast"),
+                        PictureSlider("saturation", "Saturation"),
+                        PictureSlider("gamma", "Gamma / Tone"),
+                        PictureSlider("hue", "Hue"),
+                        Note(() => "Changes show on the video as you drag, for every video. Double-click a slider to put it back to 0."),
+                        Buttons(new Button_ { Key = "picturereset", Text = "Reset to default", Enabled = () => !PictureAdjust.IsDefault(st) }));
                     yield return Card("Controls",
                         Toggle_("resume", "Resume where you left off", "Remembers your spot in each video"),
                         Toggle_("hold2x", "Hold for 2x speed", "Hold the mouse on the video, or a side button"),

@@ -31,6 +31,7 @@ namespace Blend
         readonly EditTimeline timeline = new EditTimeline();
         readonly EditHistory history;
         readonly UpNextQueue queue = new UpNextQueue();
+        QueuePopup queuePop;
         string appliedLook, appliedTracks;
         readonly ToolInstaller tools = new ToolInstaller(Paths.Tools);
         readonly System.Windows.Forms.Timer setupAnim = new System.Windows.Forms.Timer { Interval = 30 };
@@ -71,6 +72,7 @@ namespace Blend
         public Func<IntPtr, IPlayer> PlayerFactory = null;
         public Func<string, bool> FileExists = File.Exists;
         public UpNextQueue QueueForTest => queue;
+        public QueuePopup QueuePopupForTest => QueuePopupOpen ? queuePop : null;
         public Func<Bitmap, bool> ClipboardSink = FrameCopy.ToClipboard;
         public Func<string, bool> ClipboardFileSink = VideoExporter.CopyFileToClipboard;
         public Func<Point> CursorSource = () => System.Windows.Forms.Cursor.Position;      // tests move a stand-in mouse
@@ -208,6 +210,7 @@ namespace Blend
             appliedLockVideoShape = st.LockVideoShape;
             if (st.SmoothMotion) SmoothMotion.Apply(player, true);
             if (st.DialogueBoost) DialogueBoost.Apply(player, true);
+            ApplyPicture();
             bars = new BlackBars(player, () => tools.EnsureFfmpegAsync(p => { }, CancellationToken.None));
             bars.Changed += () => { bar.BlackBars = bars.On; bar.BlackBarsBusy = bars.Busy; bar.Invalidate(); SyncVideoShape(); };
             if (st.BlackBars) _ = bars.SetAsync(true, video.Width, video.Height);   // remembered: applies when a file loads
@@ -346,6 +349,7 @@ namespace Blend
             StartSeekThumbs(loadedPath, player.State.Duration);
             ResetTimelineForPath(player.State.Duration);
             queue.SetCurrent(loadedPath, player.State.Duration);
+            RefreshQueuePopup();
             if (editMode) _ = LoadKeyframesAsync(loadedPath);
             autoSkip.Arm(loadedPath);
             var subs = pendingSubs;
@@ -684,6 +688,7 @@ namespace Blend
             player.Set("sub-delay", "0");
             player.Set("video-rotate", "0");
             ResetZoom(false);                // every video starts unzoomed
+            ApplyPicture();                  // the picture settings hold for every video
             player.Load(path);
             player.Set("pause", "no");
         }
@@ -716,6 +721,7 @@ namespace Blend
             lastLockedVideoShape = Size.Empty;
             shownPath = null;
             loadingPath = null;
+            queuePop?.ClosePopup();
             queue.Clear();
             player.Command("stop");
             var ps = player.State;
@@ -1038,7 +1044,18 @@ namespace Blend
             if (player?.State.HasFile != true) return;
             EndBoost();
             double cur = (pendingSpeed.HasValue && Now <= pendingSpeedUntilMs) ? pendingSpeed.Value : player.State.Speed;
-            double next = dir > 0 ? PlaybackSpeed.StepForward(cur) : PlaybackSpeed.StepBackward(cur);
+            ApplySpeed(dir > 0 ? PlaybackSpeed.StepForward(cur) : PlaybackSpeed.StepBackward(cur));
+        }
+
+        void ResetSpeed()
+        {
+            if (player?.State.HasFile != true) return;
+            EndBoost();
+            ApplySpeed(1.0);
+        }
+
+        void ApplySpeed(double next)
+        {
             pendingSpeed = next;
             pendingSpeedUntilMs = Now + 500;
             player.Set("speed", PlaybackSpeed.MpvValue(next));
@@ -1070,7 +1087,6 @@ namespace Blend
             bar.CompareDown += () => anime?.BeginCompare();
             bar.CompareUp += () => anime?.EndCompare();
             bar.BlackBarsToggle += ToggleBlackBars;
-            bar.EditorMenu += a => ToggleEditMode();
             bar.EditorAction += EditorKey;
             bar.TrimDone += TrimDone;
             bar.QueueMenu += OpenQueuePopup;
@@ -1091,6 +1107,7 @@ namespace Blend
             top.PinToggle += () => { if (PopupMenu.ShouldSwallowTrigger(top, "pin")) return; SetPin(!st.KeepOnTop, !st.KeepOnTop); };
             top.PinMenu += OpenPinMenu;
             top.OpenSettings += ShowSettings;
+            top.EditVideo += () => BeginInvoke((Action)OpenExport);
             top.Minimize += () => WindowState = FormWindowState.Minimized;
             top.MaximizeToggle += ToggleMaximize;
             top.CloseWindow += Close;
@@ -1291,8 +1308,7 @@ namespace Blend
             queue.Rescan();
             foreach (var it in queue.Items) it.Watched = resumeStore.IsWatched(it.Path);
 
-            QueuePopup pop = null;
-            pop = new QueuePopup(s, queue, () => st.AutoPlayNext, () => { st.AutoPlayNext = !st.AutoPlayNext; SaveSoon(); })
+            var pop = new QueuePopup(s, queue, () => st.AutoPlayNext, () => { st.AutoPlayNext = !st.AutoPlayNext; SaveSoon(); })
             {
                 ShuffleShortcut = st.Shortcuts.Text("shuffle"),
                 RepeatShortcut = st.Shortcuts.Text("repeat"),
@@ -1304,10 +1320,30 @@ namespace Blend
             pop.ShuffleToggled += ToggleShuffle;
             pop.RepeatCycled += CycleRepeat;
             pop.ClearQueue += ClearUpNextQueue;
-            pop.FormClosed += (o, e) => thumbCts?.Cancel();
+            pop.FormClosed += (o, e) => { if (queuePop == pop) { queuePop = null; thumbCts?.Cancel(); } };
+            queuePop = pop;
             pop.OpenAt(bar, anchor, "queue");
 
             if (PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(pop);
+        }
+
+        bool QueuePopupOpen => queuePop != null && !queuePop.IsClosingOrDisposed;
+
+        // a new video while the queue is up (picked from it, or played on): the popup follows
+        void RefreshQueuePopup()
+        {
+            if (!QueuePopupOpen) return;
+            foreach (var it in queue.Items) it.Watched = resumeStore.IsWatched(it.Path);
+            queuePop.CurrentChanged();
+            if (PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(queuePop);
+        }
+
+        // the bars moved or changed width: keep the popup on the queue button
+        void FollowQueueButton()
+        {
+            if (!QueuePopupOpen) return;
+            var r = bar.Hits.TryGetValue("queue", out var q) ? q : bar.ClientRectangle;
+            queuePop.Follow(new Rectangle(barWin.Left + bar.Left + r.X, barWin.Top + bar.Top + r.Y, r.Width, r.Height));
         }
 
         async Task FillQueueThumbsAsync(QueuePopup pop)
@@ -1593,9 +1629,14 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- export
+        bool exportPreparing;            // a second click while the video is still being probed opens nothing more
+        public Action ExportOpener { get; set; }      // tests: stands in for the export window
+
         async void OpenExport()
         {
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
+            if (exportPreparing) return;
+            if (ExportOpener != null) { ExportOpener(); return; }
             EnsureTimelineInitialized();
             if (timeline.KeptCount == 0) { ShowToast("Keep at least one part to export"); return; }
             CloseCropMode();
@@ -1614,12 +1655,14 @@ namespace Blend
                 info = new MediaInfo { Path = path, Duration = dur, Width = sw, Height = sh, SourceRotation = srot, HasVideo = true, HasAudio = hasAudio };
                 if (PlayerFactory == null && prober != null)
                 {
+                    exportPreparing = true;
                     try
                     {
                         var probed = await prober.ProbeInfoAsync(path, CancellationToken.None);
                         if (probed.Duration > 0 || probed.Width > 0) info = probed;
                     }
                     catch { }
+                    finally { exportPreparing = false; }
                 }
             }
             if (closing || player == null) return;
@@ -1790,6 +1833,7 @@ namespace Blend
                 case "zoomreset": ResetZoom(); break;
                 case "speedup": StepSpeed(+1); break;
                 case "speeddown": StepSpeed(-1); break;
+                case "speedreset": ResetSpeed(); break;
                 case "fullscreen": ToggleFullscreen(); break;
                 case "play": TogglePause(); break;
                 case "skipintro": SkipIntro(); break;

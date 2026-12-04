@@ -50,6 +50,7 @@ namespace Blend
             new ShortcutAction("zoomreset", "Reset zoom", Keys.Control | Keys.D0, Keys.NumPad0),
             new ShortcutAction("speedup", "Speed +0.05x (wraps at 5x)", Keys.D),
             new ShortcutAction("speeddown", "Speed -0.05x", Keys.Shift | Keys.D),
+            new ShortcutAction("speedreset", "Reset speed (1x)", Keys.Control | Keys.D),
             new ShortcutAction("edit", "Open or close the editor", Keys.E).InEditor(),
             new ShortcutAction("markin", "Set start", Keys.OemOpenBrackets).InEditor(),
             new ShortcutAction("markout", "Set end", Keys.OemCloseBrackets).InEditor(),

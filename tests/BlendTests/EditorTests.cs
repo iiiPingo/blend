@@ -268,8 +268,9 @@ namespace Blend
                 Eq(bar.Height, (int)Math.Round(BottomBar.BarHeight * 1.25f), "same bar height");
                 var fired = new List<string>();
                 bar.EditorAction += (k, r) => fired.Add(k);
-                foreach (var k in new[] { "setin", "split", "parts", "undo", "export", "done", "edit" }) bar.Press(k);
-                Eq("setin,split,parts,undo,export,done,done", string.Join(",", fired), "editor buttons raise their own keys (the editor icon means Done)");
+                foreach (var k in new[] { "setin", "split", "parts", "undo", "export", "done" }) bar.Press(k);
+                Eq("setin,split,parts,undo,export,done", string.Join(",", fired), "editor buttons raise their own keys");
+                Ok(!hits.ContainsKey("edit"), "no editor icon on the bar: Done closes the editor");
                 Ok(bar.Tip("undo").Contains("Ctrl+Z") && bar.Tip("redo").Contains("Ctrl+Y") && bar.Tip("setin").Contains("["), "hints carry the keys");
 
                 bool clean = true, inside = true, essential = true;
@@ -453,8 +454,8 @@ namespace Blend
                 f.Open(@"C:\v\clip.mkv"); fake.Raise(); Pump(60);
                 var bar = f.BarForTest;
 
-                // in-bar editor: the Editor button swaps the row, no floating card
-                bar.Press("edit"); Pump(30);
+                // in-bar editor: its shortcut swaps the row, no floating card
+                f.HandleKey(Keys.E); Pump(30);
                 Ok(f.EditModeForTest && bar.EditMode && bar.Shows("setin") && bar.Shows("done") && bar.Shows("volume"), "Editor: the bar's own row turns into the editor (volume kept)");
                 Ok(Application.OpenForms.OfType<Form>().All(x => x == f || x is OverlayWindow || x is Toast || x is VolumeHud || x is HintWindow), "no floating editor window");
 

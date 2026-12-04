@@ -51,6 +51,7 @@ namespace Blend
         public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
         public bool SmoothMotion;                        // smoothmotion=1: mpv display-resample interpolation
         public bool DialogueBoost;                       // dialogueboost=1: dynaudnorm audio filter
+        public int Brightness, Contrast, Saturation, Gamma, Hue;   // brightness / contrast / saturation / gamma / hue: -100 to 100, 0 = as made
         public int SkipSeconds = 85;                     // introskip: how far to jump in a video without chapters
         public bool AutoPlayNext = true;                 // autoplaynext=0: stop after a video ends instead of advancing Up Next
         public QueueOrder QueueOrder = QueueOrder.Auto;  // queueorder=auto|name-asc|name-desc|created-asc|created-desc|modified-asc|modified-desc
@@ -72,6 +73,7 @@ namespace Blend
             SeekLong = Math.Max(MinSeekLong, Math.Min(MaxSeekLong, SeekLong));
             if (ZoomStep != 2 && ZoomStep != 5 && ZoomStep != 10 && ZoomStep != 25) ZoomStep = 10;
             SkipSeconds = Math.Max(MinSkipSeconds, Math.Min(MaxSkipSeconds, SkipSeconds));
+            foreach (var n in PictureAdjust.Names) PictureAdjust.Set(this, n, PictureAdjust.Get(this, n));
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             Subs.Clamp();
@@ -141,6 +143,11 @@ namespace Blend
                         case "resume": s.ResumePlayback = v != "0"; break;
                         case "smoothmotion": s.SmoothMotion = v == "1"; break;
                         case "dialogueboost": s.DialogueBoost = v == "1"; break;
+                        case "brightness":
+                        case "contrast":
+                        case "saturation":
+                        case "gamma":
+                        case "hue": if (int.TryParse(v, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int level)) PictureAdjust.Set(s, k, level); break;
                         case "introskip": if (int.TryParse(v, out int secs)) s.SkipSeconds = secs; break;
                         case "autoplaynext": s.AutoPlayNext = v != "0"; break;
                         case "queueorder": s.QueueOrder = QueueMeta.ParseOrder(v); break;
@@ -227,6 +234,11 @@ namespace Blend
                 ["resume"] = Flag(ResumePlayback),
                 ["smoothmotion"] = Flag(SmoothMotion),
                 ["dialogueboost"] = Flag(DialogueBoost),
+                ["brightness"] = Brightness.ToString(CultureInfo.InvariantCulture),
+                ["contrast"] = Contrast.ToString(CultureInfo.InvariantCulture),
+                ["saturation"] = Saturation.ToString(CultureInfo.InvariantCulture),
+                ["gamma"] = Gamma.ToString(CultureInfo.InvariantCulture),
+                ["hue"] = Hue.ToString(CultureInfo.InvariantCulture),
                 ["introskip"] = SkipSeconds.ToString(CultureInfo.InvariantCulture),
                 ["autoplaynext"] = Flag(AutoPlayNext),
                 ["queueorder"] = QueueMeta.OrderName(QueueOrder),
@@ -265,7 +277,7 @@ namespace Blend
             "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "discordrpc", "discordclientid", "autosyncsubs", "resume",
-            "smoothmotion", "dialogueboost", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
+            "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };

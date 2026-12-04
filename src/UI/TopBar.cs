@@ -7,7 +7,7 @@ using System.Windows.Forms;
 namespace Blend
 {
     // Blend's own title bar, floating over the top of the video: logo, file name, Pin (mini-player / keep on top),
-    // Settings and the window buttons. Empty space drags the window, a double click maximizes.
+    // Edit video, Settings and the window buttons. Empty space drags the window, a double click maximizes.
     sealed class TopBar : Control
     {
         float s;
@@ -20,8 +20,9 @@ namespace Blend
 
         public string Title;                        // null = no video
         public bool Pinned, Mini, Maximized, Fullscreen, StopAfterCurrent;
+        public bool ShowEdit = true;                // the film button beside Settings
 
-        public event Action PinToggle, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
+        public event Action PinToggle, EditVideo, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
         public event Action<Rectangle> PinMenu;
         public event Action<int> SizeMove;          // a WM_NCHITTEST code: caption drag or a top resize edge
         public event Action<Point> SystemMenu;      // right-click on empty space: screen coords
@@ -68,6 +69,7 @@ namespace Blend
             r -= w; hits["min"] = new Rectangle(r, 0, w, Height);
             int b = S(36), y = (Height - b) / 2;
             r -= S(8) + b; hits["settings"] = new Rectangle(r, y, b, b);
+            if (ShowEdit) { r -= S(2) + b; hits["edit"] = new Rectangle(r, y, b, b); }
             r -= S(2) + b; hits["pin"] = new Rectangle(r, y, b, b);
         }
 
@@ -110,6 +112,13 @@ namespace Blend
             float ib = S(16);
             Theme.DrawOnTopIcon(g, new RectangleF(pr.X + (pr.Width - ib) / 2f, pr.Y + (pr.Height - ib) / 2f, ib, ib), Pinned ? Theme.Ink : hover == "pin" ? Theme.Text : Theme.Sub, s);
 
+            if (hits.TryGetValue("edit", out var er))
+            {
+                bool can = Title != null;
+                if (can && (hover == "edit" || pressed == "edit")) Theme.Fill(g, Rectangle.Inflate(er, -S(3), -S(3)), pressed == "edit" ? Theme.CardHover : Theme.CardHi, S(8));
+                DrawFilmIcon(g, er, can ? Color.White : Theme.Dim);
+            }
+
             var sr = hits["settings"];
             if (hover == "settings" || pressed == "settings") Theme.Fill(g, Rectangle.Inflate(sr, -S(3), -S(3)), pressed == "settings" ? Theme.CardHover : Theme.CardHi, S(8));
             Theme.Glyph(g, Theme.GSettings, fIcon, sr, hover == "settings" ? Theme.Text : Theme.Sub);
@@ -117,6 +126,40 @@ namespace Blend
             Chrome(g, "min", Theme.GMinimize);
             if (hits.ContainsKey("max")) Chrome(g, "max", Fullscreen ? Theme.GExitFull : Maximized ? Theme.GRestore : Theme.GMaximize);
             Chrome(g, "close", Theme.GClose);
+        }
+
+        // a film strip in vector strokes on the pixel grid: the frame, a sprocket column each side, one cut across
+        void DrawFilmIcon(Graphics g, Rectangle box, Color c)
+        {
+            float w = 1.3f * s;
+            float Snap(float v) => (int)Math.Round(w) % 2 == 1 ? (float)Math.Floor(v) + 0.5f : (float)Math.Round(v);
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+            float l = Snap(cx - 7.5f * s), r = Snap(cx + 7.5f * s), t = Snap(cy - 7f * s), b = Snap(cy + 7f * s);
+            float a = Snap(l + 3.8f * s), z = Snap(r - 3.8f * s), mid = Snap(cy), d = 5f * s;
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using (var pen = new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                using (var path = new GraphicsPath())
+                {
+                    path.AddArc(l, t, d, d, 180, 90);
+                    path.AddArc(r - d, t, d, d, 270, 90);
+                    path.AddArc(r - d, b - d, d, d, 0, 90);
+                    path.AddArc(l, b - d, d, d, 90, 90);
+                    path.CloseFigure();
+                    g.DrawPath(pen, path);
+                }
+                g.DrawLine(pen, a, t, a, b);
+                g.DrawLine(pen, z, t, z, b);
+                g.DrawLine(pen, l, mid, r, mid);
+                foreach (float y in new[] { Snap((t + mid) / 2f), Snap((mid + b) / 2f) })
+                {
+                    g.DrawLine(pen, l, y, a, y);
+                    g.DrawLine(pen, z, y, r, y);
+                }
+            }
+            g.Restore(state);
         }
 
         void Chrome(Graphics g, string key, string glyph)
@@ -133,6 +176,7 @@ namespace Blend
             switch (key)
             {
                 case "pin": return Pinned ? (Mini ? "Leave the mini-player" : "Stop keeping on top") : "Mini-player, stays on top (right-click for more)";
+                case "edit": return "Edit video";
                 case "settings": return "Settings";
                 case "min": return "Minimize";
                 case "max": return Fullscreen ? "Leave fullscreen" : Maximized ? "Restore" : "Maximize";
@@ -223,6 +267,7 @@ namespace Blend
             switch (was)
             {
                 case "pin": PinToggle?.Invoke(); break;
+                case "edit": EditVideo?.Invoke(); break;
                 case "settings": OpenSettings?.Invoke(); break;
                 case "min": Minimize?.Invoke(); break;
                 case "max": MaximizeToggle?.Invoke(); break;
@@ -238,6 +283,17 @@ namespace Blend
 
         // the window moved or the bar is going away: no leftover hint or highlight
         public void Calm() { hint.Cancel(); hover = pressed = null; captionDown = false; Invalidate(); }
+
+        // what a click on a button does (how the tests press them)
+        public void Press(string key)
+        {
+            if (!Hits.ContainsKey(key)) return;
+            switch (key)
+            {
+                case "edit": EditVideo?.Invoke(); break;
+                case "settings": OpenSettings?.Invoke(); break;
+            }
+        }
 
         // offscreen pictures: draw a button as hovered
         public void HoverForTest(string key) { hover = key; Invalidate(); }

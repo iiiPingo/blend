@@ -148,7 +148,7 @@ namespace Blend
             foreach (var v in Speeds)
             {
                 double rate = v;
-                list.Add(new PopupItem { Text = rate == 1 ? "Normal" : BottomBar.SpeedText(rate), Selected = Math.Abs(now - rate) < 0.001, Click = () => { pendingSpeed = null; player?.Set("speed", rate.ToString(CultureInfo.InvariantCulture)); } });
+                list.Add(new PopupItem { Text = rate == 1 ? "Normal" : BottomBar.SpeedText(rate), Detail = rate == 1 ? st.Shortcuts.Text("speedreset") : null, Selected = Math.Abs(now - rate) < 0.001, Click = () => { pendingSpeed = null; player?.Set("speed", rate.ToString(CultureInfo.InvariantCulture)); } });
             }
             return list;
         }
@@ -195,7 +195,6 @@ namespace Blend
             if (!bar.Shows("anime4k")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             if (file)
             {
-                list.Add(new PopupItem { Text = editMode ? "Close the editor" : "Edit and cut", Detail = st.Shortcuts.Text("edit"), Click = () => BeginInvoke((Action)ToggleEditMode) });
                 list.Add(new PopupItem { Text = "Export or shrink...", Detail = st.Shortcuts.Text("export"), Click = () => BeginInvoke((Action)OpenExport) });
                 list.Add(PopupItem.Line());
                 list.Add(new PopupItem

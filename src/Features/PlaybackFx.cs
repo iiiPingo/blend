@@ -55,6 +55,59 @@ namespace Blend
         }
     }
 
+    // The five picture controls, each an mpv video equalizer property from -100 to 100 with 0 leaving the video alone.
+    // They sit in the renderer next to Anime4K and Smooth motion, so they combine with both.
+    static class PictureAdjust
+    {
+        public const int Min = -100, Max = 100;
+
+        // the mpv property names, which are also the settings.ini keys
+        public static readonly string[] Names = { "brightness", "contrast", "saturation", "gamma", "hue" };
+
+        public static int Clamp(int v) => Math.Max(Min, Math.Min(Max, v));
+
+        public static string Format(int v) => (v > 0 ? "+" : "") + v.ToString(CultureInfo.InvariantCulture);
+
+        public static int Get(Settings st, string name)
+        {
+            switch (name)
+            {
+                case "brightness": return st.Brightness;
+                case "contrast": return st.Contrast;
+                case "saturation": return st.Saturation;
+                case "gamma": return st.Gamma;
+                case "hue": return st.Hue;
+                default: return 0;
+            }
+        }
+
+        public static void Set(Settings st, string name, int value)
+        {
+            value = Clamp(value);
+            switch (name)
+            {
+                case "brightness": st.Brightness = value; break;
+                case "contrast": st.Contrast = value; break;
+                case "saturation": st.Saturation = value; break;
+                case "gamma": st.Gamma = value; break;
+                case "hue": st.Hue = value; break;
+            }
+        }
+
+        public static bool IsDefault(Settings st) => Array.TrueForAll(Names, n => Get(st, n) == 0);
+
+        public static void Reset(Settings st) { foreach (var n in Names) Set(st, n, 0); }
+
+        // all five as one string, to tell whether anything changed
+        public static string Signature(Settings st) => string.Join(",", Array.ConvertAll(Names, n => Get(st, n).ToString(CultureInfo.InvariantCulture)));
+
+        public static void Apply(IPlayer player, Settings st)
+        {
+            if (player == null) return;
+            foreach (var n in Names) player.Set(n, Get(st, n).ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
     static class DialogueBoost
     {
         public const string FilterLabel = "@blendboost";

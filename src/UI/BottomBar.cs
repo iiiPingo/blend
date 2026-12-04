@@ -36,7 +36,7 @@ namespace Blend
         public double[] Keyframes = new double[0];
         public EditTimeline Timeline = new EditTimeline();
         // what Settings turns on and off
-        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true, ShowSeekPreview = true;
+        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true, ShowSeekPreview = true;
         public SkipKind? ActiveSkip;
         public int WheelStep = 5;
         public ShortcutMap Shortcuts = new ShortcutMap();      // for the keys in the hover hints
@@ -45,7 +45,7 @@ namespace Blend
         public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
         public event Action<double> Seek, SeekStart, SeekMove, SeekEnd, TrimIn, TrimOut;     // Seek*: 0..1, TrimIn/Out: seconds
         public event Action<int> VolumeChange;                 // 0..150
-        public event Action<Rectangle> Anime4KMenu, CopyMenu, AudioMenu, SubsMenu, SpeedMenu, MoreMenu, EditorMenu, QueueMenu;   // anchor in client coords
+        public event Action<Rectangle> Anime4KMenu, CopyMenu, AudioMenu, SubsMenu, SpeedMenu, MoreMenu, QueueMenu;   // anchor in client coords
         public event Action<string> Pressed;                   // any press (closes an open popup)
         public event Action<string, Rectangle> EditorAction;   // an editor button: its key and where it sits
         public event Action TrimDone;                          // a Start or End handle let go
@@ -124,8 +124,8 @@ namespace Blend
         public bool Shows(string key) { DoLayout(); return hits.ContainsKey(key); }
 
         // what gives way first when the window gets narrow (the editor keeps its volume as long as it can)
-        static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "queue", "edit", "bars", "speed", "mute", "anime4k", "skip", "audio", "subs" };
-        static readonly string[] EditDropOrder = { "edtext", "duration", "edit", "snapkf", "redo", "volume", "delpart", "keep", "split", "crop", "undo", "mute", "parts", "time", "setout", "setin" };
+        static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "queue", "bars", "speed", "mute", "anime4k", "skip", "audio", "subs" };
+        static readonly string[] EditDropOrder = { "edtext", "duration", "snapkf", "redo", "volume", "delpart", "keep", "split", "crop", "undo", "mute", "parts", "time", "setout", "setin" };
 
         sealed class Slot { public string Key; public int W, Gap; }
         bool shortTime, shortSkip, shortEdit;
@@ -207,7 +207,6 @@ namespace Blend
             Add("play", S(36), S(4));
             if (Editing)
             {
-                if (!drop.Contains("edit")) Add("edit", S(36), S(4));
                 if (!drop.Contains("mute")) Add("mute", S(36), 0);
                 if (!drop.Contains("volume")) Add("volume", S(100), S(2));
                 if (!drop.Contains("time")) Add("time", TimeWidth(), 0);
@@ -233,7 +232,6 @@ namespace Blend
             Add("subs", S(36), S(2));
             Add("audio", S(36), S(8));
             if (ShowCopy) Add("copy", S(36), S(2));
-            if (ShowEdit) Add("edit", S(36), S(2));
             if (ShowBarsButton) Add("bars", S(36), S(2));
             // Compare gives way together with the pill in a narrow bar
             if (!drop.Contains("anime4k"))
@@ -480,12 +478,6 @@ namespace Blend
                 Button(g, "bars", Theme.GCrop, fIcon, BlackBars);
                 if (BlackBarsBusy) Theme.Disc(g, new PointF(hits["bars"].Right - S(8), hits["bars"].Y + S(8)), S(3), Theme.Accent);
             }
-            if (hits.ContainsKey("edit"))
-            {
-                Button(g, "edit", Theme.GCut, fIcon, EditMode, HasFile);
-                if (HasEditCrop || (EditMode && Timeline != null && Timeline.IsTrimmed))
-                    Theme.Disc(g, new PointF(hits["edit"].Right - S(8), hits["edit"].Y + S(8)), S(3), Theme.Accent);
-            }
             if (hits.ContainsKey("copy")) Button(g, "copy", Theme.GCamera, fIcon, false);
             if (hits.ContainsKey("audio")) Button(g, "audio", Theme.GAudio, fIcon, false, HasFile);
             if (hits.ContainsKey("subs")) Button(g, "subs", Theme.GSubs, fIcon, false, HasFile);
@@ -639,7 +631,6 @@ namespace Blend
                 case "anime4k": return "Anime4K upscaling";
                 case "compare": return "Hold to compare with the original";
                 case "bars": return BlackBars ? "Show black bars again" : "Remove black bars";
-                case "edit": return With(Editing ? "Close the editor" : "Editor (cut, crop, parts and shrink)", "edit");
                 case "setin": return With("Set start to the playhead", "markin");
                 case "setout": return With("Set end to the playhead", "markout");
                 case "split": return With("Split at the playhead", "split");
@@ -656,7 +647,9 @@ namespace Blend
                 case "audio": return "Audio";
                 case "subs": return "Subtitles";
                 case "queue": return StopAfterCurrent ? "Up next queue (stopping after this episode)" : "Up next queue";
-                case "speed": return With("Speed", "speedup");
+                case "speed":
+                    string reset = Shortcuts.Text("speedreset");
+                    return With("Speed", "speedup") + (reset.Length > 0 ? ", " + reset + " for 1x" : "");
                 case "more": return "More";
                 case "full": return With(Fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen");
                 case "in": return "Drag start time";
@@ -736,9 +729,9 @@ namespace Blend
         {
             if (!Shows(key)) return;
             var r = hits[key];
-            if (Editing && (PillKeys.Contains(key) || key == "delpart" || key == "undo" || key == "redo" || key == "edit"))
+            if (Editing && (PillKeys.Contains(key) || key == "delpart" || key == "undo" || key == "redo"))
             {
-                EditorAction?.Invoke(key == "edit" ? "done" : key, r);
+                EditorAction?.Invoke(key, r);
                 Invalidate();
                 return;
             }
@@ -749,7 +742,6 @@ namespace Blend
                 case "mute": MuteToggle?.Invoke(); break;
                 case "anime4k": Anime4KMenu?.Invoke(r); break;
                 case "bars": BlackBarsToggle?.Invoke(); break;
-                case "edit": EditorMenu?.Invoke(r); break;
                 case "copy": CopyFrame?.Invoke(); break;
                 case "audio": AudioMenu?.Invoke(r); break;
                 case "subs": SubsMenu?.Invoke(r); break;

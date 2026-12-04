@@ -23,6 +23,7 @@ NEW IN 1.1.0:
 - Added optional AniSkip intro/outro lookup (AniList primary with Jikan fallback, better filename/season matching, partial-chapter merging, seekbar markers), guarded cold-open "Intro" chapters from false auto-skips, and updated menu labels to show Skip intro / Skip outro dynamically.
 - Added optional Discord status support (off by default) with a built-in setup dialog to save your Discord Application ID in settings.ini and enable it right away.
 - Added Auto-skip intro/outro, Smooth motion, and Stop after this episode in the right-click menu, Dialogue boost in Audio, customizable short/long seek steps, a playback speed cycle shortcut (D / Shift+D), optional multi-window mode, and cleaner resource cleanup on exit.
+- Added Reset speed (Ctrl+D), Picture sliders in Settings > Playback (brightness, contrast, saturation, gamma, hue; double-click a slider to reset it), and an Edit video button beside Settings in the top bar (it replaces the editor button on the bottom bar; E still opens the editor). The Up next popup now stays open while you use it, and closes with a click outside, Esc, or its button.
 
 What's in it:
 - Hardware decoding, HDR tone mapping, volume up to 150%, Smooth motion, Dialogue boost
@@ -39,7 +40,7 @@ Keys (change them in Settings > Shortcuts):
 Space play or pause, S skip intro, Left/Right short seek (default 5 seconds, 1 to 60s in Settings),
 Shift+Left/Right or J/L long seek (default 30 seconds, 5 to 300s in Settings),
 PageUp/PageDown chapters, , and . one frame, Up/Down volume, F fullscreen,
-Ctrl+= / Ctrl+- / Ctrl+0 zoom, Q queue, Shift+S shuffle, R repeat, Ctrl+W close video, Ctrl+, settings, Ctrl+C copy frame, E editor.
+D faster, Shift+D slower, Ctrl+D back to 1x, Ctrl+= / Ctrl+- / Ctrl+0 zoom, Q queue, Shift+S shuffle, R repeat, Ctrl+W close video, Ctrl+, settings, Ctrl+C copy frame, E editor.
 In the editor: [ and ] start and end, X split, K keep or cut, Delete, C crop,
 Ctrl+Z and Ctrl+Y undo and redo, Ctrl+E export.
 

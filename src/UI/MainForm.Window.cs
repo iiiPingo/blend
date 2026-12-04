@@ -547,7 +547,7 @@ namespace Blend
             var screenClient = RectangleToScreen(ClientRectangle);
             OverlayLayout(screenClient, s, out var t, out var b);
             if (topWin.Bounds != t) topWin.Bounds = t;
-            if (barWin.Bounds != b) barWin.Bounds = b;
+            if (barWin.Bounds != b) { barWin.Bounds = b; FollowQueueButton(); }
             if (cropMode && cropOverlay != null && cropOverlay.Visible)
             {
                 ConfigureCropOverlay();
@@ -567,7 +567,8 @@ namespace Blend
                 Moved = lastMouse.HasValue && mouse != lastMouse.Value,     // the first look is not a movement
                 OnBar = over && (barWin.Wanted && barWin.Bounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)),
                 Dragging = bar.Dragging,
-                Menu = menu != null && (over || menu.Bounds.Contains(mouse)),
+                // the queue (with its dropdown) holds the bars up for as long as it is open, wherever the mouse is
+                Menu = menu != null && (menu is QueuePopup || over || menu.Bounds.Contains(mouse)),
             };
             lastMouse = mouse;
             bool show = autoHide.Visible(now, see) && !modal && WindowState != FormWindowState.Minimized;
@@ -646,7 +647,7 @@ namespace Blend
             {
                 FileAssoc.Choose(st, Application.ExecutablePath, on);
                 if (on) FileAssoc.OpenDefaultApps();
-            }, ApplySettings))
+            }, ApplySettings, ApplyPicture))
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;   // a small corner window is no anchor
                 f.TopMost = TopMost;
@@ -663,7 +664,8 @@ namespace Blend
             bar.ShowAnime4K = st.ShowAnime4K;
             bar.ShowCompare = st.ShowCompare;
             bar.ShowBarsButton = st.ShowBarsButton;
-            bar.ShowEdit = st.ShowEdit;
+            top.ShowEdit = st.ShowEdit;
+            top.Invalidate();
             bar.ShowQueue = st.ShowQueue;
             bar.ShowCopy = st.ShowCopy;
             bar.ShowSpeed = st.ShowSpeed;
@@ -674,6 +676,15 @@ namespace Blend
             bar.Shortcuts = st.Shortcuts;
             autoHide.IdleMs = (long)Math.Round(st.HideDelay * 1000);
             bar.Invalidate();
+        }
+
+        string appliedPicture;
+
+        void ApplyPicture()
+        {
+            if (player == null) return;
+            appliedPicture = PictureAdjust.Signature(st);
+            PictureAdjust.Apply(player, st);
         }
 
         // something changed in Settings: apply it live
@@ -708,6 +719,7 @@ namespace Blend
             if (anime != null && anime.Mode != st.Anime4K) SetAnime4K(st.Anime4K);
             if (bars != null && bars.On != st.BlackBars) SetBlackBars(st.BlackBars);
             if (st.SmoothMotion != appliedSmoothMotion) { appliedSmoothMotion = st.SmoothMotion; SmoothMotion.Apply(player, st.SmoothMotion); }
+            if (PictureAdjust.Signature(st) != appliedPicture) ApplyPicture();
             if (st.LockVideoShape != appliedLockVideoShape)
             {
                 appliedLockVideoShape = st.LockVideoShape;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -36,14 +37,32 @@ namespace Blend
         readonly HintWindow hint;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
-        Font fTitle, fBody, fSmall, fBadge, fIcon, fOne;
+        Font fTitle, fBody, fSmall, fBadge, fIcon;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
         readonly Dictionary<string, string> hitPaths = new Dictionary<string, string>();
 
         Control ownerCtrl;
         string triggerId, hover, pressedKey, pressedPath;
         Rectangle anchor;
-        bool closing, allowDeactivateClose = true, subMenuOpen;
+        bool closing, allowDeactivateClose = true;
+        PopupMenu subMenu;                      // the Order dropdown or the "Mark as unwatched" menu, while up
+        string dismissedSub;                    // the sub menu a click just put away, so that click doesn't reopen it
+        readonly Stopwatch sinceDismissed = new Stopwatch();
+        bool swallowOrderClick;
+        int rowsHeld;                           // rows the popup is tall enough for; it never shrinks while open
+
+        internal Func<Point> CursorSource = () => Cursor.Position;
+        internal Func<IntPtr> ForegroundSource = Native.GetForegroundWindow;
+
+        public enum FocusLoss { Stay, TakeBack, Close }
+
+        // Where focus went decides: still on the popup or its dropdown it stays; on another part of Blend while the
+        // pointer is still on the popup it takes focus back; anywhere else was a click outside, so it closes.
+        public static FocusLoss OnFocusLost(bool onPopup, bool onBlend, bool pointerOnPopup) =>
+            onPopup ? FocusLoss.Stay : onBlend && pointerOnPopup ? FocusLoss.TakeBack : FocusLoss.Close;
+
+        public PopupMenu SubMenuForTest => subMenu;
+        bool SubMenuOpen => subMenu != null && !subMenu.IsDisposed;
 
         public string ShuffleShortcut, RepeatShortcut;
         public event Action<string> PlayVideo, RemoveVideo, MarkUnwatched;
@@ -76,14 +95,13 @@ namespace Blend
 
         void BuildFonts()
         {
-            var oTitle = fTitle; var oBody = fBody; var oSmall = fSmall; var oBadge = fBadge; var oIcon = fIcon; var oOne = fOne;
+            var oTitle = fTitle; var oBody = fBody; var oSmall = fSmall; var oBadge = fBadge; var oIcon = fIcon;
             fTitle = Theme.UiSemi(10.5f, s);
             fBody = Theme.Ui(9.25f, s);
             fSmall = Theme.Ui(8.25f, s);
             fBadge = Theme.UiSemi(7.75f, s);
             fIcon = Theme.Icons(9f, s);
-            fOne = Theme.UiSemi(6.5f, s);
-            oTitle?.Dispose(); oBody?.Dispose(); oSmall?.Dispose(); oBadge?.Dispose(); oIcon?.Dispose(); oOne?.Dispose();
+            oTitle?.Dispose(); oBody?.Dispose(); oSmall?.Dispose(); oBadge?.Dispose(); oIcon?.Dispose();
         }
 
         public float ScaleForTest => s;
@@ -211,8 +229,10 @@ namespace Blend
 
         public void ResizeForItems()
         {
+            // removing or clearing keeps the height: shrinking from the bottom would pull the popup out from under the mouse
             int visible = Math.Max(1, Math.Min(6, queue.Items.Count));
-            ClientSize = new Size(PopupWidth, HeaderH + visible * RowH + S(12));
+            rowsHeld = Visible ? Math.Max(rowsHeld, visible) : visible;
+            ClientSize = new Size(PopupWidth, HeaderH + rowsHeld * RowH + S(12));
             sc.Fit();
             if (!anchor.IsEmpty) Place();
         }
@@ -235,6 +255,26 @@ namespace Blend
         {
             if (IsDisposed || closing) return;
             Invalidate();
+        }
+
+        // another video started while the popup is up: move the highlight, and the list only if it has to
+        public void CurrentChanged()
+        {
+            if (IsDisposed || closing) return;
+            ResizeForItems();
+            int idx = queue.Items.FindIndex(x => x.IsCurrent);
+            if (idx >= 0 && (idx * RowH < sc.Value || (idx + 1) * RowH > sc.Value + ListRect().Height)) ScrollToCurrent();
+            BuildHits();
+            Invalidate();
+        }
+
+        // the window changed shape under the popup: stay on the queue button
+        public void Follow(Rectangle anchorScreen)
+        {
+            if (IsDisposed || closing || anchorScreen.IsEmpty || anchorScreen == anchor) return;
+            anchor = anchorScreen;
+            SetScale(Dpi.ForRect(anchor));
+            Place();
         }
 
         protected override CreateParams CreateParams
@@ -289,6 +329,7 @@ namespace Blend
             if (closing || IsDisposed) return;
             closing = true;
             hint.Cancel();
+            if (SubMenuOpen) subMenu.CloseMenu();
             PopupMenu.NotifyClosed(this, ownerCtrl, triggerId);
             fade.Stop();
             Close();
@@ -297,7 +338,27 @@ namespace Blend
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (allowDeactivateClose && !subMenuOpen && !closing && IsHandleCreated) BeginInvoke((Action)ClosePopup);
+            // look once Windows has settled on the next window
+            if (allowDeactivateClose && !closing && IsHandleCreated) BeginInvoke((Action)(() => CheckFocus(false)));
+        }
+
+        void CheckFocus(bool afterSubMenu)
+        {
+            if (closing || IsDisposed || SubMenuOpen) return;
+            var next = FocusLoss.Stay;
+            if (allowDeactivateClose)
+            {
+                IntPtr fg = ForegroundSource();
+                bool onBlend = fg == IntPtr.Zero;
+                if (!onBlend)
+                {
+                    Native.GetWindowThreadProcessId(fg, out int pid);
+                    using (var me = Process.GetCurrentProcess()) onBlend = pid == me.Id;
+                }
+                next = OnFocusLost(IsHandleCreated && fg == Handle, onBlend, Bounds.Contains(CursorSource()));
+            }
+            if (next == FocusLoss.Close) { ClosePopup(); return; }
+            if (next == FocusLoss.TakeBack || afterSubMenu) { Activate(); Focus(); }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -399,15 +460,25 @@ namespace Blend
                     },
                 });
             }
-            subMenuOpen = true;
+            OpenSubMenu(new PopupMenu(s, items, 7, S(220)) { SubPopup = true }, anchorRect, "queue-order");
+        }
+
+        void OpenSubMenu(PopupMenu menu, Rectangle anchorClient, string trigger)
+        {
+            if (SubMenuOpen) subMenu.CloseMenu();
             hint.Cancel();
-            var menu = new PopupMenu(s, items, 7, S(220)) { SubPopup = true };
+            subMenu = menu;
             menu.FormClosed += (o, e) =>
             {
-                subMenuOpen = false;
-                if (!closing && !IsDisposed) { Activate(); Focus(); Invalidate(); }
+                if (subMenu != menu) return;
+                subMenu = null;
+                dismissedSub = trigger;
+                sinceDismissed.Restart();
+                if (closing || IsDisposed || !IsHandleCreated) return;
+                Invalidate();
+                BeginInvoke((Action)(() => CheckFocus(true)));
             };
-            menu.OpenAt(this, anchorRect, "queue-order");
+            menu.OpenAt(this, anchorClient, trigger);
         }
 
         public void MarkUnwatchedForTest(int index)
@@ -438,22 +509,17 @@ namespace Blend
                     },
                 },
             };
-            subMenuOpen = true;
-            hint.Cancel();
-            var menu = new PopupMenu(s, items, 4, S(180)) { SubPopup = true };
-            menu.FormClosed += (o, e) =>
-            {
-                subMenuOpen = false;
-                if (!closing && !IsDisposed) { Activate(); Focus(); Invalidate(); }
-            };
-            menu.OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "queue-ctx");
+            OpenSubMenu(new PopupMenu(s, items, 4, S(180)) { SubPopup = true }, new Rectangle(clientLoc, new Size(1, 1)), "queue-ctx");
         }
 
         void PlayByPath(string path)
         {
             if (string.IsNullOrEmpty(path)) return;
-            ClosePopup();
-            PlayVideo?.Invoke(path);
+            hint.Cancel();
+            PlayVideo?.Invoke(path);       // the popup stays up; the highlight follows once the video is loaded
+            if (closing || IsDisposed) return;
+            ResizeForItems();              // a video that turned out to be gone has left the list
+            Invalidate();
         }
 
         void RemoveByPath(string path)
@@ -468,7 +534,7 @@ namespace Blend
         {
             if (string.IsNullOrEmpty(key)) return;
             if (key == "autoplay") { toggleAutoPlay?.Invoke(); Invalidate(); return; }
-            if (key == "order") { ShowOrderMenu(); return; }
+            if (key == "order") { if (SubMenuOpen) subMenu.CloseMenu(); else ShowOrderMenu(); return; }
             if (key == "shuffle")
             {
                 if (ShuffleToggled != null) ShuffleToggled.Invoke();
@@ -656,47 +722,71 @@ namespace Blend
             Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
         }
 
+        // a coordinate that puts a stroke of this width squarely on the pixel grid
+        static float Snap(float v, float width) => (int)Math.Round(width) % 2 == 1 ? (float)Math.Floor(v) + 0.5f : (float)Math.Round(v);
+
+        static Pen IconPen(Color c, float width) => new Pen(c, width) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+
         void DrawShuffleIcon(Graphics g, Rectangle box, Color c)
         {
-            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float w = S(13), h = S(9);
-            float x0 = cx - w / 2f, x1 = cx + w / 2f, y0 = cy - h / 2f, y1 = cy + h / 2f;
-            float xm1 = cx - w * 0.14f, xm2 = cx + w * 0.14f;
-            float ah = S(2.4f);
-            using (var pen = new Pen(c, Math.Max(1.4f, 1.4f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f, w = 1.4f * s;
+            float l = cx - 7f * s, r = cx + 7f * s, top = Snap(cy - 3.4f * s, w), bottom = Snap(cy + 3.4f * s, w);
+            float inX = l + 2.6f * s, outX = r - 3.6f * s, mid = (inX + outX) / 2f, head = 2.5f * s;
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using (var pen = IconPen(c, w))
+            using (var path = new GraphicsPath())
             {
-                // Top-left -> bottom-right
-                g.DrawLines(pen, new[] { new PointF(x0, y0), new PointF(xm1, y0), new PointF(xm2, y1), new PointF(x1, y1) });
-                // Bottom-left -> top-right
-                g.DrawLines(pen, new[] { new PointF(x0, y1), new PointF(xm1, y1), new PointF(xm2, y0), new PointF(x1, y0) });
-                // Arrow heads on right
-                g.DrawLines(pen, new[] { new PointF(x1 - ah, y0 - ah), new PointF(x1, y0), new PointF(x1 - ah, y0 + ah) });
-                g.DrawLines(pen, new[] { new PointF(x1 - ah, y1 - ah), new PointF(x1, y1), new PointF(x1 - ah, y1 + ah) });
+                foreach (var way in new[] { new[] { top, bottom }, new[] { bottom, top } })
+                {
+                    float from = way[0], to = way[1];
+                    path.StartFigure();
+                    path.AddLine(l, from, inX, from);
+                    path.AddBezier(inX, from, mid, from, mid, to, outX, to);
+                    path.AddLine(outX, to, r, to);
+                    path.StartFigure();
+                    path.AddLines(new[] { new PointF(r - head, to - head), new PointF(r, to), new PointF(r - head, to + head) });
+                }
+                g.DrawPath(pen, path);
             }
+            g.Restore(state);
         }
 
         void DrawRepeatIcon(Graphics g, Rectangle box, Color c, bool one)
         {
-            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float w = S(13), h = S(9);
-            float x0 = cx - w / 2f, x1 = cx + w / 2f, y0 = cy - h / 2f, y1 = cy + h / 2f;
-            float r = S(2.4f), ah = S(2.2f);
-            using (var pen = new Pen(c, Math.Max(1.4f, 1.4f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f, w = 1.4f * s;
+            float l = Snap(cx - 6.5f * s, w), r = Snap(cx + 6.5f * s, w), top = Snap(cy - 4.2f * s, w), bottom = Snap(cy + 4.2f * s, w);
+            float d = 6f * s, head = 2.4f * s;
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using (var pen = IconPen(c, w))
+            using (var path = new GraphicsPath())
             {
-                // Top bar going right + right turn down
-                g.DrawLine(pen, x0 + r, y0, x1 - ah * 0.3f, y0);
-                g.DrawLines(pen, new[] { new PointF(x1 - ah, y0 - ah), new PointF(x1, y0), new PointF(x1 - ah, y0 + ah) });
-                g.DrawLine(pen, x0, y0 + r, x0, cy);
-                // Bottom bar going left + left turn up
-                g.DrawLine(pen, x1 - r, y1, x0 + ah * 0.3f, y1);
-                g.DrawLines(pen, new[] { new PointF(x0 + ah, y1 - ah), new PointF(x0, y1), new PointF(x0 + ah, y1 + ah) });
-                g.DrawLine(pen, x1, cy, x1, y1 - r);
+                // up the left side and along the top, to the right
+                path.AddLine(l, cy + 0.6f * s, l, top + d / 2f);
+                path.AddArc(l, top, d, d, 180, 90);
+                path.AddLine(l + d / 2f, top, r, top);
+                path.StartFigure();
+                path.AddLines(new[] { new PointF(r - head, top - head), new PointF(r, top), new PointF(r - head, top + head) });
+                // down the right side and along the bottom, back to the left
+                path.StartFigure();
+                path.AddLine(r, cy - 0.6f * s, r, bottom - d / 2f);
+                path.AddArc(r - d, bottom - d, d, d, 0, 90);
+                path.AddLine(r - d / 2f, bottom, l, bottom);
+                path.StartFigure();
+                path.AddLines(new[] { new PointF(l + head, bottom - head), new PointF(l, bottom), new PointF(l + head, bottom + head) });
+                g.DrawPath(pen, path);
             }
             if (one)
             {
-                var oneR = new Rectangle((int)(cx - S(5)), (int)(cy - S(5)), S(10), S(10));
-                TextRenderer.DrawText(g, "1", fOne, oneR, c, Ux.C);
+                // "1" as two strokes on the same pixel grid, so it stays sharp at every scale
+                float ow = 1.35f * s, x = Snap(cx + 0.4f * s, ow), y0 = cy - 2.3f * s, y1 = cy + 2.3f * s;
+                using (var pen = IconPen(c, ow))
+                    g.DrawLines(pen, new[] { new PointF(x - 1.5f * s, y0 + 1.2f * s), new PointF(x, y0), new PointF(x, y1) });
             }
+            g.Restore(state);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); hint.Cancel(); sc.Wheel(e.Delta, S(64)); }
@@ -708,6 +798,9 @@ namespace Blend
             if (sc.MouseDown(e)) return;
             pressedKey = HitAt(e.Location, rebuild: hits.Count == 0);
             pressedPath = pressedKey != null && hitPaths.TryGetValue(pressedKey, out string p) ? p : null;
+            // a press on Order while its dropdown is up only puts the dropdown away (focus loss may have done so already)
+            swallowOrderClick = pressedKey == "order" &&
+                (SubMenuOpen || dismissedSub == "queue-order" && sinceDismissed.ElapsedMilliseconds < 280);
         }
         protected override void OnMouseMove(MouseEventArgs e)
         {
@@ -745,6 +838,7 @@ namespace Blend
             }
             if (e.Button == MouseButtons.Left && pKey != null && h == pKey)
             {
+                if (pKey == "order" && swallowOrderClick) { swallowOrderClick = false; dismissedSub = null; if (SubMenuOpen) subMenu.CloseMenu(); return; }
                 if (HeaderHitKeys.Contains(pKey)) { Press(pKey); return; }
                 if (pKey.StartsWith("del:")) { RemoveByPath(pPath); return; }
                 if (pKey.StartsWith("play:")) { PlayByPath(pPath); return; }
@@ -754,7 +848,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); fOne.Dispose(); }
+            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
             base.Dispose(disposing);
         }
     }

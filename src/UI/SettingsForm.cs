@@ -20,11 +20,13 @@ namespace Blend
         readonly Func<bool> isRegistered;
         readonly Action<bool> setRegistered;
         readonly Action changed;
+        readonly Action pictureChanged;      // the video follows a picture slider while it is dragged; the rest waits for release
         readonly View view;
         string note;
 
-        public SettingsForm(float scale, Settings settings, Func<bool> isRegistered, Action<bool> setRegistered, Action changed)
+        public SettingsForm(float scale, Settings settings, Func<bool> isRegistered, Action<bool> setRegistered, Action changed, Action pictureChanged = null)
         {
+            this.pictureChanged = pictureChanged ?? changed;
             s = scale;
             st = settings;
             this.isRegistered = isRegistered;
@@ -160,6 +162,7 @@ namespace Blend
             else if (key == "audiolang" || key == "sublang") OpenPicker(key, LanguagePage(key));
             else if (key == "subfont") OpenPicker(key, FontPage());
             else if (key == "subreset") { st.Subs.Reset(); Applied(); }
+            else if (key == "picturereset") { if (!PictureAdjust.IsDefault(st)) { PictureAdjust.Reset(st); Applied(); } }
             else if (key == "keysreset") { view.StopListening(); st.Shortcuts.Reset(); Applied(); }
             else if (key == "register") { setRegistered(true); note = "Done. Pick Blend for each type in Default apps."; view.Invalidate(); }
             else if (key == "unregister") { setRegistered(false); note = "Blend was removed from Open with and Default apps, and stays that way."; view.Invalidate(); }
@@ -201,6 +204,7 @@ namespace Blend
             value = Math.Max(sl.Min, Math.Min(sl.Max, value));
             bool differs = Math.Abs(value - sl.Get()) > 1e-9;
             if (differs) sl.Set(value);
+            if (sl.Centred && !save) { if (differs) { pictureChanged?.Invoke(); view.Invalidate(); } return; }
             if (differs || save) Applied(save);
         }
 
@@ -492,7 +496,13 @@ namespace Blend
                         var line = new RectangleF(t.X + S(6), t.Y + t.Height / 2f - S(2), t.Width - S(12), S(4));
                         float v = (float)Math.Max(0, Math.Min(1, (sl.Get() - sl.Min) / (sl.Max - sl.Min)));
                         Theme.Fill(g, line, Theme.Track, line.Height / 2);
-                        if (v > 0) Theme.Fill(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * v), line.Height), Theme.Accent, line.Height / 2);
+                        if (sl.Centred)
+                        {
+                            float mid = line.X + line.Width / 2f, at0 = line.X + line.Width * v;
+                            Theme.Fill(g, new RectangleF(mid - Math.Max(1, s), line.Y - S(3), Math.Max(1, s) * 2, line.Height + S(6)), Theme.Dim, Math.Max(1, s));
+                            if (Math.Abs(at0 - mid) >= 1) Theme.Fill(g, new RectangleF(Math.Min(mid, at0), line.Y, Math.Abs(at0 - mid), line.Height), Theme.Accent, line.Height / 2);
+                        }
+                        else if (v > 0) Theme.Fill(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * v), line.Height), Theme.Accent, line.Height / 2);
                         Theme.Disc(g, new PointF(line.X + line.Width * v, line.Y + line.Height / 2), S(hover == r.Key || drag == r.Key ? 7 : 6), Theme.Text);
                         break;
                     }
@@ -527,9 +537,10 @@ namespace Blend
                         foreach (var b in r.Buttons)
                         {
                             var box = hits[b.Key];
-                            Color bg = b.Primary ? (hover == b.Key ? Theme.AccentHover : Theme.Accent) : hover == b.Key || pressed == b.Key ? Theme.CardHover : Theme.CardHi;
-                            if (b.Primary) Theme.Fill(g, box, bg, S(7)); else Box(g, box, bg, S(7));
-                            TextRenderer.DrawText(g, b.Text, fBold, box, b.Primary ? Theme.Ink : Theme.Text, Ux.C);
+                            bool off = b.Enabled != null && !b.Enabled();
+                            Color bg = off ? Theme.CardSoft : b.Primary ? (hover == b.Key ? Theme.AccentHover : Theme.Accent) : hover == b.Key || pressed == b.Key ? Theme.CardHover : Theme.CardHi;
+                            if (b.Primary && !off) Theme.Fill(g, box, bg, S(7)); else Box(g, box, bg, S(7));
+                            TextRenderer.DrawText(g, b.Text, fBold, box, off ? Theme.Dim : b.Primary ? Theme.Ink : Theme.Text, Ux.C);
                         }
                         break;
                     case RowKind.Shortcut:
@@ -611,9 +622,12 @@ namespace Blend
             {
                 DoLayout();
                 foreach (var kv in hits)
-                    if (kv.Value.Contains(p) && (kv.Key.StartsWith("nav:") || p.X >= Content.X)) return kv.Key;
+                    if (kv.Value.Contains(p) && (kv.Key.StartsWith("nav:") || p.X >= Content.X)) return Disabled(kv.Key) ? null : kv.Key;
                 return null;
             }
+
+            // a greyed-out button: no hand cursor, no press
+            bool Disabled(string key) => placed.Any(p => p.Row.Buttons != null && p.Row.Buttons.Any(b => b.Key == key && b.Enabled != null && !b.Enabled()));
 
             void Drag(int x)
             {
@@ -631,7 +645,11 @@ namespace Blend
                 if (listening != null && h != "key:" + listening) StopListening();
                 if (e.Button != MouseButtons.Left) return;
                 pressed = h;
-                if (h != null && f.Sliders.ContainsKey(h)) { drag = h; Capture = true; Drag(e.X); }
+                if (h != null && f.Sliders.TryGetValue(h, out var slider))
+                {
+                    if (slider.Centred && e.Clicks >= 2) { pressed = null; Log.Safe(() => f.SetValue(h, 0)); return; }
+                    drag = h; Capture = true; Drag(e.X);
+                }
                 Invalidate();
             }
 
