@@ -68,7 +68,7 @@ namespace Blend
             var styles = (LogoStyle[])Enum.GetValues(typeof(LogoStyle));
             Box(0, 0, W, H, Color.FromArgb(18, 18, 20));
             Text(32, 24, "Blend logo options", 26, Color.White, true);
-            Text(32, 62, "Liquid-swirl play triangle, drawn as vectors. The tile follows the accent colour. A is in the app now.", 14, Color.FromArgb(170, 170, 170));
+            Text(32, 62, "Liquid-swirl play triangle, drawn as vectors. The tile follows the accent colour. " + "ABC"[(int)Logo.Current] + " is in the app.", 14, Color.FromArgb(170, 170, 170));
 
             float y = 100;
             foreach (var mode in new[] { ThemeMode.Dark, ThemeMode.Oled })

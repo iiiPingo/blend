@@ -17,7 +17,7 @@ namespace Blend
     // the .svg files all come from the same numbers. The tile follows the accent colour.
     static class Logo
     {
-        public const LogoStyle Current = LogoStyle.Wave;
+        public const LogoStyle Current = LogoStyle.Swirl;
         public const float TileRadius = 24;      // on the 100 grid
 
         public static readonly Color Cream = Color.FromArgb(242, 240, 232);
@@ -103,7 +103,7 @@ namespace Blend
         }
 
         // tiny sizes get a slightly larger glyph so it still reads
-        static float Grow(float size) => size < 40 ? 0.08f : 0;
+        static float Grow(float size) => size <= 20 ? 0.15f : size < 40 ? 0.08f : 0;
 
         // the full logo: rounded tile in the accent's deep shade, cream glyph
         public static void Draw(Graphics g, RectangleF r, LogoStyle style = Current)
