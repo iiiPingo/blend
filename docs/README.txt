@@ -1,10 +1,12 @@
-Blend 1.1.0
+Blend 1.1.0 (beta)
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
 The first run downloads the player engine and the upscaling shaders into %APPDATA%\Blend\tools.
 ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Blend uses Pour's).
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
+
+This is a beta. Things may still break.
 
 NEW IN 1.1.0:
 - Fixed seekbar scrubbing and hover thumbnails on heavy 4K HEVC HDR and Dolby Vision files: smooth mouse tracking with single-in-flight keyframe seeks, exact seek on release, silent audio while dragging, HDR tone-mapped PNG thumbnails (fixed Dolby Vision Profile 5 Vulkan/libplacebo args with safe fallback), automatic ffmpeg download when needed for thumbnails, and non-blocking async player commands.

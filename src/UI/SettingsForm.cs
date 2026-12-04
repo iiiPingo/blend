@@ -429,7 +429,7 @@ namespace Blend
                     if (sel) Theme.Fill(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), Theme.Accent, S(1.5f));
                     TextRenderer.DrawText(g, page.Value, fNav, new Rectangle(r.X + S(14), r.Y, r.Width - S(18), r.Height), sel ? Theme.Text : Theme.Sub, Ux.L);
                 }
-                TextRenderer.DrawText(g, "Blend " + Version, fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
+                TextRenderer.DrawText(g, "Blend " + Version + " beta", fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
             }
 
             void DrawRow(Graphics g, Row r, Rectangle at)
