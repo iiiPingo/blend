@@ -18,13 +18,15 @@ namespace Blend
         readonly EditHistory history;
         readonly HintWindow hint;
         readonly SmoothScroller sc;
-        readonly Timer fade = new Timer { Interval = 15 };
         Font fTitle, fBold, fBody, fSmall, fGlyph;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
 
         Control ownerCtrl;
         string triggerId, hover, pressed;
         Rectangle anchor;
+        Point restLoc;
+        bool opensAbove;
+        const int SlidePx = 5;
         bool closing, allowDeactivateClose = true;
         int dragPart = -1, dragStartY;
         bool dragMoved;
@@ -50,7 +52,6 @@ namespace Blend
             BuildFonts();
             hint = new HintWindow(scale);
             sc = new SmoothScroller(this, () => ListContentH - ListRect().Height) { S = v => S(v) };
-            fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
             ResizeForContent();
         }
 
@@ -120,7 +121,14 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (IsHandleCreated && !Theme.IsWin11)
+                Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
         // anchorScreen: where the Parts button is on screen, when the caller knows it better than the control does
@@ -135,11 +143,18 @@ namespace Blend
             Place();
             var form = owner?.FindForm();
             if (form != null) Owner = form is OverlayWindow ? form.Owner : form;
-            Opacity = 0;
+            int dy = opensAbove ? SlidePx : -SlidePx;
+            Opacity = Motion.AnimationsEnabled ? 0.01 : 1.0;
+            Location = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? dy : 0));
             Show();
             Activate();
             Focus();
-            fade.Start();
+            Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
+            {
+                if (IsDisposed || closing) return;
+                Opacity = Math.Max(0.01, v);
+                Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(dy * (1f - v)));
+            }, Motion.EaseOut, allowHidden: true);
         }
 
         void Place()
@@ -149,9 +164,11 @@ namespace Blend
             int gap = S(6);
             int x = Math.Max(wa.Left + gap, Math.Min(anchor.Right - Width, wa.Right - Width - gap));
             int y = anchor.Top - gap - Height;
-            if (y < wa.Top + gap) y = Math.Min(wa.Bottom - Height - gap, anchor.Bottom + gap);
+            opensAbove = y >= wa.Top + gap;
+            if (!opensAbove) y = Math.Min(wa.Bottom - Height - gap, anchor.Bottom + gap);
             x = Math.Max(wa.Left + gap, Math.Min(anchor.Left + anchor.Width / 2 - Width / 2, wa.Right - Width - gap));
-            Location = new Point(x, y);
+            restLoc = new Point(x, y);
+            Location = restLoc;
         }
 
         public void ClosePopup()
@@ -160,7 +177,19 @@ namespace Blend
             closing = true;
             hint.Cancel();
             PopupMenu.NotifyClosed(this, ownerCtrl, triggerId);
-            fade.Stop();
+            Motion.Cancel(this, "pop");
+            if (Visible && allowDeactivateClose && Motion.AnimationsEnabled)
+            {
+                int dy = opensAbove ? SlidePx : -SlidePx;
+                float startOp = (float)Opacity;
+                Motion.To(this, "close", 0f, 1f, 110, v =>
+                {
+                    if (IsDisposed) return;
+                    Opacity = Math.Max(0.01, startOp * (1f - v));
+                    if (!restLoc.IsEmpty) Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(dy * v));
+                }, Motion.EaseOut, () => { if (!IsDisposed) Close(); }, allowHidden: true);
+                return;
+            }
             Close();
         }
 
@@ -245,6 +274,7 @@ namespace Blend
 
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, S(10));
+            Theme.DrawTopHighlight(g, surface, S(10));
 
             // header: Parts, and what the export will hold
             int pad = S(14);
@@ -265,7 +295,13 @@ namespace Blend
                     bool sel = i == timeline.Selected;
                     bool hot = hover == "part:" + i || dragPart == i;
                     Theme.Fill(g, row, sel ? Theme.MenuHi : hot ? Theme.CardHi : Theme.CardSoft, S(7));
-                    if (sel) Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1, s));
+                    if (sel)
+                    {
+                        Theme.FillGradient(g, row, Color.FromArgb(24, Theme.Accent), Color.FromArgb(10, Theme.Accent), S(7));
+                        Theme.DrawTopHighlight(g, row, S(7));
+                        Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1, s));
+                    }
+                    else if (hot) Theme.DrawTopHighlight(g, row, S(7));
 
                     // the order the export plays them in
                     var badgeR = new Rectangle(row.X + S(8), row.Y + (row.Height - S(20)) / 2, S(28), S(20));
@@ -391,7 +427,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBold.Dispose(); fBody.Dispose(); fSmall.Dispose(); fGlyph.Dispose(); }
+            if (disposing) { Motion.Cancel(this); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBold.Dispose(); fBody.Dispose(); fSmall.Dispose(); fGlyph.Dispose(); }
             base.Dispose(disposing);
         }
     }

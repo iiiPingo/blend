@@ -106,8 +106,8 @@ namespace Blend
             thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober, ct => tools.EnsureFfmpegAsync(p => { }, ct));
             seekThumbs = new SeekThumbCache(() => tools.FindFfmpeg(), ct => tools.EnsureFfmpegAsync(p => { }, ct));
             bar.SeekThumbProvider = sec => player?.State.Path is string p ? seekThumbs.GetFrame(p, sec) : null;
-            barWin = new OverlayWindow(bar, true, 0.96);
-            topWin = new OverlayWindow(top, false, 0.94);
+            barWin = new OverlayWindow(bar, true, 0.96, slideDir: 1);
+            topWin = new OverlayWindow(top, false, 0.94, slideDir: -1);
             dockBar = new DockBarHost();
             dockBar.Resize += (o, e) => LayoutDockedBar();
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };

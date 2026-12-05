@@ -18,8 +18,10 @@ namespace Blend
         int actionW;
         bool hot, sticky;
         float actionHoverT;
+        Point restLoc;
         DateTime shownAt;
-        const double ActionHoldMs = 5000, FadeMs = 350;
+        const double ActionHoldMs = 5000, FadeMs = 180;
+        const int SlidePx = 5;
         public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
 
         public Toast(float scale, bool clickable = false)
@@ -93,12 +95,32 @@ namespace Blend
             sticky = false;
             BackColor = Theme.Card;
             Prepare(message, actionLabel, run);
-            Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
-            Opacity = 0.97;
+            restLoc = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
             shownAt = DateTime.UtcNow;
-            if (!Visible) { Owner = owner; Show(owner); }
+            bool wasVisible = Visible;
+            if (!wasVisible)
+            {
+                Opacity = Motion.AnimationsEnabled ? 0.01 : 0.97;
+                Location = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? SlidePx : 0));
+                Owner = owner;
+                Show(owner);
+            }
+            else
+            {
+                Location = restLoc;
+                Opacity = 0.97;
+            }
             if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
             Invalidate();
+            if (!wasVisible)
+            {
+                Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
+                {
+                    if (IsDisposed || !Visible) return;
+                    Opacity = Math.Max(0.01, 0.97 * v);
+                    Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(SlidePx * (1f - v)));
+                }, Motion.EaseOut, allowHidden: true);
+            }
             timer.Start();
         }
 
@@ -109,11 +131,31 @@ namespace Blend
             timer.Stop();
             BackColor = Theme.Card;
             Prepare(message, actionLabel, run);
-            Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
-            Opacity = 0.97;
-            if (!Visible) { Owner = owner; Show(owner); }
+            restLoc = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
+            bool wasVisible = Visible;
+            if (!wasVisible)
+            {
+                Opacity = Motion.AnimationsEnabled ? 0.01 : 0.97;
+                Location = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? SlidePx : 0));
+                Owner = owner;
+                Show(owner);
+            }
+            else
+            {
+                Location = restLoc;
+                Opacity = 0.97;
+            }
             if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
             Invalidate();
+            if (!wasVisible)
+            {
+                Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
+                {
+                    if (IsDisposed || !Visible) return;
+                    Opacity = Math.Max(0.01, 0.97 * v);
+                    Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(SlidePx * (1f - v)));
+                }, Motion.EaseOut, allowHidden: true);
+            }
         }
 
         // run the action, as a click on it does
@@ -128,6 +170,7 @@ namespace Blend
         {
             sticky = false;
             timer.Stop();
+            Motion.Cancel(this, "pop");
             action = null;
             if (Visible) Hide();
         }
@@ -135,14 +178,17 @@ namespace Blend
         void Step()
         {
             if (sticky) return;
-            if (action != null && Bounds.Contains(Cursor.Position)) { shownAt = DateTime.UtcNow; Opacity = 0.97; return; }
+            if (action != null && Bounds.Contains(Cursor.Position)) { shownAt = DateTime.UtcNow; Opacity = 0.97; Location = restLoc; return; }
             double holdMs = Math.Max(Settings.MinOsdSeconds, Math.Min(Settings.MaxOsdSeconds, HoldSeconds)) * 1000.0;
             double hold = action != null ? Math.Max(ActionHoldMs, holdMs) : holdMs;
             double ms = (DateTime.UtcNow - shownAt).TotalMilliseconds;
             if (ms < hold) return;
-            double t = (ms - hold) / FadeMs;
+            if (!Motion.AnimationsEnabled) { Dismiss(); return; }
+            double t = Math.Min(1.0, (ms - hold) / FadeMs);
             if (t >= 1) { Dismiss(); return; }
-            Opacity = 0.97 * (1 - t);
+            float e = Motion.EaseOut((float)t);
+            Opacity = Math.Max(0.01, 0.97 * (1f - e));
+            Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(SlidePx * e));
         }
 
         protected override void OnMouseMove(MouseEventArgs e)

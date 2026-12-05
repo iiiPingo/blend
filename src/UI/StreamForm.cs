@@ -202,6 +202,7 @@ namespace Blend
 
             Font fHeading, fTitle, fBody, fBold, fSmall, fBadge;
             StreamTab activeTab = StreamTab.Nyaa;
+            float tabIndX = -1f, tabIndW = -1f;
 
             // --- RSS tab state ---
             NyaaCategory category = NyaaCategory.AnimeEnglish;
@@ -1368,18 +1369,27 @@ namespace Blend
                 var t3 = hits["tab:magnet"];
                 var tabsBg = Rectangle.Inflate(Rectangle.Union(Rectangle.Union(t1, t2), t3), S(3), S(3));
                 Theme.Fill(g, tabsBg, Theme.CardSoft, S(9));
+                Theme.DrawTopHighlight(g, tabsBg, S(9));
                 Theme.Stroke(g, new RectangleF(tabsBg.X + 0.5f, tabsBg.Y + 0.5f, tabsBg.Width - 1, tabsBg.Height - 1), Theme.Hairline, S(9), Math.Max(1, s));
 
-                DrawTabPill(g, t1, "RSS", activeTab == StreamTab.Nyaa, hoverKey == "tab:nyaa");
-                DrawTabPill(g, t2, "Movies & Series", activeTab == StreamTab.MoviesSeries, hoverKey == "tab:media");
-                DrawTabPill(g, t3, "Magnet / File", activeTab == StreamTab.Magnet, hoverKey == "tab:magnet");
-            }
+                if (hoverKey == "tab:nyaa" && activeTab != StreamTab.Nyaa) Theme.Fill(g, t1, Theme.CardHi, S(7));
+                if (hoverKey == "tab:media" && activeTab != StreamTab.MoviesSeries) Theme.Fill(g, t2, Theme.CardHi, S(7));
+                if (hoverKey == "tab:magnet" && activeTab != StreamTab.Magnet) Theme.Fill(g, t3, Theme.CardHi, S(7));
 
-            void DrawTabPill(Graphics g, Rectangle r, string text, bool active, bool hover)
-            {
-                if (active) Theme.FillAccent(g, r, S(7), topHighlight: true);
-                else if (hover) Theme.Fill(g, r, Theme.CardHi, S(7));
-                TextRenderer.DrawText(g, text, fBold, r, active ? Theme.Ink : Theme.Sub, Ux.C);
+                var targetTab = activeTab == StreamTab.Nyaa ? t1 : activeTab == StreamTab.MoviesSeries ? t2 : t3;
+                if (tabIndX < 0f || tabIndW < 0f) { tabIndX = targetTab.X; tabIndW = targetTab.Width; }
+                else
+                {
+                    if (Math.Abs(tabIndX - targetTab.X) > 0.5f)
+                        Motion.To(this, "tabx", tabIndX, targetTab.X, Motion.SlideMs, v => { tabIndX = v; Invalidate(); }, Motion.EaseInOut);
+                    if (Math.Abs(tabIndW - targetTab.Width) > 0.5f)
+                        Motion.To(this, "tabw", tabIndW, targetTab.Width, Motion.SlideMs, v => { tabIndW = v; Invalidate(); }, Motion.EaseInOut);
+                }
+                Theme.FillAccent(g, new RectangleF(tabIndX, targetTab.Y, tabIndW, targetTab.Height), S(7), topHighlight: true);
+
+                TextRenderer.DrawText(g, "RSS", fBold, t1, activeTab == StreamTab.Nyaa ? Theme.Ink : Theme.Sub, Ux.C);
+                TextRenderer.DrawText(g, "Movies & Series", fBold, t2, activeTab == StreamTab.MoviesSeries ? Theme.Ink : Theme.Sub, Ux.C);
+                TextRenderer.DrawText(g, "Magnet / File", fBold, t3, activeTab == StreamTab.Magnet ? Theme.Ink : Theme.Sub, Ux.C);
             }
 
             void DrawSearchBar(Graphics g, Rectangle r, TextBox box, string placeholder, string clearKey)
@@ -2213,6 +2223,7 @@ namespace Blend
             {
                 if (disposing)
                 {
+                    Motion.Cancel(this);
                     CancelPending();
                     debounce.Dispose();
                     mediaDebounce.Dispose();

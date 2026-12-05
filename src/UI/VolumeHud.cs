@@ -27,12 +27,14 @@ namespace Blend
     sealed class VolumeHud : Form
     {
         public const int HudWidth = 236, HudHeight = 40;
-        const double FadeMs = 220, Full = 0.95;
+        const double FadeMs = 180, Full = 0.95;
+        const int SlidePx = 5;
         public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
         float s;
         readonly Timer timer = new Timer { Interval = 15 };
         Font fText, fIcon;
         DateTime shownAt;
+        Point restLoc;
 
         public double Volume { get; private set; } = 100;
         public bool Muted { get; private set; }
@@ -73,6 +75,7 @@ namespace Blend
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80 | 0x08000000 | 0x20;   // tool window, never active, clicks and wheel pass through
+                cp.ClassStyle |= 0x20000;                  // CS_DROPSHADOW
                 return cp;
             }
         }
@@ -80,7 +83,14 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (IsHandleCreated && !Theme.IsWin11)
+                Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
         public void Prepare(double volume, bool muted)
@@ -115,18 +125,39 @@ namespace Blend
 
         void Show_(Form owner, Rectangle videoScreenRect)
         {
-            Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Y + S(TopBar.BarHeight + 14));
-            Opacity = Full;
+            restLoc = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Y + S(TopBar.BarHeight + 14));
             shownAt = DateTime.UtcNow;
-            if (!Visible) { Owner = owner; Show(owner); }
-            if (IsHandleCreated) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            bool wasVisible = Visible;
+            if (!wasVisible)
+            {
+                Opacity = Motion.AnimationsEnabled ? 0.01 : Full;
+                Location = new Point(restLoc.X, restLoc.Y - (Motion.AnimationsEnabled ? SlidePx : 0));
+                Owner = owner;
+                Show(owner);
+            }
+            else
+            {
+                Location = restLoc;
+                Opacity = Full;
+            }
+            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
             Invalidate();
+            if (!wasVisible)
+            {
+                Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
+                {
+                    if (IsDisposed || !Visible) return;
+                    Opacity = Math.Max(0.01, Full * v);
+                    Location = new Point(restLoc.X, restLoc.Y - (int)Math.Round(SlidePx * (1f - v)));
+                }, Motion.EaseOut, allowHidden: true);
+            }
             timer.Start();
         }
 
         public void Dismiss()
         {
             timer.Stop();
+            Motion.Cancel(this, "pop");
             if (Visible) Hide();
         }
 
@@ -135,9 +166,12 @@ namespace Blend
             double holdMs = Math.Max(Settings.MinOsdSeconds, Math.Min(Settings.MaxOsdSeconds, HoldSeconds)) * 1000.0;
             double ms = (DateTime.UtcNow - shownAt).TotalMilliseconds;
             if (ms < holdMs) return;
-            double t = (ms - holdMs) / FadeMs;
+            if (!Motion.AnimationsEnabled) { Dismiss(); return; }
+            double t = Math.Min(1.0, (ms - holdMs) / FadeMs);
             if (t >= 1) { Dismiss(); return; }
-            Opacity = Full * (1 - t);
+            float e = Motion.EaseOut((float)t);
+            Opacity = Math.Max(0.01, Full * (1f - e));
+            Location = new Point(restLoc.X, restLoc.Y - (int)Math.Round(SlidePx * e));
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -145,6 +179,11 @@ namespace Blend
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Card);
+            var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float rad = S(10);
+            Theme.Fill(g, surface, Theme.Card, rad);
+            Theme.DrawTopHighlight(g, surface, rad);
+            Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, rad, Math.Max(1, s));
             if (ZoomPercent >= 0)
             {
                 Theme.Glyph(g, Theme.GZoom, fIcon, new Rectangle(S(10), 0, S(28), Height), ZoomPercent == 100 ? Theme.Sub : Theme.Accent);
@@ -160,18 +199,20 @@ namespace Blend
             if (f > 0)
             {
                 float upTo = Math.Max(track.Height, track.Width * Math.Min(f, 100f / 150f));
-                Theme.Fill(g, new RectangleF(track.X, track.Y, upTo, track.Height), silent ? Theme.Dim : Theme.Accent, track.Height / 2);
+                var fillR = new RectangleF(track.X, track.Y, upTo, track.Height);
+                if (silent) Theme.Fill(g, fillR, Theme.Dim, track.Height / 2);
+                else Theme.FillAccent(g, fillR, track.Height / 2, topHighlight: true);
                 // past 100% is boost, in a warning colour
                 if (Volume > 100) Theme.Fill(g, new RectangleF(tick, track.Y, track.X + track.Width * f - tick, track.Height), silent ? Theme.Dim : Theme.Red, 0);
             }
-            using (var b = new SolidBrush(Theme.Sub)) g.FillRectangle(b, tick - 0.5f, track.Y - S(3), 1, track.Height + S(6));
+            g.FillRectangle(Theme.Brush(Theme.Sub), tick - 0.5f, track.Y - S(3), 1, track.Height + S(6));
 
             TextRenderer.DrawText(g, Muted ? "Muted" : (int)Math.Round(Volume) + "%", fText, new Rectangle(Width - S(58), 0, S(46), Height), Muted ? Theme.Sub : Theme.Text, Ux.R);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { timer.Dispose(); fText.Dispose(); fIcon.Dispose(); }
+            if (disposing) { Motion.Cancel(this); timer.Dispose(); fText.Dispose(); fIcon.Dispose(); }
             base.Dispose(disposing);
         }
     }

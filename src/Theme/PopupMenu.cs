@@ -76,22 +76,26 @@ namespace Blend
         List<PopupItem> items = new List<PopupItem>();
         Font fItem, fSel, fSmall, fIcon;
         readonly SmoothScroller sc;
-        readonly Timer fade = new Timer { Interval = 15 };
         readonly int maxVisibleRows, minWidth;
         int maxHeight;
         Control ownerCtrl;
         string triggerId;
         Rectangle anchor;                      // screen rect the popup hangs from
+        Point restLoc;
         bool opensAbove;
+        const int SlidePx = 5;
 
         /// <summary>Open upward whenever there is room, as the player's bottom bar needs.</summary>
         public bool PreferAbove;
         /// <summary>When true, opens as a child context menu without closing the parent popup.</summary>
         public bool SubPopup;
+        /// <summary>Fired immediately when CloseMenu begins (before any close fade-out finishes).</summary>
+        public event Action MenuClosing;
         int hover = -1, keyIdx = -1, dragRow = -1;
         string hotPart;                        // "minus" / "plus" / "reset" / "c3" inside the hovered row
         bool closing, allowDeactivateClose = true;
         readonly Dictionary<PopupItem, float> toggleT = new Dictionary<PopupItem, float>();
+        float hoverPillY, hoverPillH, hoverAlpha;
 
         int S(float v) => (int)Math.Round(v * s);
         int Pad => S(5);
@@ -115,12 +119,6 @@ namespace Blend
             BuildFonts();
 
             sc = new SmoothScroller(this, () => ContentH - Height) { S = v => S(v) };
-            fade.Tick += (o, e) =>
-            {
-                double next = Opacity + 0.16;   // ~100 ms fade-in
-                if (next >= 1.0) { next = 1.0; fade.Stop(); }
-                Opacity = next;
-            };
             BackColor = Theme.Bg;
             Load_(entries, true);
         }
@@ -284,7 +282,23 @@ namespace Blend
         }
 
         public IReadOnlyList<PopupItem> ItemsForTest => items;
-        public int HoverIndexForTest { get => hover; set { hover = value; Invalidate(); } }
+        public int HoverIndexForTest
+        {
+            get => hover;
+            set
+            {
+                hover = value;
+                if (hover >= 0 && hover < items.Count)
+                {
+                    var rr = RowRect(hover);
+                    hoverPillY = rr.Y + sc.Value;
+                    hoverPillH = rr.Height;
+                    hoverAlpha = 1f;
+                }
+                else hoverAlpha = 0f;
+                Invalidate();
+            }
+        }
         public int KeyIndexForTest => keyIdx;
         public int ScrollValueForTest => sc.Value;
         public Rectangle RowRectForTest(int idx) => RowRect(idx);
@@ -337,11 +351,18 @@ namespace Blend
             // owned by the window it came from (the main window for the floating bars), so closing hands focus back there
             var form = owner?.FindForm();
             if (form != null) Owner = form is OverlayWindow ? form.Owner : form;
-            Opacity = 0;
+            int dy = opensAbove ? SlidePx : -SlidePx;
+            Opacity = Motion.AnimationsEnabled ? 0.01 : 1.0;
+            Location = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? dy : 0));
             Show();
             Activate();
             Focus();
-            fade.Start();
+            Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
+            {
+                if (IsDisposed || closing) return;
+                Opacity = Math.Max(0.01, v);
+                Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(dy * (1f - v)));
+            }, Motion.EaseOut, allowHidden: true);
         }
 
         void Place()
@@ -352,14 +373,15 @@ namespace Blend
             int x = Math.Max(wa.Left + gap, Math.Min(anchor.Left, wa.Right - Width - gap));
             int y = opensAbove ? anchor.Top - gap - Height : anchor.Bottom + gap;
             y = Math.Max(wa.Top + gap, Math.Min(y, wa.Bottom - Height - gap));
-            Location = new Point(x, y);
+            restLoc = new Point(x, y);
+            Location = restLoc;
         }
 
         public void ShowForTest(int hoverIndex = -1)
         {
             allowDeactivateClose = false;
-            hover = hoverIndex;
-            fade.Stop();
+            HoverIndexForTest = hoverIndex;
+            Motion.Cancel(this, "pop");
             Opacity = 1;
             Show();
         }
@@ -373,7 +395,20 @@ namespace Blend
                 if (current == this) current = null;
                 NotifyClosed(this, ownerCtrl, triggerId);
             }
-            fade.Stop();
+            MenuClosing?.Invoke();
+            Motion.Cancel(this, "pop");
+            if (Visible && allowDeactivateClose && Motion.AnimationsEnabled)
+            {
+                int dy = opensAbove ? SlidePx : -SlidePx;
+                float startOp = (float)Opacity;
+                Motion.To(this, "close", 0f, 1f, 110, v =>
+                {
+                    if (IsDisposed) return;
+                    Opacity = Math.Max(0.01, startOp * (1f - v));
+                    if (!restLoc.IsEmpty) Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(dy * v));
+                }, Motion.EaseOut, () => { if (!IsDisposed) Close(); }, allowHidden: true);
+                return;
+            }
             Close();
         }
 
@@ -500,6 +535,14 @@ namespace Blend
 
             int active = hover >= 0 ? hover : keyIdx;
             if (Scrollable) g.SetClip(new Rectangle(0, Pad, Width, Height - Pad * 2));
+            // Smoothly following hover/focus highlight pill behind list rows
+            if (hoverAlpha > 0.01f && hoverPillH > 1f)
+            {
+                var pillR = new RectangleF(Pad, hoverPillY - sc.Value, Width - Pad * 2 - (Scrollable ? S(8) : 0), hoverPillH);
+                int a = (int)Math.Round(255 * hoverAlpha);
+                Theme.Fill(g, pillR, Color.FromArgb(a, Theme.MenuHi), S(6));
+                Theme.DrawTopHighlight(g, pillR, S(6), Color.FromArgb((int)Math.Round(Theme.TopHighlight.A * hoverAlpha), 255, 255, 255));
+            }
             for (int i = 0; i < items.Count; i++)
             {
                 var rr = RowRect(i);
@@ -537,12 +580,12 @@ namespace Blend
                         TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                     return;
                 case PopupKind.Back:
-                    if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));
+                    if (active && hoverAlpha <= 0.01f) Theme.Fill(g, rr, Theme.MenuHi, S(6));
                     Theme.Glyph(g, Theme.GBack, fIcon, new Rectangle(rr.X + S(4), rr.Y, S(20), rr.Height), Theme.Sub);
                     TextRenderer.DrawText(g, it.Text ?? "", fSel, text, Theme.Text, Ux.L);
                     return;
                 case PopupKind.Toggle:
-                    if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));
+                    if (active && hoverAlpha <= 0.01f) Theme.Fill(g, rr, Theme.MenuHi, S(6));
                     TextRenderer.DrawText(g, it.Text ?? "", fItem, new Rectangle(rr.X + S(10), rr.Y, rr.Width - S(60), rr.Height), Theme.Text, Ux.L);
                     Pill(g, new RectangleF(rr.Right - S(46), rr.Y + (rr.Height - S(18)) / 2f, S(36), S(18)), it, it.On());
                     return;
@@ -595,12 +638,12 @@ namespace Blend
                         return;
                     }
             }
-            if (active)
+            if (active && hoverAlpha <= 0.01f)
             {
                 Theme.Fill(g, rr, Theme.MenuHi, S(6));
                 Theme.DrawTopHighlight(g, rr, S(6));
             }
-            else if (it.Selected)
+            else if (it.Selected && !active)
             {
                 Theme.FillGradient(g, rr, Color.FromArgb(28, Theme.Accent), Color.FromArgb(14, Theme.Accent), S(6));
                 Theme.DrawTopHighlight(g, rr, S(6));
@@ -677,11 +720,35 @@ namespace Blend
             }
         }
 
+        void AnimateHoverPill(int idx)
+        {
+            if (idx >= 0 && idx < items.Count && items[idx].Kind != PopupKind.Stepper && items[idx].Kind != PopupKind.Swatches)
+            {
+                float targetY = RowTop(idx);
+                float targetH = RowHeight(items[idx]);
+                if (hoverAlpha < 0.05f)
+                {
+                    hoverPillY = targetY;
+                    hoverPillH = targetH;
+                }
+                else
+                {
+                    Motion.To(this, "hy", hoverPillY, targetY, Motion.HoverMs, v => { hoverPillY = v; Invalidate(); }, Motion.EaseOut);
+                    Motion.To(this, "hh", hoverPillH, targetH, Motion.HoverMs, v => { hoverPillH = v; Invalidate(); }, Motion.EaseOut);
+                }
+                Motion.To(this, "ha", hoverAlpha, 1f, Motion.HoverMs, v => { hoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+            }
+            else
+            {
+                Motion.To(this, "ha", hoverAlpha, 0f, Motion.HoverMs, v => { hoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+            }
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
             if (dragRow >= 0) { DragSlider(e.X); return; }
-            if (sc.MouseMove(e)) { if (hover != -1) { hover = -1; Invalidate(); } Cursor = Cursors.Default; return; }
+            if (sc.MouseMove(e)) { if (hover != -1) { hover = -1; AnimateHoverPill(-1); Invalidate(); } Cursor = Cursors.Default; return; }
             int h = ItemAt(e.Location);
             string part = PartAt(h, e.Location);
             if (h != hover || part != hotPart)
@@ -689,6 +756,7 @@ namespace Blend
                 hover = h;
                 hotPart = part;
                 if (h >= 0) keyIdx = h;
+                AnimateHoverPill(h);
                 bool clickable = h >= 0 && (part != null || (items[h].Kind != PopupKind.Stepper && items[h].Kind != PopupKind.Swatches));
                 Cursor = clickable ? Cursors.Hand : Cursors.Default;
                 Invalidate();
@@ -718,7 +786,7 @@ namespace Blend
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); sc.CaptureLost(); if (!Capture) dragRow = -1; }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != -1) { hover = -1; hotPart = null; Cursor = Cursors.Default; Invalidate(); } }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != -1) { hover = -1; hotPart = null; Cursor = Cursors.Default; AnimateHoverPill(-1); Invalidate(); } }
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Wheel(e.Delta); }
 
         // also for a wheel notch Windows gave the main window while the cursor was over this popup
@@ -766,7 +834,6 @@ namespace Blend
                 Motion.Cancel(this);
                 if (current == this) current = null;
                 if (currentAny == this) currentAny = null;
-                fade.Dispose();
                 sc.Dispose();
                 fItem.Dispose();
                 fSel.Dispose();

@@ -36,7 +36,6 @@ namespace Blend
         readonly Action toggleAutoPlay;
         readonly HintWindow hint;
         readonly SmoothScroller sc;
-        readonly Timer fade = new Timer { Interval = 15 };
         Font fTitle, fBody, fSmall, fBadge, fIcon;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
         readonly Dictionary<string, string> hitPaths = new Dictionary<string, string>();
@@ -44,7 +43,11 @@ namespace Blend
         Control ownerCtrl;
         string triggerId, hover, pressedKey, pressedPath;
         float autoPlayT = -1f;
+        float hoverRowY, hoverRowAlpha;
         Rectangle anchor;
+        Point restLoc;
+        bool opensAbove;
+        const int SlidePx = 5;
         bool closing, allowDeactivateClose = true;
         PopupMenu subMenu;                      // the Order dropdown or the "Mark as unwatched" menu, while up
         string dismissedSub;                    // the sub menu a click just put away, so that click doesn't reopen it
@@ -90,7 +93,6 @@ namespace Blend
             hint = new HintWindow(scale);
 
             sc = new SmoothScroller(this, () => ContentH - ListRect().Height) { S = v => S(v) };
-            fade.Tick += (o, e) => { double n = Opacity + 0.16; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
             ResizeForItems();
         }
 
@@ -314,11 +316,18 @@ namespace Blend
             Place();
             var form = owner?.FindForm();
             if (form != null) Owner = form is OverlayWindow ? form.Owner : form;
-            Opacity = 0;
+            int dy = opensAbove ? SlidePx : -SlidePx;
+            Opacity = Motion.AnimationsEnabled ? 0.01 : 1.0;
+            Location = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? dy : 0));
             Show();
             Activate();
             Focus();
-            fade.Start();
+            Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
+            {
+                if (IsDisposed || closing) return;
+                Opacity = Math.Max(0.01, v);
+                Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(dy * (1f - v)));
+            }, Motion.EaseOut, allowHidden: true);
         }
 
         void Place()
@@ -328,8 +337,10 @@ namespace Blend
             int gap = S(6);
             int x = Math.Max(wa.Left + gap, Math.Min(anchor.Right - Width, wa.Right - Width - gap));
             int y = anchor.Top - gap - Height;
-            if (y < wa.Top + gap) y = Math.Min(wa.Bottom - Height - gap, anchor.Bottom + gap);
-            Location = new Point(x, y);
+            opensAbove = y >= wa.Top + gap;
+            if (!opensAbove) y = Math.Min(wa.Bottom - Height - gap, anchor.Bottom + gap);
+            restLoc = new Point(x, y);
+            Location = restLoc;
         }
 
         public void ClosePopup()
@@ -339,7 +350,19 @@ namespace Blend
             hint.Cancel();
             if (SubMenuOpen) subMenu.CloseMenu();
             PopupMenu.NotifyClosed(this, ownerCtrl, triggerId);
-            fade.Stop();
+            Motion.Cancel(this, "pop");
+            if (Visible && allowDeactivateClose && Motion.AnimationsEnabled)
+            {
+                int dy = opensAbove ? SlidePx : -SlidePx;
+                float startOp = (float)Opacity;
+                Motion.To(this, "close", 0f, 1f, 110, v =>
+                {
+                    if (IsDisposed) return;
+                    Opacity = Math.Max(0.01, startOp * (1f - v));
+                    if (!restLoc.IsEmpty) Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(dy * v));
+                }, Motion.EaseOut, () => { if (!IsDisposed) Close(); }, allowHidden: true);
+                return;
+            }
             Close();
         }
 
@@ -476,7 +499,7 @@ namespace Blend
             if (SubMenuOpen) subMenu.CloseMenu();
             hint.Cancel();
             subMenu = menu;
-            menu.FormClosed += (o, e) =>
+            void OnSubDone()
             {
                 if (subMenu != menu) return;
                 subMenu = null;
@@ -485,7 +508,9 @@ namespace Blend
                 if (closing || IsDisposed || !IsHandleCreated) return;
                 Invalidate();
                 BeginInvoke((Action)(() => CheckFocus(true)));
-            };
+            }
+            menu.MenuClosing += OnSubDone;
+            menu.FormClosed += (o, e) => OnSubDone();
             menu.OpenAt(this, anchorClient, trigger);
         }
 
@@ -671,6 +696,25 @@ namespace Blend
             g.SetClip(lr);
             int barPad = ContentH > lr.Height ? S(10) : 0;
             int y = lr.Y - sc.Value;
+            // Draw base row cards first, then smooth following hover highlight
+            for (int i = 0; i < queue.Items.Count; i++)
+            {
+                var it = queue.Items[i];
+                var row = new Rectangle(lr.X, y, lr.Width - barPad, RowH - S(4));
+                if (row.Bottom >= lr.Y && row.Top <= lr.Bottom)
+                {
+                    Theme.Fill(g, row, it.IsCurrent ? Theme.MenuHi : Theme.CardSoft, S(7));
+                }
+                y += RowH;
+            }
+            if (hoverRowAlpha > 0.01f)
+            {
+                var hr = new RectangleF(lr.X, lr.Y + hoverRowY - sc.Value, lr.Width - barPad, RowH - S(4));
+                int a = (int)Math.Round(255 * hoverRowAlpha);
+                Theme.Fill(g, hr, Color.FromArgb(a, Theme.CardHi), S(7));
+                Theme.DrawTopHighlight(g, hr, S(7), Color.FromArgb((int)Math.Round(Theme.TopHighlight.A * hoverRowAlpha), 255, 255, 255));
+            }
+            y = lr.Y - sc.Value;
             for (int i = 0; i < queue.Items.Count; i++)
             {
                 var it = queue.Items[i];
@@ -678,18 +722,12 @@ namespace Blend
                 if (row.Bottom >= lr.Y && row.Top <= lr.Bottom)
                 {
                     var rl = ComputeRowLayout(row, it);
-                    bool hot = hover == "play:" + i || hover == "del:" + i;
-                    Theme.Fill(g, row, it.IsCurrent ? Theme.MenuHi : hot ? Theme.CardHi : Theme.CardSoft, S(7));
                     if (it.IsCurrent)
                     {
                         Theme.FillGradient(g, row, Color.FromArgb(26, Theme.Accent), Color.FromArgb(10, Theme.Accent), S(7));
                         Theme.DrawTopHighlight(g, row, S(7));
                         Theme.FillAccent(g, new RectangleF(row.X + S(3), row.Y + S(10), S(3), row.Height - S(20)), S(1.5f), topHighlight: false);
                         Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1, s));
-                    }
-                    else if (hot)
-                    {
-                        Theme.DrawTopHighlight(g, row, S(7));
                     }
 
                     // 16:9 thumbnail box
@@ -834,6 +872,7 @@ namespace Blend
             if (h != hover)
             {
                 hover = h;
+                AnimateRowHover(h);
                 Cursor = h != null ? Cursors.Hand : Cursors.Default;
                 Invalidate();
                 if (h != null && hits.TryGetValue(h, out var hr))
@@ -843,6 +882,24 @@ namespace Blend
                     else hint.Cancel();
                 }
                 else hint.Cancel();
+            }
+        }
+
+        void AnimateRowHover(string key)
+        {
+            int idx = -1;
+            if (key != null && (key.StartsWith("play:") || key.StartsWith("del:")))
+                int.TryParse(key.Substring(key.IndexOf(':') + 1), out idx);
+            if (idx >= 0 && idx < queue.Items.Count)
+            {
+                float targetY = idx * RowH;
+                if (hoverRowAlpha < 0.05f) hoverRowY = targetY;
+                else Motion.To(this, "hry", hoverRowY, targetY, Motion.HoverMs, v => { hoverRowY = v; Invalidate(); }, Motion.EaseOut);
+                Motion.To(this, "hra", hoverRowAlpha, 1f, Motion.HoverMs, v => { hoverRowAlpha = v; Invalidate(); }, Motion.EaseOut);
+            }
+            else
+            {
+                Motion.To(this, "hra", hoverRowAlpha, 0f, Motion.HoverMs, v => { hoverRowAlpha = v; Invalidate(); }, Motion.EaseOut);
             }
         }
         protected override void OnMouseUp(MouseEventArgs e)
@@ -868,11 +925,11 @@ namespace Blend
                 if (pKey.StartsWith("play:")) { PlayByPath(pPath); return; }
             }
         }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); hint.Cancel(); if (hover != null) { hover = null; Invalidate(); } }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); hint.Cancel(); if (hover != null) { hover = null; AnimateRowHover(null); Invalidate(); } }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { Motion.Cancel(this); fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
+            if (disposing) { Motion.Cancel(this); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
             base.Dispose(disposing);
         }
     }

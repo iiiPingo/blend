@@ -12,17 +12,19 @@ namespace Blend
         readonly Control content;
         readonly bool rounded;
         readonly double full;
-        readonly Timer fade = new Timer { Interval = 15 };
-        readonly Stopwatch fading = new Stopwatch();
+        readonly int slideDir;       // -1 = slide down from top, +1 = slide up from bottom, 0 = fade only
         public const double FadeInMs = 80, FadeOutMs = 180 / 1.38;   // ~130 ms: out 1.38x quicker than before
-        double fadeFrom;
+        const int SlidePx = 5;
+        Rectangle restBounds;
+        float animT;
         bool wanted;
 
-        public OverlayWindow(Control content, bool rounded, double opacity)
+        public OverlayWindow(Control content, bool rounded, double opacity, int slideDir = 0)
         {
             this.content = content;
             this.rounded = rounded;
             full = opacity;
+            this.slideDir = slideDir;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -31,7 +33,6 @@ namespace Blend
             content.Dock = DockStyle.Fill;
             Controls.Add(content);
             Opacity = 0.01;
-            fade.Tick += (o, e) => Step();
         }
 
         public bool Wanted => wanted;
@@ -44,6 +45,7 @@ namespace Blend
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80 | 0x08000000;   // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                if (rounded) cp.ClassStyle |= 0x20000;   // CS_DROPSHADOW for floating bottom bar
                 return cp;
             }
         }
@@ -57,7 +59,26 @@ namespace Blend
         public void ApplyEdge()
         {
             if (!IsHandleCreated) return;
-            if (rounded) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            if (rounded) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, 8f);
+        }
+
+        public void SetTargetBounds(Rectangle r)
+        {
+            if (restBounds == r && Bounds.Size == r.Size) return;
+            restBounds = r;
+            ApplyAnim(animT);
+        }
+
+        void ApplyAnim(float t)
+        {
+            animT = Motion.Clamp01(t);
+            Opacity = Math.Max(0.01, full * animT);
+            if (!restBounds.IsEmpty)
+            {
+                int dy = slideDir != 0 && Motion.AnimationsEnabled ? (int)Math.Round(slideDir * SlidePx * (1f - animT)) : 0;
+                var want = new Rectangle(restBounds.X, restBounds.Y + dy, restBounds.Width, restBounds.Height);
+                if (Bounds != want) Bounds = want;
+            }
         }
 
         public void Retheme()
@@ -85,29 +106,24 @@ namespace Blend
             wanted = show;
             if (show && !Visible)
             {
-                Opacity = instant ? full : 0.01;
+                animT = instant || !Motion.AnimationsEnabled ? 1f : 0f;
+                ApplyAnim(animT);
                 if (Owner == null) Show(owner); else Visible = true;
             }
-            if (instant)
+            if (instant || !Motion.AnimationsEnabled)
             {
-                fade.Stop();
-                if (show) Opacity = full; else Hide();
+                Motion.Cancel(this, "show");
+                if (show) ApplyAnim(1f);
+                else { animT = 0f; Hide(); }
             }
             else if (Visible)
             {
-                fadeFrom = Opacity;
-                fading.Restart();
-                fade.Start();
+                double ms = show ? Motion.BarInMs : FadeOutMs;
+                Motion.To(this, "show", animT, show ? 1f : 0f, ms, ApplyAnim, show ? (Func<float, float>)Motion.EaseOut : Motion.EaseInOut, () =>
+                {
+                    if (!wanted && !IsDisposed) Hide();
+                }, allowHidden: true);
             }
-        }
-
-        // by the clock, so a slow machine fades just as long: quick in, softer out
-        void Step()
-        {
-            double t = Math.Min(1, fading.Elapsed.TotalMilliseconds / (wanted ? FadeInMs : FadeOutMs));
-            if (t < 1) { Opacity = Math.Max(0.01, fadeFrom + ((wanted ? full : 0) - fadeFrom) * t); return; }
-            fade.Stop();
-            if (wanted) Opacity = full; else Hide();
         }
 
         protected override void WndProc(ref Message m)
@@ -132,7 +148,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) fade.Dispose();
+            if (disposing) Motion.Cancel(this);
             base.Dispose(disposing);
         }
     }
@@ -193,6 +209,7 @@ namespace Blend
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80 | 0x08000000 | 0x20;   // tool window, never active, clicks pass through
+                cp.ClassStyle |= 0x20000;                  // CS_DROPSHADOW
                 return cp;
             }
         }
@@ -200,7 +217,7 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(6));
         }
 
         // show text beside a client rectangle of a control after a short rest; null text hides it
@@ -215,6 +232,7 @@ namespace Blend
         public void Cancel()
         {
             delay.Stop();
+            Motion.Cancel(this, "fade");
             if (Visible) Hide();
         }
 
@@ -229,20 +247,31 @@ namespace Blend
                 Size = new Size(Math.Min(w, Math.Max(S(120), wa.Width - S(16))), S(28));
             }
             int x = Math.Max(wa.Left + S(4), Math.Min(wa.Right - Width - S(4), r.X + (r.Width - Width) / 2));
-            Location = new System.Drawing.Point(x, above ? r.Top - Height - S(8) : r.Bottom + S(6));
+            int restY = above ? r.Top - Height - S(8) : r.Bottom + S(6);
+            int slide = above ? S(4) : -S(4);
+            Opacity = Motion.AnimationsEnabled ? 0.01 : 0.98;
+            Location = new Point(x, Motion.AnimationsEnabled ? restY + slide : restY);
             Show();
+            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(6));
             Invalidate();
+            Motion.To(this, "fade", 0f, 1f, Motion.HoverMs, v =>
+            {
+                if (IsDisposed || !Visible) return;
+                Opacity = Math.Max(0.01, 0.98 * v);
+                Location = new Point(x, restY + (int)Math.Round(slide * (1f - v)));
+            }, Motion.EaseOut, allowHidden: true);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(Theme.MenuBack);
+            Theme.DrawTopHighlight(e.Graphics, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S(6));
             using (var f = Theme.Ui(9f, s)) TextRenderer.DrawText(e.Graphics, text ?? "", f, ClientRectangle, Theme.Text, Ux.C);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) delay.Dispose();
+            if (disposing) { Motion.Cancel(this); delay.Dispose(); }
             base.Dispose(disposing);
         }
     }

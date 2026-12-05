@@ -540,6 +540,10 @@ namespace Blend
             Font fTitle, fHead, fBody, fSmall, fBold, fGlyph, fNav;
             string hover, pressed, drag, listening, warning, searchQuery = "";
             readonly Dictionary<string, float> toggleT = new Dictionary<string, float>();
+            readonly Dictionary<string, float> segX = new Dictionary<string, float>();
+            readonly Dictionary<string, float> segW = new Dictionary<string, float>();
+            float navIndY = -1f, navHoverY, navHoverAlpha;
+            float rowHoverY, rowHoverH, rowHoverAlpha;
             Rectangle searchRect, clearRect;
             Keys pending;
             int contentHeight;
@@ -899,6 +903,11 @@ namespace Blend
                     Theme.Fill(g, pill, on ? Theme.AccentSoft : Theme.CardSoft, pill.Height / 2f);
                     TextRenderer.DrawText(g, badge, fSmall, pill, on ? Theme.Accent : Theme.Dim, Ux.C);
                 }
+                if (rowHoverAlpha > 0.01f && rowHoverH > 1f)
+                {
+                    var rhR = new RectangleF(ca.X + S(24), rowHoverY - sc.Value, ca.Width - S(48), rowHoverH);
+                    Theme.Fill(g, rhR, Color.FromArgb((int)Math.Round(255 * rowHoverAlpha), Theme.CardHi), S(8));
+                }
                 foreach (var p in placed)
                     if (p.At.Bottom >= ca.Y && p.At.Top <= Height) DrawRow(g, p.Row, p.At);
 
@@ -919,17 +928,26 @@ namespace Blend
                 }
                 Logo.Draw(g, new RectangleF(S(16), S(16), S(28), S(28)));
                 TextRenderer.DrawText(g, "Settings", fTitle, new Rectangle(S(54), S(16), area.X - S(58), S(28)), Theme.Text, Ux.L);
+                // Smoothly sliding sidebar selection indicator & hover pill
+                if (!searching && hits.TryGetValue("nav:" + Page, out var selNavR))
+                {
+                    if (navIndY < 0f) navIndY = selNavR.Y;
+                    else if (Math.Abs(navIndY - selNavR.Y) > 0.5f)
+                        Motion.To(this, "navInd", navIndY, selNavR.Y, Motion.SlideMs, v => { navIndY = v; Invalidate(); }, Motion.EaseInOut);
+                    var indR = new RectangleF(selNavR.X, navIndY, selNavR.Width, selNavR.Height);
+                    Theme.Fill(g, indR, Theme.AccentSoft, S(8));
+                    Theme.DrawTopHighlight(g, indR, S(8));
+                    Theme.FillAccent(g, new RectangleF(indR.X, indR.Y + S(9), S(3), indR.Height - S(18)), S(1.5f), topHighlight: false);
+                }
+                if (navHoverAlpha > 0.01f && hits.TryGetValue("nav:" + PageNames[0].Key, out var anyNavR))
+                {
+                    var nhR = new RectangleF(anyNavR.X, navHoverY, anyNavR.Width, anyNavR.Height);
+                    Theme.Fill(g, nhR, Color.FromArgb((int)Math.Round(255 * navHoverAlpha), Theme.CardHi), S(8));
+                }
                 foreach (var page in PageNames)
                 {
                     var r = hits["nav:" + page.Key];
                     bool sel = !searching && Page == page.Key;
-                    if (sel)
-                    {
-                        Theme.Fill(g, r, Theme.AccentSoft, S(8));
-                        Theme.DrawTopHighlight(g, r, S(8));
-                        Theme.FillAccent(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), S(1.5f), topHighlight: false);
-                    }
-                    else if (hover == "nav:" + page.Key) Theme.Fill(g, r, Theme.CardHi, S(8));
                     TextRenderer.DrawText(g, page.Value, fNav, new Rectangle(r.X + S(14), r.Y, r.Width - S(18), r.Height), sel ? Theme.Text : Theme.Sub, Ux.L);
                 }
                 TextRenderer.DrawText(g, "Blend " + DisplayVersion, fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
@@ -983,7 +1001,7 @@ namespace Blend
                     {
                         bool needsSetup = r.Key == "discordrpc" && !f.DiscordConfigured;
                         bool off = r.Off != null && r.Off();
-                        if (hover == r.Key) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
+                        if (hover == r.Key && rowHoverAlpha <= 0.01f) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
                         int rightW = needsSetup ? S(110) : S(60);
                         var text = new Rectangle(label.X, at.Y + (r.Hint != null ? S(6) : 0), label.Width - rightW, r.Hint != null ? S(22) : at.Height);
                         TextRenderer.DrawText(g, r.Label, fBody, text, off ? Theme.Dim : needsSetup ? Theme.Sub : Theme.Text, Ux.L);
@@ -1005,13 +1023,30 @@ namespace Blend
                         TextRenderer.DrawText(g, r.Label, fBody, label, Theme.Sub, Ux.L);
                         var all = r.Options.Select(o => hits[r.Key + ":" + o.Key]).Aggregate(Rectangle.Union);
                         Theme.Fill(g, Rectangle.Inflate(all, S(2), S(2)), Theme.CardSoft, S(10));
+                        string curVal = r.Value();
+                        Rectangle activeBox = Rectangle.Empty;
                         foreach (var o in r.Options)
                         {
                             string key = r.Key + ":" + o.Key;
                             var box = hits[key];
-                            bool on = r.Value() == o.Key;
-                            if (on) Theme.FillAccent(g, box, S(8), topHighlight: true);
+                            if (curVal == o.Key) activeBox = box;
                             else if (hover == key) Theme.Fill(g, box, Theme.CardHi, S(8));
+                        }
+                        if (!activeBox.IsEmpty)
+                        {
+                            if (!segX.TryGetValue(r.Key, out float sx)) { sx = activeBox.X; segX[r.Key] = sx; }
+                            if (!segW.TryGetValue(r.Key, out float sw)) { sw = activeBox.Width; segW[r.Key] = sw; }
+                            if (Math.Abs(sx - activeBox.X) > 0.5f)
+                                Motion.To(this, "segx:" + r.Key, sx, activeBox.X, Motion.SlideMs, v => { segX[r.Key] = v; Invalidate(); }, Motion.EaseInOut);
+                            if (Math.Abs(sw - activeBox.Width) > 0.5f)
+                                Motion.To(this, "segw:" + r.Key, sw, activeBox.Width, Motion.SlideMs, v => { segW[r.Key] = v; Invalidate(); }, Motion.EaseInOut);
+                            Theme.FillAccent(g, new RectangleF(segX[r.Key], activeBox.Y, segW[r.Key], activeBox.Height), S(8), topHighlight: true);
+                        }
+                        foreach (var o in r.Options)
+                        {
+                            string key = r.Key + ":" + o.Key;
+                            var box = hits[key];
+                            bool on = curVal == o.Key;
                             TextRenderer.DrawText(g, o.Value, fBold, box, on ? Theme.Ink : Theme.Sub, Ux.C);
                         }
                         break;
@@ -1284,15 +1319,48 @@ namespace Blend
                 Invalidate();
             }
 
+            void UpdateHoverMotion(string h)
+            {
+                bool onNav = h != null && h.StartsWith("nav:") && (h.Substring(4) != Page || !string.IsNullOrEmpty(searchQuery)) && hits.TryGetValue(h, out var nr);
+                if (onNav && hits.TryGetValue(h, out nr))
+                {
+                    if (navHoverAlpha < 0.05f) navHoverY = nr.Y;
+                    else Motion.To(this, "nhy", navHoverY, nr.Y, Motion.HoverMs, v => { navHoverY = v; Invalidate(); }, Motion.EaseOut);
+                    Motion.To(this, "nha", navHoverAlpha, 1f, Motion.HoverMs, v => { navHoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+                }
+                else
+                {
+                    Motion.To(this, "nha", navHoverAlpha, 0f, Motion.HoverMs, v => { navHoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+                }
+
+                var swRow = h != null ? placed.FirstOrDefault(p => p.Row.Kind == RowKind.Switch && p.Row.Key == h) : null;
+                if (swRow != null && hits.TryGetValue(h, out var sr))
+                {
+                    float targetY = sr.Y + sc.Value;
+                    float targetH = sr.Height;
+                    if (rowHoverAlpha < 0.05f) { rowHoverY = targetY; rowHoverH = targetH; }
+                    else
+                    {
+                        Motion.To(this, "rhy", rowHoverY, targetY, Motion.HoverMs, v => { rowHoverY = v; Invalidate(); }, Motion.EaseOut);
+                        Motion.To(this, "rhh", rowHoverH, targetH, Motion.HoverMs, v => { rowHoverH = v; Invalidate(); }, Motion.EaseOut);
+                    }
+                    Motion.To(this, "rha", rowHoverAlpha, 1f, Motion.HoverMs, v => { rowHoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+                }
+                else
+                {
+                    Motion.To(this, "rha", rowHoverAlpha, 0f, Motion.HoverMs, v => { rowHoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+                }
+            }
+
             protected override void OnMouseMove(MouseEventArgs e)
             {
                 base.OnMouseMove(e);
                 if (drag != null) { Drag(e.X); return; }
-                if (sc.MouseMove(e)) { if (hover != null) { hover = null; Invalidate(); } Cursor = Cursors.Default; return; }
+                if (sc.MouseMove(e)) { if (hover != null) { hover = null; UpdateHoverMotion(null); Invalidate(); } Cursor = Cursors.Default; return; }
                 string h = HitAt(e.Location);
                 Cursor want = h != null ? Cursors.Hand : (searchRect.Contains(e.Location) ? Cursors.IBeam : Cursors.Default);
                 if (Cursor != want) Cursor = want;
-                if (h != hover) { hover = h; Invalidate(); }
+                if (h != hover) { hover = h; UpdateHoverMotion(h); Invalidate(); }
             }
 
             protected override void OnMouseUp(MouseEventArgs e)
@@ -1313,7 +1381,7 @@ namespace Blend
                 if (!Capture && drag != null) { var k = drag; drag = null; Log.Safe(() => f.SetValue(k, f.Sliders[k].Get())); }
             }
 
-            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != null) { hover = null; Invalidate(); } }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover != null) { hover = null; UpdateHoverMotion(null); Invalidate(); } }
 
             // the wheel scrolls the page (it never reaches the player's volume from here)
             protected override void OnMouseWheel(MouseEventArgs e)

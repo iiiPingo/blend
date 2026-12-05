@@ -435,7 +435,8 @@ namespace Blend
                 if (shortSkip) Button(g, "skip", Theme.GSkip, fIcon, false);
                 else
                 {
-                    Theme.Fill(g, skip, pressed == "skip" ? Theme.CardHover : hover == "skip" ? Theme.CardHi : Theme.Card, skip.Height / 2f);
+                    Theme.Fill(g, skip, pressed == "skip" ? Theme.CardPress : hover == "skip" ? Theme.CardHi : Theme.Card, skip.Height / 2f);
+                    Theme.DrawTopHighlight(g, skip, skip.Height / 2f);
                     Outline(g, skip, Theme.Hairline);
                     TextRenderer.DrawText(g, ActiveSkip == SkipKind.Outro ? "Skip outro" : "Skip intro", fSmall, skip, Theme.Text, Ux.C);
                 }
@@ -491,7 +492,8 @@ namespace Blend
             bool aOn = Anime4K != Anime4KMode.Off;
             if (hits.TryGetValue("anime4k", out var ar))
             {
-                Theme.Fill(g, ar, hover == "anime4k" ? Theme.CardHi : Theme.Card, ar.Height / 2f);
+                Theme.Fill(g, ar, pressed == "anime4k" ? Theme.CardPress : hover == "anime4k" ? Theme.CardHi : Theme.Card, ar.Height / 2f);
+                Theme.DrawTopHighlight(g, ar, ar.Height / 2f);
                 Outline(g, ar, aOn && !Comparing ? Theme.Accent : Theme.Hairline);
                 Theme.Disc(g, new PointF(ar.X + S(14), ar.Y + ar.Height / 2f), S(3.5f), aOn ? (Comparing ? Theme.Sub : Theme.Accent) : Theme.Dim);
                 var lab = new Rectangle(ar.X + S(24), ar.Y, ar.Width - S(34), ar.Height);
@@ -567,8 +569,9 @@ namespace Blend
             if (!hits.TryGetValue(key, out var r)) return;
             bool hot = enabled && (hover == key || pressed == key);
             Color bg = !enabled ? Theme.CardSoft : warn ? Color.FromArgb(hot ? 82 : 48, Theme.Red) : active ? Theme.AccentSoft
-                : pressed == key ? Theme.CardHover : hot ? Theme.CardHi : Theme.Card;
+                : pressed == key ? Theme.CardPress : hot ? Theme.CardHi : Theme.Card;
             Theme.Fill(g, r, bg, r.Height / 2f);
+            if (enabled) Theme.DrawTopHighlight(g, r, r.Height / 2f);
             Outline(g, r, !enabled ? Theme.Border : warn ? Theme.Red : active ? Theme.Accent : Theme.Hairline);
             TextRenderer.DrawText(g, text, fSmall, r, !enabled ? Theme.Dim : warn ? Theme.Red : active ? Theme.Accent : Theme.Text, Ux.C);
         }
@@ -619,7 +622,7 @@ namespace Blend
             var r = hits[key];
             var inner = Rectangle.Inflate(r, -S(2), -S(2));
             if (active) Theme.Fill(g, inner, Theme.AccentSoft, S(8));
-            else if (enabled && (hover == key || pressed == key)) Theme.Fill(g, inner, pressed == key ? Theme.CardHover : Theme.CardHi, S(8));
+            else if (enabled && (hover == key || pressed == key)) Theme.Fill(g, inner, pressed == key ? Theme.CardPress : Theme.CardHi, S(8));
             Color c = !enabled ? Theme.Dim : active ? Theme.Accent : hover == key ? Theme.Text : Theme.Sub;
             if (key == "play") c = Theme.Text;
             Theme.Glyph(g, glyph, f, inner, c);

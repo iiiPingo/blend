@@ -627,7 +627,7 @@ namespace Blend
             if (!overlaysReady || closing || WindowState == FormWindowState.Minimized) return;
             var screenClient = RectangleToScreen(ClientRectangle);
             OverlayLayout(screenClient, s, out var t, out var b);
-            if (topWin.Bounds != t) topWin.Bounds = t;
+            topWin.SetTargetBounds(t);
             if (topProgressWin != null && !topProgressWin.IsDisposed)
             {
                 var stripRect = new Rectangle(t.X, t.Y, t.Width, Math.Max(2, S(2)));
@@ -635,7 +635,9 @@ namespace Blend
             }
             if (!barDocked)
             {
-                if (barWin.Bounds != b) { barWin.Bounds = b; FollowQueueButton(); }
+                bool changed = barWin.Bounds != b;
+                barWin.SetTargetBounds(b);
+                if (changed) FollowQueueButton();
             }
             else
             {
