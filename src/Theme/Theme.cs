@@ -289,7 +289,7 @@ namespace Blend
                     foreach (var v in gradCache.Values) v.Dispose();
                     gradCache.Clear();
                 }
-                b = new LinearGradientBrush(new RectangleF(0, 0, 1, ih), top, bottom, LinearGradientMode.Vertical)
+                b = new LinearGradientBrush(new PointF(0, 0), new PointF(0, ih), top, bottom)
                 {
                     WrapMode = WrapMode.TileFlipXY,
                 };
