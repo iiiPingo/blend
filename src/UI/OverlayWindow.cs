@@ -11,15 +11,7 @@ namespace Blend
         float DpiScale { get; }
         float CornerRadiusPx { get; }
         void PaintLayered(Graphics g, bool floating);
-        void RouteMouseMove(MouseEventArgs e);
-        void RouteMouseDown(MouseEventArgs e);
-        void RouteMouseUp(MouseEventArgs e);
-        void RouteMouseLeave();
-        void RouteMouseWheel(MouseEventArgs e);
-        void RouteCaptureChanged(bool hasCapture);
         event Action LayeredInvalidated;
-        event Action<Cursor> LayeredCursorChanged;
-        event Action<bool> LayeredCaptureRequested;
     }
 
     // A floating HUD bar over libmpv's surface, composited via 32-bit premultiplied per-pixel alpha
@@ -65,10 +57,11 @@ namespace Blend
             {
                 layeredContent.IsLayeredHosted = true;
                 layeredContent.LayeredInvalidated += OnContentInvalidated;
-                layeredContent.LayeredCursorChanged += c => { if (!IsDisposed && Cursor != c) Cursor = c ?? Cursors.Default; };
-                layeredContent.LayeredCaptureRequested += cap => { if (!IsDisposed && IsHandleCreated && Capture != cap) Capture = cap; };
             }
 
+            // The content stays a docked child even though only the layered bitmap is seen: the sprite's alpha
+            // decides whether this window is hit at all, then Windows hands the mouse to the child under it.
+            // So the content takes its own input, and nothing is forwarded from here.
             content.Dock = DockStyle.Fill;
             Controls.Add(content);
         }
@@ -308,49 +301,6 @@ namespace Blend
                     }
                 }, allowHidden: true);
             }
-        }
-
-        // Route mouse, wheel, and capture events cleanly to layered-hosted content (ULW sprite hits top-level HWND)
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (layeredContent != null && Controls.Contains(content))
-                layeredContent.RouteMouseMove(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (layeredContent != null && Controls.Contains(content))
-                layeredContent.RouteMouseDown(e);
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            if (layeredContent != null && Controls.Contains(content))
-                layeredContent.RouteMouseUp(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (layeredContent != null && Controls.Contains(content))
-                layeredContent.RouteMouseLeave();
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            base.OnMouseWheel(e);
-            if (layeredContent != null && Controls.Contains(content))
-                layeredContent.RouteMouseWheel(e);
-        }
-
-        protected override void OnMouseCaptureChanged(EventArgs e)
-        {
-            base.OnMouseCaptureChanged(e);
-            if (layeredContent != null && Controls.Contains(content))
-                layeredContent.RouteCaptureChanged(Capture);
         }
 
         protected override void WndProc(ref Message m)

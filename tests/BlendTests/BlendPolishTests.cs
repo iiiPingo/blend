@@ -22,7 +22,9 @@ namespace Blend
                     m.HoverRowForTest(0); Pump(250);
                     Ok(Math.Abs(m.HoverPillYForTest - m.RowTopForTest(0)) < 0.5f && m.HoverPillAlphaForTest > 0.95f,
                         "hover pill fades in on the first row without gliding in from nowhere");
-                    m.HoverRowForTest(4); Pump(25);
+                    m.HoverRowForTest(4);
+                    // the first timer tick can land late on a busy machine: wait for movement, not for a fixed time
+                    for (int i = 0; i < 40 && m.HoverPillYForTest <= m.RowTopForTest(0) + 1f; i++) Pump(5);
                     float mid = m.HoverPillYForTest;
                     Ok(mid > m.RowTopForTest(0) + 1f && mid < m.RowTopForTest(4) - 1f, "hover pill glides between rows instead of snapping (y=" + mid.ToString("F1") + ")");
                     Pump(900);
@@ -37,7 +39,8 @@ namespace Blend
                 using (var qp = new QueuePopup(1f, q, () => true, () => { }))
                 {
                     qp.HoverKeyForTest("play:0"); Pump(250);
-                    qp.HoverKeyForTest("play:2"); Pump(25);
+                    qp.HoverKeyForTest("play:2");
+                    for (int i = 0; i < 40 && qp.HoverRowYForTest <= 1f; i++) Pump(5);
                     float qy = qp.HoverRowYForTest;
                     Ok(qy > 1f && qy < 119f, "queue hover pill glides toward the hovered row (y=" + qy.ToString("F1") + ")");
                     Pump(900);
@@ -74,9 +77,120 @@ namespace Blend
             }
         }
 
+        // The floating bars take real mouse input: Windows hit-tests the layered sprite, then hands the mouse to the
+        // docked bar control under it. Messages go to whatever WindowFromPoint names, as a real click would.
+        static void OverlayInput_()
+        {
+            var prevAnim = Motion.AnimationsEnabledOverride;
+            try
+            {
+                Motion.AnimationsEnabledOverride = false;
+                var area = new Rectangle(20, 20, 1160, 520);        // wide enough for the full dock, volume slider included
+                using (var host = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = area })
+                {
+                    var top = new TopBar(1f) { Title = "Show - 01" };
+                    var bar = new BottomBar(1f) { HasFile = true, Duration = 1000, Position = 100 };
+                    using (var topWin = new OverlayWindow(top, false, 1.0, slideDir: -1, slidePx: 10))
+                    using (var barWin = new OverlayWindow(bar, true, 1.0, slideDir: 1, slidePx: 12))
+                    {
+                        host.Show();
+                        topWin.SetVideoBounds(area); barWin.SetVideoBounds(area);
+                        topWin.SetTargetBounds(new Rectangle(area.X, area.Y, area.Width, 44));
+                        barWin.SetTargetBounds(new Rectangle(area.X + 20, area.Bottom - BottomBar.BarHeight - 14, area.Width - 40, BottomBar.BarHeight));
+                        topWin.SetShown(host, true, true); barWin.SetShown(host, true, true);
+                        Pump(80);
+
+                        foreach (var w in new Control[] { topWin, barWin, top, bar })
+                            Ok((OverlayExStyle(w.Handle, -20) & Surface.WS_EX_TRANSPARENT) == 0, "a visible " + w.GetType().Name + " is not WS_EX_TRANSPARENT");
+
+                        // ---- top bar: every button, then empty-space drag, double click and right click
+                        var got = new List<string>();
+                        top.PinToggle += () => got.Add("pin"); top.CastScreen += () => got.Add("cast");
+                        top.EditVideo += () => got.Add("edit"); top.OpenSettings += () => got.Add("settings");
+                        top.Minimize += () => got.Add("min"); top.MaximizeToggle += () => got.Add("max");
+                        top.CloseWindow += () => got.Add("close");
+                        foreach (var key in new[] { "pin", "cast", "edit", "settings", "min", "max", "close" })
+                        {
+                            got.Clear();
+                            var c = Middle(top.Hits[key]);
+                            var target = MouseTarget(top, c);
+                            Eq(top.Handle, target, "the mouse over the top bar's " + key + " button reaches the top bar");
+                            Mouse(target, 0x200, c); Mouse(target, 0x201, c); Mouse(target, 0x202, c);
+                            Eq(key, string.Join(",", got), "clicking the top bar's " + key + " button works");
+                        }
+                        var empty = Middle(top.TitleRect);
+                        Eq(top.Handle, MouseTarget(top, empty), "empty top bar space takes the mouse");
+                        int drag = 0; top.SizeMove += code => drag = code;
+                        Mouse(top.Handle, 0x201, empty); Mouse(top.Handle, 0x200, new Point(empty.X + 30, empty.Y + 6));
+                        Eq(Native.HTCAPTION, drag, "dragging empty top bar space moves the window");
+                        Mouse(top.Handle, 0x202, empty);
+                        got.Clear(); Mouse(top.Handle, 0x203, empty); Mouse(top.Handle, 0x202, empty);
+                        Eq("max", string.Join(",", got), "double clicking empty top bar space maximizes");
+                        Point menuAt = Point.Empty; top.SystemMenu += pt => menuAt = pt;
+                        Mouse(top.Handle, 0x204, empty); Mouse(top.Handle, 0x205, empty);
+                        Eq(top.PointToScreen(empty), menuAt, "right clicking empty top bar space opens the system menu there");
+
+                        // ---- bottom dock: every button on its own rect, the seek bar and the volume slider
+                        string down = null; bar.Pressed += k => down = k;
+                        int plays = 0, fulls = 0, mutes = 0, volume = -1;
+                        double seekFrom = -1, seekTo = -1;
+                        bar.PlayPause += () => plays++; bar.FullscreenToggle += () => fulls++; bar.MuteToggle += () => mutes++;
+                        bar.SeekStart += f => seekFrom = f; bar.SeekEnd += f => seekTo = f; bar.VolumeChange += v => volume = v;
+                        foreach (var key in bar.Hits.Keys.Where(k => k != "seek" && k != "volume" && k != "time").ToList())
+                        {
+                            down = null;
+                            var c = Middle(bar.Hits[key]);
+                            var target = MouseTarget(bar, c);
+                            Eq(bar.Handle, target, "the mouse over the dock's " + key + " button reaches the dock");
+                            Mouse(target, 0x200, c); Mouse(target, 0x201, c); Mouse(target, 0x202, c);
+                            Eq(key, down, "pressing the dock's " + key + " button lands on it");
+                        }
+                        Ok(plays == 1 && fulls == 1 && mutes == 1, "dock clicks run their actions (play " + plays + ", full " + fulls + ", mute " + mutes + ")");
+                        var sr = bar.SeekRect;
+                        var quarter = new Point(sr.X + sr.Width / 4, sr.Y + sr.Height / 2);
+                        var half = new Point(sr.X + sr.Width / 2, quarter.Y);
+                        Eq(bar.Handle, MouseTarget(bar, quarter), "the mouse over the seek bar reaches the dock");
+                        Mouse(bar.Handle, 0x201, quarter); Mouse(bar.Handle, 0x200, half); Mouse(bar.Handle, 0x202, half);
+                        Ok(Math.Abs(seekFrom - 0.25) < 0.02 && Math.Abs(seekTo - 0.5) < 0.02, "seek bar press and drag follow the mouse (" + seekFrom.ToString("F3") + " to " + seekTo.ToString("F3") + ")");
+                        Ok(bar.Shows("volume"), "the full-width dock shows the volume slider");
+                        var vol = Middle(bar.Hits["volume"]);
+                        Mouse(bar.Handle, 0x201, vol); Mouse(bar.Handle, 0x202, vol);
+                        Ok(volume >= 70 && volume <= 80, "clicking the middle of the volume slider sets about 75% (got " + volume + ")");
+
+                        // ---- clear corners and hidden bars let the mouse through
+                        Ok(MouseTarget(bar, new Point(0, 0)) != bar.Handle, "the dock's clear rounded corner is click-through");
+                        var play = Middle(bar.Hits["play"]);
+                        var playScreen = bar.PointToScreen(play);
+                        topWin.SetShown(host, false, true); barWin.SetShown(host, false, true);
+                        Pump(40);
+                        Eq(host.Handle, Native.WindowFromPoint(playScreen), "a hidden dock leaves the mouse to the window below");
+                    }
+                }
+            }
+            finally
+            {
+                Motion.AnimationsEnabledOverride = prevAnim;
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        static extern int OverlayExStyle(IntPtr h, int index);
+
+        static Point Middle(Rectangle r) => new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
+
+        static IntPtr MouseTarget(Control c, Point client) => Native.WindowFromPoint(c.PointToScreen(client));
+
+        static void Mouse(IntPtr h, int msg, Point p)
+        {
+            int buttons = msg == 0x204 ? 2 : msg == 0x202 || msg == 0x205 ? 0 : 1;
+            if (msg == 0x200 && Control.FromHandle(h)?.Capture != true) buttons = 0;
+            Native.SendMessage(h, msg, (IntPtr)buttons, (IntPtr)((p.Y << 16) | (p.X & 0xFFFF)));
+        }
+
         static void BlendPolish_()
         {
             PopupGlide_();
+            if (OnHiddenDesktop) OverlayInput_();
             // ---- Quintic & S-curve easing bounds and monotonicity
             Ok(Math.Abs(Motion.EaseOutQuint(0f)) < 1e-6f, "EaseOutQuint(0) == 0");
             Ok(Math.Abs(Motion.EaseOutQuint(1f) - 1f) < 1e-6f, "EaseOutQuint(1) == 1");

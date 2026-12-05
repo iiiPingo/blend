@@ -797,7 +797,7 @@ namespace Blend
             int NoteHeight(string text, int width, Font font = null) =>
                 TextRenderer.MeasureText(text ?? "", font ?? fSmall, new Size(Math.Max(S(80), width - S(32)), int.MaxValue), NoteFlags).Height + S(8);
 
-            const TextFormatFlags NoteFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
+            const TextFormatFlags NoteFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform;
 
             void DoLayout()
             {
@@ -1106,7 +1106,7 @@ namespace Blend
                         Theme.Stroke(g, new RectangleF(pathBox.X + 0.5f, pathBox.Y + 0.5f, pathBox.Width - 1, pathBox.Height - 1),
                             Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
                         const TextFormatFlags PathFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                            TextFormatFlags.NoPrefix | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
+                            TextFormatFlags.NoPrefix | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform;
                         TextRenderer.DrawText(g, r.Value() ?? "", fSmall, new Rectangle(pathBox.X + S(10), pathBox.Y, Math.Max(0, pathBox.Width - S(20)), pathBox.Height), Theme.Sub, PathFlags);
                         Box(g, cBox, hover == ck || pressed == ck ? Theme.CardHover : Theme.CardHi, S(7));
                         TextRenderer.DrawText(g, "Change", fBold, cBox, Theme.Text, Ux.C);

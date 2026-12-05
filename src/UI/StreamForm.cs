@@ -175,7 +175,7 @@ namespace Blend
             const TextFormatFlags TitleWrapFlags =
                 TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
-                TextFormatFlags.PreserveGraphicsClipping;
+                TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform;
 
             const TextFormatFlags TitleMeasureFlags =
                 TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak |
@@ -184,12 +184,12 @@ namespace Blend
             const TextFormatFlags SingleClipL =
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
                 TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
-                TextFormatFlags.PreserveGraphicsClipping;
+                TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform;
 
             const TextFormatFlags SingleClipR =
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
                 TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
-                TextFormatFlags.PreserveGraphicsClipping;
+                TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform;
 
             readonly StreamForm f;
             float s;

@@ -27,8 +27,6 @@ namespace Blend
         public float CornerRadiusPx => 0f;
 
         public event Action LayeredInvalidated;
-        public event Action<Cursor> LayeredCursorChanged;
-        public event Action<bool> LayeredCaptureRequested;
 
         public string Title;                        // null = no video
         public bool Pinned, Mini, Maximized, Fullscreen, StopAfterCurrent;
@@ -59,20 +57,6 @@ namespace Blend
             base.OnInvalidated(e);
             LayeredInvalidated?.Invoke();
         }
-
-        void SetTopCursor(Cursor c)
-        {
-            if (Cursor != c) Cursor = c;
-            if (IsLayeredHosted) LayeredCursorChanged?.Invoke(c);
-        }
-
-        void SetTopCapture(bool cap)
-        {
-            if (IsLayeredHosted) LayeredCaptureRequested?.Invoke(cap);
-            else Capture = cap;
-        }
-
-        Control ScreenAnchorControl => IsLayeredHosted && Parent != null ? Parent : (Control)this;
 
         void BuildFonts()
         {
@@ -558,50 +542,40 @@ namespace Blend
             return p.X < S(8) ? Native.HTTOPLEFT : p.X >= Width - S(8) ? Native.HTTOPRIGHT : Native.HTTOP;
         }
 
-        public void RouteMouseMove(MouseEventArgs e) => HandleMouseMove(e);
-        public void RouteMouseDown(MouseEventArgs e) => HandleMouseDown(e);
-        public void RouteMouseUp(MouseEventArgs e) => HandleMouseUp(e);
-        public void RouteMouseLeave() => HandleMouseLeave();
-        public void RouteMouseWheel(MouseEventArgs e) { }
-        public void RouteCaptureChanged(bool hasCapture) { if (!hasCapture) captionDown = false; }
-
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (!IsLayeredHosted) HandleMouseMove(e); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (!IsLayeredHosted) HandleMouseLeave(); }
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!IsLayeredHosted) HandleMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (!IsLayeredHosted) HandleMouseUp(e); }
-        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!IsLayeredHosted && !Capture) captionDown = false; }
-
-        void HandleMouseMove(MouseEventArgs e)
+        protected override void OnMouseMove(MouseEventArgs e)
         {
+            base.OnMouseMove(e);
             if (captionDown)
             {
                 if (Math.Abs(e.X - captionOrigin.X) > 3 || Math.Abs(e.Y - captionOrigin.Y) > 3)
                 {
                     captionDown = false;
-                    SetTopCapture(false);
+                    Capture = false;
                     if (!Fullscreen) SizeMove?.Invoke(Native.HTCAPTION);
                 }
                 return;
             }
             int edge = EdgeAt(e.Location);
             string h = edge != 0 ? null : HitAt(e.Location);
-            SetTopCursor(edge == Native.HTTOPLEFT ? Cursors.SizeNWSE : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW : edge == Native.HTTOP ? Cursors.SizeNS : h != null ? Cursors.Hand : Cursors.Default);
+            Cursor = edge == Native.HTTOPLEFT ? Cursors.SizeNWSE : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW : edge == Native.HTTOP ? Cursors.SizeNS : h != null ? Cursors.Hand : Cursors.Default;
             if (h != hover)
             {
                 SetHoverKey(h);
                 Invalidate();
-                if (h != null) hint.Point(ScreenAnchorControl, hits[h], Tip(h), false); else hint.Cancel();
+                if (h != null) hint.Point(this, hits[h], Tip(h), false); else hint.Cancel();
             }
         }
 
-        void HandleMouseLeave()
+        protected override void OnMouseLeave(EventArgs e)
         {
+            base.OnMouseLeave(e);
             hint.Cancel();
             if (hover != null) { SetHoverKey(null); Invalidate(); }
         }
 
-        void HandleMouseDown(MouseEventArgs e)
+        protected override void OnMouseDown(MouseEventArgs e)
         {
+            base.OnMouseDown(e);
             hint.Cancel();
             int edge = EdgeAt(e.Location);
             string h = edge != 0 ? null : HitAt(e.Location);
@@ -609,7 +583,7 @@ namespace Blend
             if (e.Button == MouseButtons.Right)
             {
                 if (h == "pin") PinMenu?.Invoke(hits["pin"]);
-                else if (h == null) SystemMenu?.Invoke(ScreenAnchorControl.PointToScreen(e.Location));
+                else if (h == null) SystemMenu?.Invoke(PointToScreen(e.Location));
                 return;
             }
             if (e.Button != MouseButtons.Left) return;
@@ -618,7 +592,7 @@ namespace Blend
             {
                 if (Fullscreen) return;
                 if (e.Clicks >= 2) { if (!Mini) MaximizeToggle?.Invoke(); }
-                else { captionDown = true; captionOrigin = e.Location; SetTopCapture(true); }
+                else { captionDown = true; captionOrigin = e.Location; Capture = true; }
                 return;
             }
             pressed = h;
@@ -626,9 +600,10 @@ namespace Blend
             Invalidate();
         }
 
-        void HandleMouseUp(MouseEventArgs e)
+        protected override void OnMouseUp(MouseEventArgs e)
         {
-            if (captionDown) { captionDown = false; SetTopCapture(false); return; }
+            base.OnMouseUp(e);
+            if (captionDown) { captionDown = false; Capture = false; return; }
             string was = pressed;
             pressed = null;
             AnimateBtnPress(was, 0f);
@@ -646,6 +621,12 @@ namespace Blend
                 case "max": MaximizeToggle?.Invoke(); break;
                 case "close": CloseWindow?.Invoke(); break;
             }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture) captionDown = false;
         }
 
         public void Calm()

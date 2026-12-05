@@ -27,15 +27,12 @@ namespace Blend
         double seekFrac;
         float seekHotT, ghostFrac, volHoverT;
         bool hasGhostPos;
-        bool layeredCapture;
 
         public bool IsLayeredHosted { get; set; }
         public float DpiScale => s;
         public float CornerRadiusPx => !IsLayeredHosted ? 0f : (Width < S(520) ? S(14f) : S(18f));
 
         public event Action LayeredInvalidated;
-        public event Action<Cursor> LayeredCursorChanged;
-        public event Action<bool> LayeredCaptureRequested;
 
         // what the bar shows (set by the window, then Invalidate)
         public double Position, Duration, Volume = 100, Speed = 1;
@@ -111,19 +108,6 @@ namespace Blend
         {
             base.OnInvalidated(e);
             LayeredInvalidated?.Invoke();
-        }
-
-        void SetBarCursor(Cursor c)
-        {
-            if (Cursor != c) Cursor = c;
-            if (IsLayeredHosted) LayeredCursorChanged?.Invoke(c);
-        }
-
-        void SetBarCapture(bool cap)
-        {
-            layeredCapture = cap;
-            if (IsLayeredHosted) LayeredCaptureRequested?.Invoke(cap);
-            else Capture = cap;
         }
 
         void BuildFonts()
@@ -881,24 +865,9 @@ namespace Blend
             }
         }
 
-        public void RouteMouseMove(MouseEventArgs e) => HandleMouseMove(e);
-        public void RouteMouseDown(MouseEventArgs e) => HandleMouseDown(e);
-        public void RouteMouseUp(MouseEventArgs e) => HandleMouseUp(e);
-        public void RouteMouseLeave() => HandleMouseLeave();
-        public void RouteMouseWheel(MouseEventArgs e) => HandleMouseWheel(e);
-        public void RouteCaptureChanged(bool hasCapture) => HandleCaptureChanged(hasCapture);
-
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (!IsLayeredHosted) HandleMouseMove(e); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (!IsLayeredHosted) HandleMouseLeave(); }
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!IsLayeredHosted) HandleMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (!IsLayeredHosted) HandleMouseUp(e); }
-        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if (!IsLayeredHosted) HandleMouseWheel(e); }
-        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!IsLayeredHosted) HandleCaptureChanged(Capture); }
-
-        Control ScreenAnchorControl => IsLayeredHosted && Parent != null ? Parent : (Control)this;
-
-        void HandleMouseMove(MouseEventArgs e)
+        protected override void OnMouseMove(MouseEventArgs e)
         {
+            base.OnMouseMove(e);
             if (pressed == "seek") { hoverX = e.X; UpdateGhostTarget(e.X); SeekAt(e.X, false); UpdateSeekPreview(e.X); return; }
             if (pressed == "in" || pressed == "out") { hoverX = e.X; TrimAt(pressed == "in", e.X); return; }
             if (pressed == "volume") { VolumeAt(e.X); return; }
@@ -908,14 +877,15 @@ namespace Blend
             if (h != hover)
             {
                 SetHoverKey(h);
-                SetBarCursor((h == "in" || h == "out") ? Cursors.SizeWE : h != null && h != "time" ? Cursors.Hand : Cursors.Default);
+                Cursor = (h == "in" || h == "out") ? Cursors.SizeWE : h != null && h != "time" ? Cursors.Hand : Cursors.Default;
                 Invalidate();
-                if (h != null && pressed == null) hint.Point(ScreenAnchorControl, hits[h], Tip(h), true); else hint.Cancel();
+                if (h != null && pressed == null) hint.Point(this, hits[h], Tip(h), true); else hint.Cancel();
             }
         }
 
-        void HandleMouseLeave()
+        protected override void OnMouseLeave(EventArgs e)
         {
+            base.OnMouseLeave(e);
             hint.Cancel();
             preview.HidePreview();
             if (pressed == null && hover != null)
@@ -926,8 +896,9 @@ namespace Blend
             }
         }
 
-        void HandleMouseDown(MouseEventArgs e)
+        protected override void OnMouseDown(MouseEventArgs e)
         {
+            base.OnMouseDown(e);
             hint.Cancel();
             string h = HitAt(e.Location);
             Pressed?.Invoke(h);
@@ -940,7 +911,7 @@ namespace Blend
             pressed = h;
             AnimateBtnPress(h, 1f);
             AnimateSliderHovers();
-            SetBarCapture(true);
+            Capture = true;
             if (h == "seek")
             {
                 hoverX = e.X;
@@ -955,12 +926,13 @@ namespace Blend
             Invalidate();
         }
 
-        void HandleMouseUp(MouseEventArgs e)
+        protected override void OnMouseUp(MouseEventArgs e)
         {
+            base.OnMouseUp(e);
             string was = pressed;
             pressed = null;
             AnimateBtnPress(was, 0f);
-            SetBarCapture(false);
+            Capture = false;
             if (was == "seek") FinishSeek();
             if (was == "compare") CompareUp?.Invoke();
             if (was == "in" || was == "out") TrimDone?.Invoke();
@@ -969,9 +941,10 @@ namespace Blend
             Invalidate();
         }
 
-        void HandleCaptureChanged(bool hasCapture)
+        protected override void OnMouseCaptureChanged(EventArgs e)
         {
-            if (!hasCapture && pressed != null)
+            base.OnMouseCaptureChanged(e);
+            if (!Capture && pressed != null)
             {
                 string was = pressed;
                 pressed = null;
@@ -1023,8 +996,9 @@ namespace Blend
 
         readonly VolumeWheel wheel = new VolumeWheel();
 
-        void HandleMouseWheel(MouseEventArgs e)
+        protected override void OnMouseWheel(MouseEventArgs e)
         {
+            base.OnMouseWheel(e);
             if (!(HitAt(e.Location) is string h && (h == "volume" || h == "mute"))) return;
             int n = wheel.Notches(e.Delta);
             if (n == 0) return;
@@ -1072,8 +1046,7 @@ namespace Blend
 
         void UpdateSeekPreview(int mouseX)
         {
-            bool barVisible = IsLayeredHosted ? (Parent != null && Parent.Visible) : Visible;
-            if (!HasFile || Duration <= 0 || !barVisible) { preview.HidePreview(); return; }
+            if (!HasFile || Duration <= 0 || !Visible) { preview.HidePreview(); return; }
             double sec = Fraction(mouseX) * Duration;
             Image thumb = ShowSeekPreview ? SeekThumbProvider?.Invoke(sec) : null;
             preview.ShowAt(this, SeekRect, mouseX, sec, thumb);
