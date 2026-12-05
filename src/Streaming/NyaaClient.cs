@@ -11,7 +11,7 @@ using System.Xml.Linq;
 
 namespace Blend
 {
-    enum NyaaSort { Seeders, Newest, Size }
+    enum NyaaSort { Seeders, Downloads, Newest, Size }
     enum NyaaCategory { AnimeEnglish, All }
 
     sealed class NyaaItem
@@ -22,6 +22,7 @@ namespace Blend
         public string MagnetUri;
         public int Seeders;
         public int Leechers;
+        public int Downloads;
         public string SizeText;
         public long SizeBytes;
         public DateTime PubDateUtc;
@@ -29,12 +30,30 @@ namespace Blend
         public bool Remake;
         public string Resolution;
         public bool IsBatch;
+        public string EpisodeBadge;
+        public string Group;
     }
 
     // Minimal RSS 2.0 client for user-configured anime torrent feeds (defaults to feed.example; mirrors like mirror.example work too).
     sealed class NyaaClient : IDisposable
     {
         static readonly XNamespace Ns = "https://feed.example/xmlns/ext";
+
+        public const string GroupAll = "All";
+        public const string GroupFamous = "Famous";
+
+        public static readonly string[] FamousGroups =
+        {
+            "Erai-raws", "SubsPlease", "EMBER", "Judas", "ASW",
+            "ToonsHub", "Varyg", "MTBB", "Yameii", "HorribleSubs",
+        };
+
+        public static readonly string[] GroupDropdownPicks =
+        {
+            "Erai-raws", "SubsPlease", "EMBER", "Judas", "ASW", "ToonsHub", "Varyg",
+        };
+
+        static readonly HashSet<string> FamousGroupSet = new HashSet<string>(FamousGroups, StringComparer.OrdinalIgnoreCase);
 
         static readonly string[] DefaultTrackers =
         {
@@ -43,13 +62,19 @@ namespace Blend
             "udp://tracker.torrent.eu.org:451/announce",
         };
 
-        static readonly Regex Rx4K = new Regex(@"(?:^|[\s._\-\[\(])(2160p|4K|UHD)(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex Rx1080 = new Regex(@"(?:^|[\s._\-\[\(])1080p(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex Rx720 = new Regex(@"(?:^|[\s._\-\[\(])720p(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex Rx480 = new Regex(@"(?:^|[\s._\-\[\(])480p(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex Rx4K = new Regex(@"(?:^|[\s._\-\[\(])(2160p|4K|UHD|3840[x×]2160)(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex Rx1080 = new Regex(@"(?:^|[\s._\-\[\(])(1080p|1920[x×]1080)(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex Rx720 = new Regex(@"(?:^|[\s._\-\[\(])(720p|1280[x×]720)(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex Rx480 = new Regex(@"(?:^|[\s._\-\[\(])(480p|(?:848|854|720|640)[x×]480)(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxBatchWord = new Regex(@"\b(batch|complete|full\s*series|season\s*\d+|s\d{1,2}\s*complete)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxEpRange = new Regex(@"(?:^|[\s._\-\[\(])(?:ep\.?\s*)?(\d{1,3})\s*[-~]\s*(\d{1,3})(?=$|[\s._\-\]\)v])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxEpRange = new Regex(@"(?:^|[\s._\-\[\(])(?:ep\.?\s*|e)?(\d{1,3})\s*[-~]\s*(\d{1,3})(?=$|[\s._\-\]\)v])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxSize = new Regex(@"^\s*([\d.]+)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxGroup = new Regex(@"^\s*\[([^\[\]]{1,40})\]", RegexOptions.Compiled);
+        static readonly Regex RxSeasonEp = new Regex(@"(?:^|[\s._\-\[\(])S(\d{1,2})\s*[.\-_]?\s*E(\d{1,3}(?:v\d)?)(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxSeasonNum = new Regex(@"(?:^|[\s._\-\[\(])(?:Season\s*(\d{1,2})|S(\d{1,2})(?=[\s._\-\]\)]|$))", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDashEp = new Regex(@"(?:[-–—]\s*|Episode\s+|Ep\.?\s*|#)(\d{1,3}(?:v\d)?)(?=$|[\s._\-\]\(\)]|\.(?:mkv|mp4|avi|webm))", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxOva = new Regex(@"(?:^|[\s._\-\[\(])(OVA|OAD)(?=$|[\s._\-\]\)\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxMovie = new Regex(@"(?:^|[\s._\-\[\(])Movie(?=$|[\s._\-\]\)\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         readonly HttpClient http;
         public Func<string, CancellationToken, Task<string>> FetchOverride = null;
@@ -73,6 +98,27 @@ namespace Blend
             url = SetQueryParam(url, "c", cat);
             url = SetQueryParam(url, "f", trustedOnly ? "2" : "0");
             return url;
+        }
+
+        public static string BuildEffectiveQuery(string userQuery, string groupFilter)
+        {
+            string q = (userQuery ?? "").Trim();
+            if (q.Length == 0) return "";
+            if (IsIndividualGroup(groupFilter))
+            {
+                string grp = groupFilter.Trim();
+                if (q.IndexOf(grp, StringComparison.OrdinalIgnoreCase) < 0)
+                    return grp + " " + q;
+            }
+            return q;
+        }
+
+        public static bool IsIndividualGroup(string groupFilter)
+        {
+            if (string.IsNullOrWhiteSpace(groupFilter)) return false;
+            string g = groupFilter.Trim();
+            return !string.Equals(g, GroupAll, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(g, GroupFamous, StringComparison.OrdinalIgnoreCase);
         }
 
         static string SetQueryParam(string url, string key, string val)
@@ -101,16 +147,114 @@ namespace Blend
             return null;
         }
 
+        public static string ExtractGroup(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return null;
+            var m = RxGroup.Match(title);
+            if (!m.Success) return null;
+            string g = m.Groups[1].Value.Trim();
+            return g.Length > 0 ? g : null;
+        }
+
+        public static bool MatchesGroupFilter(NyaaItem item, string groupFilter)
+        {
+            if (item == null) return false;
+            if (string.IsNullOrWhiteSpace(groupFilter) || string.Equals(groupFilter.Trim(), GroupAll, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string g = !string.IsNullOrEmpty(item.Group) ? item.Group : ExtractGroup(item.Title);
+            if (string.IsNullOrEmpty(g)) return false;
+
+            string filter = groupFilter.Trim();
+            if (string.Equals(filter, GroupFamous, StringComparison.OrdinalIgnoreCase))
+                return FamousGroupSet.Contains(g);
+
+            return string.Equals(g, filter, StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool DetectBatch(string title)
         {
             if (string.IsNullOrWhiteSpace(title)) return false;
             if (RxBatchWord.IsMatch(title)) return true;
+            return TryMatchEpRange(title, out _, out _);
+        }
+
+        static bool TryMatchEpRange(string title, out string startStr, out string endStr)
+        {
+            startStr = endStr = null;
             foreach (Match m in RxEpRange.Matches(title))
             {
                 if (int.TryParse(m.Groups[1].Value, out int a) && int.TryParse(m.Groups[2].Value, out int b) && b > a && a >= 0 && b <= 999)
+                {
+                    startStr = m.Groups[1].Value;
+                    endStr = m.Groups[2].Value;
                     return true;
+                }
             }
             return false;
+        }
+
+        public static string ExtractEpisodeBadge(string title, bool isBatch = false)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return null;
+
+            // Remove leading [Group] tag so numbers inside group names don't confuse episode detection
+            string body = RxGroup.Replace(title, "").Trim();
+
+            if (TryMatchEpRange(body, out string rangeA, out string rangeB))
+                return "Batch " + rangeA + "-" + rangeB;
+
+            // Explicit S02E26 / S2E04v2
+            var mSe = RxSeasonEp.Match(body);
+            if (mSe.Success && int.TryParse(mSe.Groups[1].Value, out int sNum))
+            {
+                string ep = mSe.Groups[2].Value;
+                return sNum >= 2 ? "S" + sNum.ToString(CultureInfo.InvariantCulture) + " Ep " + ep : "Ep " + ep;
+            }
+
+            // Explicit "- 02", "- 04v2", "Episode 26", "Ep 12"
+            string epFound = null;
+            foreach (Match m in RxDashEp.Matches(body))
+            {
+                string val = m.Groups[1].Value;
+                // Skip if immediately followed by p/bit/fps (e.g. 1080p, 10bit)
+                int after = m.Index + m.Length;
+                if (after < body.Length)
+                {
+                    char c = char.ToLowerInvariant(body[after]);
+                    if (c == 'p' || c == 'b' || c == 'f' || c == 'x' || c == 'k') continue;
+                }
+                epFound = val;
+            }
+            if (!string.IsNullOrEmpty(epFound))
+            {
+                int season = 0;
+                var mSeason = RxSeasonNum.Match(body);
+                if (mSeason.Success)
+                {
+                    string sv = mSeason.Groups[1].Success ? mSeason.Groups[1].Value : mSeason.Groups[2].Value;
+                    int.TryParse(sv, out season);
+                }
+                return season >= 2
+                    ? "S" + season.ToString(CultureInfo.InvariantCulture) + " Ep " + epFound
+                    : "Ep " + epFound;
+            }
+
+            if (isBatch || RxBatchWord.IsMatch(body)) return "Batch";
+            if (RxOva.IsMatch(body)) return "OVA";
+            if (RxMovie.IsMatch(body)) return "Movie";
+            return null;
+        }
+
+        public static string FormatCompactCount(int count)
+        {
+            if (count <= 0) return "0";
+            if (count < 1000) return count.ToString(CultureInfo.InvariantCulture);
+            if (count < 100_000)
+                return (count / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + "k";
+            if (count < 1_000_000)
+                return Math.Round(count / 1000.0).ToString("0", CultureInfo.InvariantCulture) + "k";
+            return (count / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture) + "M";
         }
 
         public static long ParseSizeBytes(string sizeText)
@@ -163,6 +307,7 @@ namespace Blend
                     string hash = ((string)el.Element(Ns + "infoHash") ?? "").Trim();
                     int.TryParse((string)el.Element(Ns + "seeders"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int seeds);
                     int.TryParse((string)el.Element(Ns + "leechers"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int leech);
+                    int.TryParse((string)el.Element(Ns + "downloads"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int downloads);
                     string sizeText = ((string)el.Element(Ns + "size") ?? "").Trim();
                     bool trusted = string.Equals(((string)el.Element(Ns + "trusted") ?? "").Trim(), "Yes", StringComparison.OrdinalIgnoreCase);
                     bool remake = string.Equals(((string)el.Element(Ns + "remake") ?? "").Trim(), "Yes", StringComparison.OrdinalIgnoreCase);
@@ -175,6 +320,7 @@ namespace Blend
                     string magnet = BuildMagnet(hash, title);
                     if (string.IsNullOrEmpty(magnet) && string.IsNullOrEmpty(link)) continue;
 
+                    bool isBatch = DetectBatch(title);
                     list.Add(new NyaaItem
                     {
                         Title = title,
@@ -183,13 +329,16 @@ namespace Blend
                         MagnetUri = magnet,
                         Seeders = Math.Max(0, seeds),
                         Leechers = Math.Max(0, leech),
+                        Downloads = Math.Max(0, downloads),
                         SizeText = sizeText,
                         SizeBytes = ParseSizeBytes(sizeText),
                         PubDateUtc = pubUtc,
                         Trusted = trusted,
                         Remake = remake,
                         Resolution = ExtractResolution(title),
-                        IsBatch = DetectBatch(title),
+                        IsBatch = isBatch,
+                        EpisodeBadge = ExtractEpisodeBadge(title, isBatch),
+                        Group = ExtractGroup(title),
                     });
                 }
             }
@@ -202,6 +351,8 @@ namespace Blend
             if (items == null) return new List<NyaaItem>();
             switch (sort)
             {
+                case NyaaSort.Downloads:
+                    return items.OrderByDescending(i => i.Downloads).ThenByDescending(i => i.Seeders).ToList();
                 case NyaaSort.Newest:
                     return items.OrderByDescending(i => i.PubDateUtc).ThenByDescending(i => i.Seeders).ToList();
                 case NyaaSort.Size:

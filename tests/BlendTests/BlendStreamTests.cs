@@ -249,6 +249,91 @@ namespace Blend
             var n7 = TextInputs.DeleteNextWord("hello   ", 5, 0);
             Eq("hello", n7.Text, "DeleteNextWord deletes trailing spaces");
             Eq(5, n7.Caret, "DeleteNextWord trailing spaces caret stays 5");
+
+            // 9. NyaaClient downloads, dimension resolutions, episode badges, groups, and compact counts
+            string rssRich = @"<?xml version=""1.0"" encoding=""UTF-8""?>
+<rss version=""2.0"" xmlns:nyaa=""https://feed.example/xmlns/ext"">
+  <channel>
+    <item>
+      <title>[DameDesuYo] ReZero kara Hajimeru Isekai Seikatsu (Shin Henshuu-ban) - 02 (1280x720) [A1B2C3D4].mkv</title>
+      <link>https://feed.example/download/2001.torrent</link>
+      <pubDate>Sat, 05 Dec 2020 10:00:00 -0000</pubDate>
+      <nyaa:seeders>42</nyaa:seeders>
+      <nyaa:leechers>3</nyaa:leechers>
+      <nyaa:downloads>4230</nyaa:downloads>
+      <nyaa:infoHash>1111111111111111111111111111111111111111</nyaa:infoHash>
+      <nyaa:size>673.1 MiB</nyaa:size>
+      <nyaa:trusted>No</nyaa:trusted>
+    </item>
+    <item>
+      <title>[Erai-raws] ReZero (Season 2) - 26 (1920x1080) [Multiple Subtitle].mkv</title>
+      <link>https://feed.example/download/2002.torrent</link>
+      <pubDate>Sat, 05 Dec 2024 10:00:00 -0000</pubDate>
+      <nyaa:seeders>142</nyaa:seeders>
+      <nyaa:downloads>18500</nyaa:downloads>
+      <nyaa:infoHash>2222222222222222222222222222222222222222</nyaa:infoHash>
+      <nyaa:size>1.4 GiB</nyaa:size>
+      <nyaa:trusted>Yes</nyaa:trusted>
+    </item>
+    <item>
+      <title>[SubsPlease] Frieren - 04v2 (3840x2160) [ABCD1234].mkv</title>
+      <link>https://feed.example/download/2003.torrent</link>
+      <pubDate>Sat, 05 Dec 2025 10:00:00 -0000</pubDate>
+      <nyaa:seeders>210</nyaa:seeders>
+      <nyaa:downloads>950</nyaa:downloads>
+      <nyaa:infoHash>3333333333333333333333333333333333333333</nyaa:infoHash>
+      <nyaa:size>2.8 GiB</nyaa:size>
+      <nyaa:trusted>Yes</nyaa:trusted>
+    </item>
+  </channel>
+</rss>";
+            var rich = NyaaClient.ParseRss(rssRich);
+            Eq(3, rich.Count, "parses all rich RSS items");
+            Eq(4230, rich[0].Downloads, "parses nyaa:downloads count");
+            Eq("720p", rich[0].Resolution, "extracts 720p from 1280x720");
+            Eq("Ep 02", rich[0].EpisodeBadge, "extracts Ep 02 from - 02");
+            Eq("DameDesuYo", rich[0].Group, "extracts DameDesuYo group tag");
+
+            Eq(18500, rich[1].Downloads, "parses 18500 downloads");
+            Eq("1080p", rich[1].Resolution, "extracts 1080p from 1920x1080");
+            Eq("S2 Ep 26", rich[1].EpisodeBadge, "extracts S2 Ep 26 from (Season 2) - 26");
+            Eq("Erai-raws", rich[1].Group, "extracts Erai-raws group tag");
+
+            Eq("4K", rich[2].Resolution, "extracts 4K from 3840x2160");
+            Eq("Ep 04v2", rich[2].EpisodeBadge, "extracts Ep 04v2 from - 04v2");
+            Eq("SubsPlease", rich[2].Group, "extracts SubsPlease group tag");
+
+            var byDl = NyaaClient.Sort(rich, NyaaSort.Downloads);
+            Eq(18500, byDl[0].Downloads, "sort by Downloads puts highest completed count first");
+            Eq(4230, byDl[1].Downloads, "sort by Downloads puts second highest next");
+            Eq(950, byDl[2].Downloads, "sort by Downloads puts lowest last");
+
+            // Extra episode/type badge cases
+            Eq("OVA", NyaaClient.ExtractEpisodeBadge("[SubsPlease] Frieren OVA (1080p).mkv"), "extracts OVA badge");
+            Eq("Movie", NyaaClient.ExtractEpisodeBadge("[EMBER] Suzume Movie (1080p).mkv"), "extracts Movie badge");
+            Eq("Batch 01-25", NyaaClient.ExtractEpisodeBadge("[Judas] ReZero 01-25 [1080p][HEVC]", true), "extracts Batch 01-25 range badge");
+            Eq("Batch", NyaaClient.ExtractEpisodeBadge("[Judas] Frieren (Season 1) [1080p][Batch]", true), "extracts Batch badge without range");
+
+            // Group filtering (All, Famous, individual case-insensitive)
+            Ok(NyaaClient.MatchesGroupFilter(rich[0], "All"), "All matches any group");
+            Ok(!NyaaClient.MatchesGroupFilter(rich[0], "Famous"), "Famous excludes non-famous group DameDesuYo");
+            Ok(NyaaClient.MatchesGroupFilter(rich[1], "Famous"), "Famous matches Erai-raws");
+            Ok(NyaaClient.MatchesGroupFilter(rich[2], "Famous"), "Famous matches SubsPlease");
+            Ok(NyaaClient.MatchesGroupFilter(rich[1], "erai-raws"), "individual group filter is case-insensitive");
+            Ok(!NyaaClient.MatchesGroupFilter(rich[2], "Erai-raws"), "individual group filter excludes other groups");
+
+            // Smart group query building
+            Eq("ReZero", NyaaClient.BuildEffectiveQuery("ReZero", "All"), "All leaves query unchanged");
+            Eq("ReZero", NyaaClient.BuildEffectiveQuery("ReZero", "Famous"), "Famous leaves query unchanged for client-side filter");
+            Eq("Erai-raws ReZero", NyaaClient.BuildEffectiveQuery("ReZero", "Erai-raws"), "individual group prefixes query automatically");
+            Eq("Erai-raws ReZero", NyaaClient.BuildEffectiveQuery("Erai-raws ReZero", "Erai-raws"), "does not duplicate group if already in query");
+
+            // Compact count formatting
+            Eq("950", NyaaClient.FormatCompactCount(950), "formats <1000 as plain integer");
+            Eq("4.2k", NyaaClient.FormatCompactCount(4230), "formats 4230 as 4.2k");
+            Eq("1k", NyaaClient.FormatCompactCount(1000), "formats 1000 as 1k");
+            Eq("125k", NyaaClient.FormatCompactCount(125400), "formats 125400 as 125k");
+            Eq("1.3M", NyaaClient.FormatCompactCount(1250000), "formats 1250000 as 1.3M");
         }
 
         static void BlendStreamWindow_()

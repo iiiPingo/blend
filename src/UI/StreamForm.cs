@@ -13,7 +13,8 @@ namespace Blend
     // Minimal Dark/OLED stream picker: search user-configured RSS feed (RSS) or paste a magnet / pick a .torrent file.
     sealed class StreamForm : Form
     {
-        public const int DefaultWidth = 680, DefaultHeight = 500;
+        public const int DefaultWidth = 780, DefaultHeight = 560;
+        public const int MinWidth = 640, MinHeight = 440;
         static readonly Color SeedGreen = Color.FromArgb(95, 208, 104);
 
         float s;
@@ -38,7 +39,7 @@ namespace Blend
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
-            MinimumSize = new Size(S(520), S(380));
+            MinimumSize = new Size(S(MinWidth), S(MinHeight));
             KeyPreview = true;
 
             var r = st.StreamWindow;
@@ -62,12 +63,14 @@ namespace Blend
 
         public void SetSampleItemsForTest(IList<NyaaItem> items, string query = "Frieren") => view.SetSampleItems(items, query);
         public void SetTabForTest(bool magnetTab) => view.SetTab(magnetTab);
+        public void SetGroupForTest(string group) => view.SetGroupForTest(group);
+        public void SetSortForTest(NyaaSort sort) => view.SetSortForTest(sort);
 
         public void SetScale(float newScale)
         {
             if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
             s = newScale;
-            MinimumSize = new Size(S(520), S(380));
+            MinimumSize = new Size(S(MinWidth), S(MinHeight));
             view.SetScale(s);
         }
 
@@ -131,6 +134,15 @@ namespace Blend
 
         sealed class View : Control
         {
+            const TextFormatFlags TitleWrapFlags =
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+                TextFormatFlags.PreserveGraphicsClipping;
+
+            const TextFormatFlags TitleMeasureFlags =
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak |
+                TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
             readonly StreamForm f;
             float s;
             readonly SmoothScroller sc;
@@ -144,16 +156,28 @@ namespace Blend
             NyaaCategory category = NyaaCategory.AnimeEnglish;
             bool trustedOnly;
             NyaaSort sort = NyaaSort.Seeders;
+            string groupFilter = NyaaClient.GroupAll;
+            bool sampleMode;
 
             List<NyaaItem> rawItems = new List<NyaaItem>();
             List<NyaaItem> shownItems = new List<NyaaItem>();
+            readonly List<int> rowTops = new List<int>();
+            readonly List<int> rowHeights = new List<int>();
+            readonly List<int> rowTitleHeights = new List<int>();
+            readonly List<bool> rowTruncated = new List<bool>();
+            int lastLayoutWidth = -1;
+            int lastLayoutItemCount = -1;
+            bool rowsDirty = true;
+            long totalSeeds;
+
             bool loading;
             string statusMessage = "Search anime releases or paste a magnet link";
             string hoverKey, pressedKey, lastTipKey;
             int hoveredRow = -1;
             CancellationTokenSource searchCts;
-            Rectangle listArea, searchRect, clearRect, magnetInputRect;
+            Rectangle listArea, summaryRect, searchRect, clearRect, magnetInputRect;
             int contentHeight;
+            int titleLineH;
 
             public View(StreamForm form)
             {
@@ -173,6 +197,7 @@ namespace Blend
                 });
                 searchBox.TextChanged += (o, e) =>
                 {
+                    sampleMode = false;
                     debounce.Stop();
                     if (!magnetTab) debounce.Start();
                     Invalidate();
@@ -214,18 +239,19 @@ namespace Blend
             }
 
             int S(float v) => (int)Math.Round(v * s);
-            int RowH => S(62);
             int RowGap => S(6);
 
             void BuildFonts()
             {
                 var o1 = fTitle; var o2 = fBody; var o3 = fBold; var o4 = fSmall; var o5 = fBadge;
-                fTitle = Theme.UiSemi(10f, s);
+                fTitle = Theme.UiSemi(9.75f, s);
                 fBody = Theme.Ui(9.75f, s);
                 fBold = Theme.UiSemi(9.25f, s);
                 fSmall = Theme.Ui(8.5f, s);
                 fBadge = Theme.UiSemi(8f, s);
                 o1?.Dispose(); o2?.Dispose(); o3?.Dispose(); o4?.Dispose(); o5?.Dispose();
+                titleLineH = Math.Max(S(18), TextRenderer.MeasureText("Ay", fTitle, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Height);
+                rowsDirty = true;
             }
 
             public void SetScale(float newScale)
@@ -235,6 +261,7 @@ namespace Blend
                 searchBox.Font = fBody;
                 magnetBox.Font = fBody;
                 DoLayout();
+                sc.Fit();
                 Invalidate();
             }
 
@@ -262,10 +289,27 @@ namespace Blend
                 magnetTab = false;
                 searchBox.Text = query ?? "";
                 debounce.Stop();
+                sampleMode = true;
                 rawItems = items != null ? items.ToList() : new List<NyaaItem>();
-                ApplySort();
+                ApplyFilterAndSort();
                 loading = false;
                 statusMessage = shownItems.Count == 0 ? "No results found" : null;
+                DoLayout();
+                Invalidate();
+            }
+
+            public void SetGroupForTest(string group)
+            {
+                groupFilter = string.IsNullOrWhiteSpace(group) ? NyaaClient.GroupAll : group;
+                ApplyFilterAndSort();
+                DoLayout();
+                Invalidate();
+            }
+
+            public void SetSortForTest(NyaaSort newSort)
+            {
+                sort = newSort;
+                ApplyFilterAndSort();
                 DoLayout();
                 Invalidate();
             }
@@ -278,10 +322,40 @@ namespace Blend
                 if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
             }
 
-            void ApplySort()
+            void ApplyFilterAndSort()
             {
-                shownItems = NyaaClient.Sort(rawItems, sort);
+                IEnumerable<NyaaItem> filtered = rawItems;
+                if (!string.Equals(groupFilter, NyaaClient.GroupAll, StringComparison.OrdinalIgnoreCase))
+                    filtered = filtered.Where(i => NyaaClient.MatchesGroupFilter(i, groupFilter));
+
+                shownItems = NyaaClient.Sort(filtered, sort);
+                long sum = 0;
+                for (int i = 0; i < shownItems.Count; i++) sum += Math.Max(0, shownItems[i].Seeders);
+                totalSeeds = sum;
+                rowsDirty = true;
                 sc.JumpTo(0);
+            }
+
+            void SelectGroup(string nextGroup)
+            {
+                string prev = groupFilter;
+                if (string.Equals(prev, nextGroup, StringComparison.OrdinalIgnoreCase)) return;
+                bool prevWasIndividual = NyaaClient.IsIndividualGroup(prev);
+                bool nextIsIndividual = NyaaClient.IsIndividualGroup(nextGroup);
+                groupFilter = nextGroup;
+
+                string q = (searchBox.Text ?? "").Trim();
+                if (!sampleMode && q.Length > 0 && (nextIsIndividual || prevWasIndividual))
+                {
+                    _ = RunSearchAsync();
+                    return;
+                }
+
+                ApplyFilterAndSort();
+                if (!loading && rawItems.Count > 0)
+                    statusMessage = shownItems.Count == 0 ? "No results matching group \"" + groupFilter + "\"" : null;
+                DoLayout();
+                Invalidate();
             }
 
             async Task RunSearchAsync()
@@ -292,6 +366,8 @@ namespace Blend
                 {
                     rawItems.Clear();
                     shownItems.Clear();
+                    totalSeeds = 0;
+                    rowsDirty = true;
                     loading = false;
                     statusMessage = "Search anime releases or paste a magnet link";
                     Invalidate();
@@ -306,12 +382,23 @@ namespace Blend
 
                 try
                 {
-                    var items = await f.client.SearchAsync(f.st.EffectiveNyaaUrl, q, category, trustedOnly, cts.Token);
+                    string effectiveQuery = NyaaClient.BuildEffectiveQuery(q, groupFilter);
+                    var items = await f.client.SearchAsync(f.st.EffectiveNyaaUrl, effectiveQuery, category, trustedOnly, cts.Token);
                     if (cts.IsCancellationRequested || IsDisposed) return;
                     rawItems = items;
-                    ApplySort();
+                    ApplyFilterAndSort();
                     loading = false;
-                    statusMessage = shownItems.Count == 0 ? "No results for \"" + q + "\"" : null;
+                    if (shownItems.Count == 0)
+                    {
+                        statusMessage = !string.Equals(groupFilter, NyaaClient.GroupAll, StringComparison.OrdinalIgnoreCase)
+                            ? "No results for \"" + q + "\" in " + groupFilter
+                            : "No results for \"" + q + "\"";
+                    }
+                    else
+                    {
+                        statusMessage = null;
+                    }
+                    DoLayout();
                     Invalidate();
                 }
                 catch (OperationCanceledException) { }
@@ -321,6 +408,8 @@ namespace Blend
                     loading = false;
                     rawItems.Clear();
                     shownItems.Clear();
+                    totalSeeds = 0;
+                    rowsDirty = true;
                     statusMessage = ex.Message.Contains("Rate limited") || ex.Message.Contains("HTTP")
                         ? ex.Message
                         : "Couldn't reach the search source. Check your connection or RSS URL in Settings.";
@@ -353,14 +442,82 @@ namespace Blend
                 if (!hits.TryGetValue("sort", out var r) || PopupMenu.ShouldSwallowTrigger(this, "sort")) return;
                 var rows = new List<PopupItem>
                 {
-                    new PopupItem { Text = "Seeders", Selected = sort == NyaaSort.Seeders, Click = () => { sort = NyaaSort.Seeders; ApplySort(); Invalidate(); } },
-                    new PopupItem { Text = "Newest", Selected = sort == NyaaSort.Newest, Click = () => { sort = NyaaSort.Newest; ApplySort(); Invalidate(); } },
-                    new PopupItem { Text = "Size", Selected = sort == NyaaSort.Size, Click = () => { sort = NyaaSort.Size; ApplySort(); Invalidate(); } },
+                    new PopupItem { Text = "Seeders", Selected = sort == NyaaSort.Seeders, Click = () => { sort = NyaaSort.Seeders; ApplyFilterAndSort(); DoLayout(); Invalidate(); } },
+                    new PopupItem { Text = "Downloads", Selected = sort == NyaaSort.Downloads, Click = () => { sort = NyaaSort.Downloads; ApplyFilterAndSort(); DoLayout(); Invalidate(); } },
+                    new PopupItem { Text = "Newest", Selected = sort == NyaaSort.Newest, Click = () => { sort = NyaaSort.Newest; ApplyFilterAndSort(); DoLayout(); Invalidate(); } },
+                    new PopupItem { Text = "Size", Selected = sort == NyaaSort.Size, Click = () => { sort = NyaaSort.Size; ApplyFilterAndSort(); DoLayout(); Invalidate(); } },
                 };
-                new PopupMenu(s, rows, 4, Math.Max(S(120), r.Width)).OpenAt(this, r, "sort");
+                new PopupMenu(s, rows, 5, Math.Max(S(130), r.Width)).OpenAt(this, r, "sort");
             }
 
-            string SortLabel => sort == NyaaSort.Newest ? "Newest" : sort == NyaaSort.Size ? "Size" : "Seeders";
+            void OpenGroupMenu()
+            {
+                if (!hits.TryGetValue("group", out var r) || PopupMenu.ShouldSwallowTrigger(this, "group")) return;
+                var rows = new List<PopupItem>
+                {
+                    new PopupItem { Text = NyaaClient.GroupAll, Selected = string.Equals(groupFilter, NyaaClient.GroupAll, StringComparison.OrdinalIgnoreCase), Click = () => SelectGroup(NyaaClient.GroupAll) },
+                    new PopupItem { Text = NyaaClient.GroupFamous, Selected = string.Equals(groupFilter, NyaaClient.GroupFamous, StringComparison.OrdinalIgnoreCase), Click = () => SelectGroup(NyaaClient.GroupFamous) },
+                    PopupItem.Line(),
+                };
+                foreach (string grp in NyaaClient.GroupDropdownPicks)
+                {
+                    string pick = grp;
+                    rows.Add(new PopupItem
+                    {
+                        Text = pick,
+                        Selected = string.Equals(groupFilter, pick, StringComparison.OrdinalIgnoreCase),
+                        Click = () => SelectGroup(pick),
+                    });
+                }
+                new PopupMenu(s, rows, 11, Math.Max(S(150), r.Width)).OpenAt(this, r, "group");
+            }
+
+            string SortLabel => sort == NyaaSort.Downloads ? "Downloads"
+                : sort == NyaaSort.Newest ? "Newest"
+                : sort == NyaaSort.Size ? "Size"
+                : "Seeders";
+
+            int MeasureDropPillWidth(string text, int minW)
+            {
+                int tw = TextRenderer.MeasureText(text, fSmall, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+                return Math.Max(S(minW), tw + S(32));
+            }
+
+            void RebuildRowMetrics()
+            {
+                int cardW = Math.Max(S(200), listArea.Width - S(10));
+                if (!rowsDirty && lastLayoutWidth == cardW && lastLayoutItemCount == shownItems.Count) return;
+
+                rowTops.Clear();
+                rowHeights.Clear();
+                rowTitleHeights.Clear();
+                rowTruncated.Clear();
+
+                int titleW = Math.Max(S(120), cardW - S(24));
+                int maxTwoLines = titleLineH * 2;
+                int y = 0;
+
+                for (int i = 0; i < shownItems.Count; i++)
+                {
+                    string title = shownItems[i].Title ?? "";
+                    int measured = TextRenderer.MeasureText(title, fTitle, new Size(titleW, int.MaxValue), TitleMeasureFlags).Height;
+                    bool twoLines = measured > titleLineH + S(4);
+                    bool trunc = measured > maxTwoLines + S(4);
+                    int th = twoLines ? maxTwoLines + S(2) : titleLineH + S(1);
+                    int rh = S(10) + th + S(8) + S(20) + S(10);
+
+                    rowTops.Add(y);
+                    rowHeights.Add(rh);
+                    rowTitleHeights.Add(th);
+                    rowTruncated.Add(trunc);
+                    y += rh + RowGap;
+                }
+
+                contentHeight = y;
+                lastLayoutWidth = cardW;
+                lastLayoutItemCount = shownItems.Count;
+                rowsDirty = false;
+            }
 
             void DoLayout()
             {
@@ -399,18 +556,30 @@ namespace Blend
                     int filterY = topY + topH + S(12);
                     int filterH = S(28);
                     int cx = pad;
-                    hits["cat:anime"] = new Rectangle(cx, filterY, S(92), filterH);
-                    cx += S(94);
-                    hits["cat:all"] = new Rectangle(cx, filterY, S(46), filterH);
-                    cx += S(58);
-                    hits["filter:trusted"] = new Rectangle(cx, filterY, S(82), filterH);
+                    hits["cat:anime"] = new Rectangle(cx, filterY, S(88), filterH);
+                    cx += S(90);
+                    hits["cat:all"] = new Rectangle(cx, filterY, S(44), filterH);
+                    cx += S(54);
+                    hits["filter:trusted"] = new Rectangle(cx, filterY, S(80), filterH);
 
-                    int sortW = S(112);
-                    hits["sort"] = new Rectangle(Width - pad - sortW, filterY, sortW, filterH);
+                    int sortW = MeasureDropPillWidth("Sort: " + SortLabel, 114);
+                    int sortX = Width - pad - sortW;
+                    hits["sort"] = new Rectangle(sortX, filterY, sortW, filterH);
 
-                    int listTop = filterY + filterH + S(12);
+                    int groupW = MeasureDropPillWidth("Group: " + groupFilter, 108);
+                    int groupX = Math.Max(cx + S(88), sortX - S(8) - groupW);
+                    groupW = Math.Max(S(78), sortX - S(8) - groupX);
+                    hits["group"] = new Rectangle(groupX, filterY, groupW, filterH);
+
+                    int summaryTop = filterY + filterH + S(8);
+                    int summaryH = shownItems.Count > 0 && !loading ? S(18) : 0;
+                    summaryRect = summaryH > 0
+                        ? new Rectangle(pad + S(2), summaryTop, Math.Max(S(200), Width - pad * 2 - S(4)), summaryH)
+                        : Rectangle.Empty;
+
+                    int listTop = summaryH > 0 ? summaryRect.Bottom + S(6) : filterY + filterH + S(12);
                     listArea = new Rectangle(pad, listTop, Math.Max(S(200), Width - pad * 2), Math.Max(S(100), Height - listTop - pad));
-                    contentHeight = shownItems.Count * (RowH + RowGap);
+                    RebuildRowMetrics();
                 }
                 else
                 {
@@ -428,6 +597,7 @@ namespace Blend
                     int btnY = magnetInputRect.Bottom + S(14);
                     hits["magnet:play"] = new Rectangle(pad + S(16), btnY, S(116), S(34));
                     hits["magnet:browse"] = new Rectangle(pad + S(142), btnY, S(168), S(34));
+                    summaryRect = Rectangle.Empty;
                     listArea = Rectangle.Empty;
                     contentHeight = 0;
                 }
@@ -436,8 +606,10 @@ namespace Blend
             protected override void OnResize(EventArgs e)
             {
                 base.OnResize(e);
+                rowsDirty = true;
                 DoLayout();
                 sc.Fit();
+                Invalidate();
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -506,6 +678,18 @@ namespace Blend
                 TextRenderer.DrawText(g, text, fBold, r, active ? Theme.Ink : Theme.Sub, Ux.C);
             }
 
+            void DrawDropPill(Graphics g, Rectangle r, string text, bool hover, bool activeTint)
+            {
+                Color bg = activeTint ? (hover ? Theme.CardHover : Theme.AccentSoft) : (hover ? Theme.CardHover : Theme.Card);
+                Color edge = activeTint ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+                Color fg = activeTint ? Theme.Accent : Theme.Text;
+                Theme.Fill(g, r, bg, S(8));
+                Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), edge, S(8), Math.Max(1, s));
+                TextRenderer.DrawText(g, text, fSmall, new Rectangle(r.X + S(10), r.Y, Math.Max(0, r.Width - S(24)), r.Height), fg, Ux.L);
+                using (var fGlyph = Theme.Icons(7f, s))
+                    Theme.Glyph(g, "", fGlyph, new Rectangle(r.Right - S(20), r.Y, S(16), r.Height), activeTint ? Theme.Accent : Theme.Sub);
+            }
+
             void DrawNyaaTab(Graphics g)
             {
                 // Category segmented toggle: Anime (EN) | All
@@ -523,14 +707,20 @@ namespace Blend
                     trustedOnly ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(8), Math.Max(1, s));
                 TextRenderer.DrawText(g, trustedOnly ? "✓ Trusted" : "Trusted", fSmall, tr, trustedOnly ? Theme.Accent : Theme.Sub, Ux.C);
 
+                // Group dropdown pill
+                bool groupActive = !string.Equals(groupFilter, NyaaClient.GroupAll, StringComparison.OrdinalIgnoreCase);
+                DrawDropPill(g, hits["group"], "Group: " + groupFilter, hoverKey == "group", groupActive);
+
                 // Sort dropdown pill
-                var sr = hits["sort"];
-                Theme.Fill(g, sr, hoverKey == "sort" ? Theme.CardHover : Theme.Card, S(8));
-                Theme.Stroke(g, new RectangleF(sr.X + 0.5f, sr.Y + 0.5f, sr.Width - 1, sr.Height - 1),
-                    Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
-                TextRenderer.DrawText(g, "Sort: " + SortLabel, fSmall, new Rectangle(sr.X + S(10), sr.Y, sr.Width - S(24), sr.Height), Theme.Text, Ux.L);
-                using (var fGlyph = Theme.Icons(7f, s))
-                    Theme.Glyph(g, "", fGlyph, new Rectangle(sr.Right - S(20), sr.Y, S(16), sr.Height), Theme.Sub);
+                DrawDropPill(g, hits["sort"], "Sort: " + SortLabel, hoverKey == "sort", false);
+
+                // Slim summary line: result count + combined total seeds
+                if (!summaryRect.IsEmpty)
+                {
+                    string countWord = shownItems.Count == 1 ? "1 result" : shownItems.Count.ToString("N0", CultureInfo.InvariantCulture) + " results";
+                    string seedWord = totalSeeds.ToString("N0", CultureInfo.InvariantCulture) + " total seeds";
+                    TextRenderer.DrawText(g, countWord + " · " + seedWord, fSmall, summaryRect, Theme.Dim, Ux.L);
+                }
 
                 // Results list
                 g.SetClip(listArea);
@@ -541,13 +731,14 @@ namespace Blend
                 }
                 else
                 {
-                    int y = listArea.Y - sc.Value;
+                    int rowW = listArea.Width - (contentHeight > listArea.Height ? S(10) : 0);
                     for (int i = 0; i < shownItems.Count; i++)
                     {
-                        var row = new Rectangle(listArea.X, y, listArea.Width - (contentHeight > listArea.Height ? S(10) : 0), RowH);
+                        int y = listArea.Y + rowTops[i] - sc.Value;
+                        int h = rowHeights[i];
+                        var row = new Rectangle(listArea.X, y, rowW, h);
                         if (row.Bottom >= listArea.Y && row.Top <= listArea.Bottom)
-                            DrawResultRow(g, shownItems[i], row, i == hoveredRow);
-                        y += RowH + RowGap;
+                            DrawResultRow(g, shownItems[i], row, rowTitleHeights[i], i == hoveredRow);
                     }
                     if (contentHeight > listArea.Height) sc.DrawBar(g);
                 }
@@ -561,44 +752,58 @@ namespace Blend
                 TextRenderer.DrawText(g, text, fSmall, r, active ? Theme.Ink : Theme.Sub, Ux.C);
             }
 
-            void DrawResultRow(Graphics g, NyaaItem item, Rectangle r, bool hover)
+            void DrawResultRow(Graphics g, NyaaItem item, Rectangle r, int titleH, bool hover)
             {
                 Theme.Fill(g, r, hover ? Theme.CardHover : Theme.Card, S(9));
                 Color edge = hover ? Theme.Border : Theme.Hairline;
                 if (edge != Color.Empty)
                     Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), edge, S(9), Math.Max(1, s));
 
-                // Line 1: crisp release title
-                var titleRect = new Rectangle(r.X + S(12), r.Y + S(8), r.Width - S(24), S(22));
-                TextRenderer.DrawText(g, item.Title, fTitle, titleRect, Theme.Text, Ux.L);
+                // Wrapped release title (up to 2 lines)
+                var titleRect = new Rectangle(r.X + S(12), r.Y + S(10), Math.Max(S(60), r.Width - S(24)), titleH);
+                TextRenderer.DrawText(g, item.Title ?? "", fTitle, titleRect, Theme.Text, TitleWrapFlags);
 
-                // Line 2: metadata badges
+                // Metadata badge row
                 int bx = r.X + S(12);
-                int by = r.Y + S(34);
+                int by = titleRect.Bottom + S(8);
                 int bh = S(20);
 
+                string age = NyaaClient.FormatAge(item.PubDateUtc);
+                int ageW = string.IsNullOrEmpty(age) ? 0
+                    : TextRenderer.MeasureText(age, fSmall, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(10);
+                int maxBadgeRight = r.Right - S(12) - ageW;
+
+                string epBadge = !string.IsNullOrEmpty(item.EpisodeBadge) ? item.EpisodeBadge : (item.IsBatch ? "Batch" : null);
+                if (!string.IsNullOrEmpty(epBadge))
+                    bx = DrawBadge(g, bx, by, bh, maxBadgeRight, epBadge, Theme.AccentSoft, Theme.Accent);
+
                 if (!string.IsNullOrEmpty(item.Resolution))
-                    bx = DrawBadge(g, bx, by, bh, item.Resolution, Theme.AccentSoft, Theme.Accent);
-                if (item.IsBatch)
-                    bx = DrawBadge(g, bx, by, bh, "Batch", Theme.CardSoft, Theme.Sub);
+                    bx = DrawBadge(g, bx, by, bh, maxBadgeRight, item.Resolution, Theme.CardSoft, Theme.Text);
+
                 if (!string.IsNullOrEmpty(item.SizeText))
-                    bx = DrawBadge(g, bx, by, bh, item.SizeText, Theme.CardSoft, Theme.Sub);
+                    bx = DrawBadge(g, bx, by, bh, maxBadgeRight, item.SizeText, Theme.CardSoft, Theme.Sub);
 
                 string seedText = item.Seeders.ToString(CultureInfo.InvariantCulture) + (item.Seeders == 1 ? " seed" : " seeds");
-                bx = DrawBadge(g, bx, by, bh, seedText, Color.FromArgb(30, SeedGreen), SeedGreen);
+                bx = DrawBadge(g, bx, by, bh, maxBadgeRight, seedText, Color.FromArgb(30, SeedGreen), SeedGreen);
+
+                if (item.Downloads > 0)
+                {
+                    string dlText = NyaaClient.FormatCompactCount(item.Downloads) + " done";
+                    bx = DrawBadge(g, bx, by, bh, maxBadgeRight, dlText, Theme.CardSoft, Theme.Sub);
+                }
 
                 if (item.Trusted)
-                    bx = DrawBadge(g, bx, by, bh, "✓ Trusted", Theme.AccentSoft, Theme.Accent);
+                    bx = DrawBadge(g, bx, by, bh, maxBadgeRight, "✓ Trusted", Theme.AccentSoft, Theme.Accent);
 
-                string age = NyaaClient.FormatAge(item.PubDateUtc);
                 if (!string.IsNullOrEmpty(age))
                     TextRenderer.DrawText(g, age, fSmall, new Rectangle(bx, by, Math.Max(0, r.Right - S(12) - bx), bh), Theme.Dim, Ux.R);
             }
 
-            int DrawBadge(Graphics g, int x, int y, int h, string text, Color bg, Color fg)
+            int DrawBadge(Graphics g, int x, int y, int h, int maxRight, string text, Color bg, Color fg)
             {
                 int tw = TextRenderer.MeasureText(text, fBadge, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
                 int w = tw + S(14);
+                if (x + w > maxRight) return x;
                 var rect = new Rectangle(x, y, w, h);
                 Theme.Fill(g, rect, bg, S(5));
                 TextRenderer.DrawText(g, text, fBadge, rect, fg, Ux.C);
@@ -644,12 +849,15 @@ namespace Blend
             int RowAt(Point p)
             {
                 if (magnetTab || !listArea.Contains(p) || shownItems.Count == 0) return -1;
+                if (contentHeight > listArea.Height && p.X >= listArea.Right - S(12)) return -1;
                 int rel = p.Y - listArea.Y + sc.Value;
-                int stride = RowH + RowGap;
-                int idx = rel / stride;
-                if (idx < 0 || idx >= shownItems.Count) return -1;
-                if (rel - idx * stride > RowH) return -1;
-                return idx;
+                for (int i = 0; i < rowTops.Count; i++)
+                {
+                    int top = rowTops[i];
+                    if (rel < top) return -1;
+                    if (rel <= top + rowHeights[i]) return i;
+                }
+                return -1;
             }
 
             string HitAt(Point p)
@@ -669,6 +877,7 @@ namespace Blend
             protected override void OnMouseMove(MouseEventArgs e)
             {
                 base.OnMouseMove(e);
+                if (!magnetTab && sc.MouseMove(e)) { Cursor = Cursors.Default; return; }
                 string hk = HitAt(e.Location);
                 int row = RowAt(e.Location);
                 Cursor = hk != null || row >= 0 ? Cursors.Hand : Cursors.Default;
@@ -678,7 +887,9 @@ namespace Blend
                     hoveredRow = row;
                     Invalidate();
                 }
-                string wantTip = row >= 0 && row < shownItems.Count ? shownItems[row].Title : null;
+                string wantTip = row >= 0 && row < shownItems.Count && row < rowTruncated.Count && rowTruncated[row]
+                    ? shownItems[row].Title
+                    : null;
                 if (wantTip != lastTipKey)
                 {
                     lastTipKey = wantTip;
@@ -690,13 +901,21 @@ namespace Blend
             protected override void OnMouseLeave(EventArgs e)
             {
                 base.OnMouseLeave(e);
+                sc.Leave();
                 if (hoverKey != null || hoveredRow >= 0) { hoverKey = null; hoveredRow = -1; Invalidate(); }
+            }
+
+            protected override void OnMouseCaptureChanged(EventArgs e)
+            {
+                base.OnMouseCaptureChanged(e);
+                sc.CaptureLost();
             }
 
             protected override void OnMouseDown(MouseEventArgs e)
             {
                 base.OnMouseDown(e);
                 if (e.Button != MouseButtons.Left) return;
+                if (!magnetTab && sc.MouseDown(e)) return;
                 pressedKey = HitAt(e.Location);
                 if (pressedKey != null) { Invalidate(); return; }
                 if (!magnetTab && searchRect.Contains(e.Location)) { searchBox.Focus(); return; }
@@ -713,6 +932,7 @@ namespace Blend
             protected override void OnMouseUp(MouseEventArgs e)
             {
                 base.OnMouseUp(e);
+                if (!magnetTab && sc.MouseUp(e)) return;
                 string pk = pressedKey;
                 pressedKey = null;
                 if (pk == null) return;
@@ -726,6 +946,7 @@ namespace Blend
                     case "cat:anime": if (category != NyaaCategory.AnimeEnglish) { category = NyaaCategory.AnimeEnglish; _ = RunSearchAsync(); } break;
                     case "cat:all": if (category != NyaaCategory.All) { category = NyaaCategory.All; _ = RunSearchAsync(); } break;
                     case "filter:trusted": trustedOnly = !trustedOnly; _ = RunSearchAsync(); break;
+                    case "group": OpenGroupMenu(); break;
                     case "sort": OpenSortMenu(); break;
                     case "magnet:play": SubmitMagnet(); break;
                     case "magnet:browse": BrowseTorrent(); break;
