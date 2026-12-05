@@ -150,6 +150,13 @@ namespace Blend
             double now = clock.Elapsed.TotalMilliseconds;
             if (existing != null)
             {
+                if (Math.Abs(existing.To - target) < 0.0005f)
+                {
+                    existing.Apply = apply;
+                    existing.OnDone = onDone;
+                    EnsureTimerStarted();
+                    return;
+                }
                 existing.From = startVal;
                 existing.To = target;
                 existing.Current = startVal;

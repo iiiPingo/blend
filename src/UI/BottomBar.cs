@@ -24,7 +24,7 @@ namespace Blend
         string hover, pressed;
         int hoverX = -1;
         double seekFrac;
-        float seekHoverT, volHoverT;
+        float volHoverT;
 
         // what the bar shows (set by the window, then Invalidate)
         public double Position, Duration, Volume = 100, Speed = 1;
@@ -323,11 +323,11 @@ namespace Blend
 
         void PaintSeek(Graphics g)
         {
-            // seek bar: thin track that smoothly grows on hover, accent gradient fill, chapter/edit marks, glowing knob
+            // seek bar: thin track, accent fill, chapter/edit marks, knob on hover / drag
             var sr = SeekRect;
             float frac = Seeking ? (float)seekFrac : (Duration > 0 ? (float)Math.Max(0, Math.Min(1, Position / Duration)) : 0);
-            float sh = HasFile ? (pressed == "seek" ? 1f : seekHoverT) : 0f;
-            float th = EditMode ? S(8) : Motion.Lerp(S(4), S(6.5f), sh);
+            bool seekHot = HasFile && (hover == "seek" || pressed == "seek");
+            float th = EditMode ? S(8) : (seekHot ? S(6) : S(4));
             var track = new RectangleF(sr.X, sr.Y + (sr.Height - th) / 2f, sr.Width, th);
             Theme.Fill(g, track, Theme.Track, th / 2);
 
@@ -386,11 +386,7 @@ namespace Blend
             }
             else
             {
-                if (frac > 0)
-                {
-                    var fillR = new RectangleF(track.X, track.Y, Math.Max(th, track.Width * frac), th);
-                    Theme.FillAccent(g, fillR, th / 2, hoverT: sh * 0.25f, pressT: 0f, topHighlight: true);
-                }
+                if (frac > 0) Theme.Fill(g, new RectangleF(track.X, track.Y, Math.Max(th, track.Width * frac), th), Theme.Accent, th / 2);
                 if (Duration > 0 && ChapterTicks)
                     foreach (var c in Chapters)
                         if (c > 0.5 && c < Duration - 0.5)
@@ -413,17 +409,7 @@ namespace Blend
                         }
                     }
                 }
-                if (sh > 0.01f)
-                {
-                    var knobPt = new PointF(track.X + track.Width * frac, track.Y + th / 2f);
-                    float kr = Motion.Lerp(S(2.5f), S(7f), sh);
-                    // Very soft two-ring accent glow behind the knob
-                    int g1 = (int)Math.Round(Theme.KnobGlow.A * 0.32f * sh);
-                    int g2 = (int)Math.Round(Theme.KnobGlow.A * 0.65f * sh);
-                    if (g1 > 1) Theme.Disc(g, knobPt, kr + S(4.5f), Color.FromArgb(g1, Theme.Accent));
-                    if (g2 > 1) Theme.Disc(g, knobPt, kr + S(2f), Color.FromArgb(g2, Theme.Accent));
-                    Theme.Disc(g, knobPt, kr, Color.FromArgb((int)Math.Round(255 * Math.Min(1f, sh * 1.4f)), Theme.Text));
-                }
+                if (seekHot) Theme.Disc(g, new PointF(track.X + track.Width * frac, track.Y + th / 2), S(7), Theme.Text);
             }
         }
 
@@ -709,8 +695,6 @@ namespace Blend
 
         void AnimateSliderHovers()
         {
-            float seekTarget = HasFile && (hover == "seek" || pressed == "seek") ? 1f : 0f;
-            Motion.To(this, "seekHover", seekHoverT, seekTarget, Motion.HoverMs, v => { seekHoverT = v; Invalidate(); }, Motion.EaseOut);
             float volTarget = (hover == "volume" || pressed == "volume") ? 1f : 0f;
             Motion.To(this, "volHover", volHoverT, volTarget, Motion.HoverMs, v => { volHoverT = v; Invalidate(); }, Motion.EaseOut);
         }
@@ -881,7 +865,6 @@ namespace Blend
         {
             hover = key;
             hoverX = x;
-            seekHoverT = key == "seek" ? 1f : 0f;
             volHoverT = key == "volume" ? 1f : 0f;
             Invalidate();
         }

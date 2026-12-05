@@ -52,6 +52,15 @@ namespace Blend
                 Pump(120);
                 Ok(Math.Abs(val) < 1e-4f, "reversed animation finishes at target 0");
                 Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning, "shared timer stops itself when all animations finish");
+
+                // ---- Repeated Motion.To calls with the same target (e.g. from OnPaint) must NOT reset duration
+                float slide = 0f;
+                for (int step = 0; step < 6; step++)
+                {
+                    Motion.To(owner, "slide", slide, 100f, 80, v => slide = v, Motion.EaseInOut);
+                    Pump(20);
+                }
+                Ok(Math.Abs(slide - 100f) < 0.01f && Motion.ActiveCount == 0, "repeated Motion.To with same target finishes on time");
             }
             finally
             {
