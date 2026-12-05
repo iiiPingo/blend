@@ -77,6 +77,7 @@ namespace Blend
             renameHead.Text = "Name every episode as";
 
             StyleInput(search);
+            TextInputs.Enhance(search);
             search.TextChanged += (o, e) => { SyncInputVisibility(search, true); debounce.Stop(); debounce.Start(); Invalidate(); };
             debounce.Tick += (o, e) => { debounce.Stop(); RunSearch(); };
 
@@ -84,6 +85,7 @@ namespace Blend
             results.ItemActivated += (o, e) => { if (mode == PickerMode.Pick && Selected != null) Finish(PickerChoice.Picked); };
 
             StyleInput(titleBox);
+            TextInputs.Enhance(titleBox);
             titleBox.TextChanged += (o, e) => { SyncInputVisibility(titleBox, mode == PickerMode.Rename); Rebuild(); Invalidate(); };
 
             formatBox.SetItems(EpisodeRename.Formats.Select(EpisodeRename.Label).ToArray());

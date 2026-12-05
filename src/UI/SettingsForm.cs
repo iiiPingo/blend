@@ -315,14 +315,14 @@ namespace Blend
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
                 BuildFonts();
                 sc = new SmoothScroller(this, () => contentHeight - CardsArea.Height) { S = v => S(v), TopInset = () => CardsArea.Y + S(2) };
-                searchBox = new TextBox
+                searchBox = TextInputs.Enhance(new TextBox
                 {
                     BorderStyle = BorderStyle.None,
                     BackColor = Theme.Card,
                     ForeColor = Theme.Text,
                     Font = fBody,
                     Visible = false,
-                };
+                });
                 searchBox.TextChanged += (o, e) =>
                 {
                     string q = searchBox.Text ?? "";
@@ -341,14 +341,14 @@ namespace Blend
                 };
                 Controls.Add(searchBox);
 
-                inputBox = new TextBox
+                inputBox = TextInputs.Enhance(new TextBox
                 {
                     BorderStyle = BorderStyle.None,
                     BackColor = Theme.CardSoft,
                     ForeColor = Theme.Text,
                     Font = fSmall,
                     Visible = false,
-                };
+                });
                 inputBox.KeyDown += (o, e) =>
                 {
                     if (e.KeyCode == Keys.Enter) { CommitInput(); e.SuppressKeyPress = true; }

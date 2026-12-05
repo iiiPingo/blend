@@ -191,6 +191,64 @@ namespace Blend
             var sm = new ShortcutMap();
             Eq("openstream", sm.Find(System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift | System.Windows.Forms.Keys.O),
                 "Ctrl+Shift+O bound to openstream by default");
+
+            // 8. TextInputs word-boundary deletion (Ctrl+Backspace / Ctrl+Delete)
+            var p1 = TextInputs.DeletePrevWord("hello world", 11, 0);
+            Eq("hello ", p1.Text, "DeletePrevWord removes last word");
+            Eq(6, p1.Caret, "DeletePrevWord moves caret before deleted word");
+
+            var p2 = TextInputs.DeletePrevWord("hello world   ", 14, 0);
+            Eq("hello ", p2.Text, "DeletePrevWord skips trailing spaces and deletes word");
+            Eq(6, p2.Caret, "DeletePrevWord caret after trailing spaces");
+
+            var p3 = TextInputs.DeletePrevWord("https://feed.example/test", 20, 0);
+            Eq("https://feed.example/", p3.Text, "DeletePrevWord stops at URL slash");
+            var p4 = TextInputs.DeletePrevWord(p3.Text, p3.Caret, 0);
+            Eq("https://feed.example", p4.Text, "DeletePrevWord removes punctuation run");
+
+            var p5 = TextInputs.DeletePrevWord("hello world", 0, 0);
+            Eq("hello world", p5.Text, "DeletePrevWord at start of string is no-op");
+            Eq(0, p5.Caret, "DeletePrevWord caret stays 0 at start");
+
+            var p6 = TextInputs.DeletePrevWord("frieren", 3, 0);
+            Eq("eren", p6.Text, "DeletePrevWord mid-word removes left half");
+            Eq(0, p6.Caret, "DeletePrevWord mid-word caret at 0");
+
+            var p7 = TextInputs.DeletePrevWord("hello world", 2, 3);
+            Eq("he world", p7.Text, "DeletePrevWord deletes active selection");
+            Eq(2, p7.Caret, "DeletePrevWord caret at selection start");
+
+            var p8 = TextInputs.DeletePrevWord("   ", 3, 0);
+            Eq("", p8.Text, "DeletePrevWord removes whitespace-only prefix");
+            Eq(0, p8.Caret, "DeletePrevWord whitespace-only caret at 0");
+
+            var n1 = TextInputs.DeleteNextWord("hello world", 0, 0);
+            Eq(" world", n1.Text, "DeleteNextWord removes first word");
+            Eq(0, n1.Caret, "DeleteNextWord keeps caret at 0");
+
+            var n2 = TextInputs.DeleteNextWord("hello   world", 5, 0);
+            Eq("hello", n2.Text, "DeleteNextWord skips spaces and deletes next word");
+            Eq(5, n2.Caret, "DeleteNextWord keeps caret at 5");
+
+            var n3 = TextInputs.DeleteNextWord("hello world", 11, 0);
+            Eq("hello world", n3.Text, "DeleteNextWord at end of string is no-op");
+            Eq(11, n3.Caret, "DeleteNextWord caret stays at end");
+
+            var n4 = TextInputs.DeleteNextWord("frieren", 3, 0);
+            Eq("fri", n4.Text, "DeleteNextWord mid-word removes right half");
+            Eq(3, n4.Caret, "DeleteNextWord mid-word caret stays 3");
+
+            var n5 = TextInputs.DeleteNextWord("https://feed.example", 5, 0);
+            Eq("httpsfeed.example", n5.Text, "DeleteNextWord deletes punctuation run in URL");
+            Eq(5, n5.Caret, "DeleteNextWord URL caret stays 5");
+
+            var n6 = TextInputs.DeleteNextWord("hello world", 2, 3);
+            Eq("he world", n6.Text, "DeleteNextWord deletes active selection");
+            Eq(2, n6.Caret, "DeleteNextWord selection caret stays 2");
+
+            var n7 = TextInputs.DeleteNextWord("hello   ", 5, 0);
+            Eq("hello", n7.Text, "DeleteNextWord deletes trailing spaces");
+            Eq(5, n7.Caret, "DeleteNextWord trailing spaces caret stays 5");
         }
 
         static void BlendStreamWindow_()

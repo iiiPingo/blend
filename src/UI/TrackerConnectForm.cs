@@ -116,7 +116,7 @@ namespace Blend
         TextBox MakeInput(string text)
         {
             string val = text ?? "";
-            var tb = new TextBox
+            var tb = TextInputs.Enhance(new TextBox
             {
                 Text = val,
                 BorderStyle = BorderStyle.None,
@@ -124,7 +124,7 @@ namespace Blend
                 ForeColor = Theme.Text,
                 Font = fInput,
                 Visible = val.Length > 0,
-            };
+            });
             tb.GotFocus += (o, e) => { tb.Visible = true; Invalidate(); };
             tb.LostFocus += (o, e) => { if (tb.Text.Length == 0) tb.Visible = false; Invalidate(); };
             tb.TextChanged += (o, e) => { if (tb.Text.Length > 0 && !tb.Visible) tb.Visible = true; Invalidate(); };
@@ -779,7 +779,7 @@ namespace Blend
             BuildFonts();
 
             string val = currentId ?? "";
-            idBox = new TextBox
+            idBox = TextInputs.Enhance(new TextBox
             {
                 Text = val,
                 BorderStyle = BorderStyle.None,
@@ -787,7 +787,7 @@ namespace Blend
                 ForeColor = Theme.Text,
                 Font = fInput,
                 Visible = val.Length > 0,
-            };
+            });
             idBox.GotFocus += (o, e) => { idBox.Visible = true; Invalidate(); };
             idBox.LostFocus += (o, e) => { if (idBox.Text.Length == 0) idBox.Visible = false; Invalidate(); };
             idBox.TextChanged += (o, e) =>

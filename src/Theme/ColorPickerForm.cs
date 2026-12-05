@@ -59,7 +59,7 @@ namespace Blend
                 Theme.Stroke(e.Graphics, new RectangleF(0.5f, 0.5f, hexWrap.Width - 1, hexWrap.Height - 1),
                     hexBox.Focused ? Theme.Accent : Theme.Border, S(6), Math.Max(1, s));
             };
-            hexBox = new TextBox
+            hexBox = TextInputs.Enhance(new TextBox
             {
                 BorderStyle = BorderStyle.None,
                 Dock = DockStyle.Fill,
@@ -68,7 +68,7 @@ namespace Blend
                 Font = fHex,
                 MaxLength = 7,
                 Text = Theme.Hex(original),
-            };
+            });
             hexBox.GotFocus += (o, e) => hexWrap.Invalidate();
             hexBox.LostFocus += (o, e) => { hexWrap.Invalidate(); UpdateHexText(); };
             hexBox.TextChanged += (o, e) =>

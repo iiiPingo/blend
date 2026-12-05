@@ -269,7 +269,7 @@ namespace Blend
             btnSave.Enabled = !busy && !string.IsNullOrEmpty(sourcePath) && HasEdits && hasKept;
         }
 
-        TextBox MakeInput(string text) => new TextBox
+        TextBox MakeInput(string text) => TextInputs.Enhance(new TextBox
         {
             Text = text,
             BorderStyle = BorderStyle.None,
@@ -278,7 +278,7 @@ namespace Blend
             Font = fInput,
             Visible = false,
             TextAlign = HorizontalAlignment.Left,
-        };
+        });
 
         void LayoutFooterButtons()
         {

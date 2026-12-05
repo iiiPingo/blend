@@ -164,13 +164,13 @@ namespace Blend
                 BuildFonts();
                 sc = new SmoothScroller(this, () => contentHeight - listArea.Height) { S = v => S(v), TopInset = () => listArea.Y };
 
-                searchBox = new TextBox
+                searchBox = TextInputs.Enhance(new TextBox
                 {
                     BorderStyle = BorderStyle.None,
                     BackColor = Theme.Card,
                     ForeColor = Theme.Text,
                     Font = fBody,
-                };
+                });
                 searchBox.TextChanged += (o, e) =>
                 {
                     debounce.Stop();
@@ -190,14 +190,14 @@ namespace Blend
                 searchBox.LostFocus += (o, e) => Invalidate();
                 Controls.Add(searchBox);
 
-                magnetBox = new TextBox
+                magnetBox = TextInputs.Enhance(new TextBox
                 {
                     BorderStyle = BorderStyle.None,
                     BackColor = Theme.CardSoft,
                     ForeColor = Theme.Text,
                     Font = fBody,
                     Visible = false,
-                };
+                });
                 magnetBox.KeyDown += (o, e) =>
                 {
                     if (e.KeyCode == Keys.Enter)
