@@ -52,6 +52,8 @@ namespace Blend
         // ---------------------------------------------------------------- what the tests (and pictures) use
         public IReadOnlyDictionary<string, Rectangle> Hits => view.Hits;
         public string Page { get => view.Page; set => view.Show_(value); }
+        public string SearchQuery { get => view.SearchQuery; set => view.SetSearch(value); }
+        public void ClearSearch() => view.SetSearch("");
         public int ContentHeight => view.ContentHeight;
         public string Listening => view.Listening;
         public string Warning => view.Warning;
@@ -123,7 +125,13 @@ namespace Blend
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (view.Listening != null) { CaptureKey(keyData); return true; }
-            if (keyData == Keys.Escape) { Close(); return true; }
+            if (keyData == (Keys.Control | Keys.F)) { view.FocusSearch(); return true; }
+            if (keyData == Keys.Escape)
+            {
+                if (!string.IsNullOrEmpty(view.SearchQuery)) { view.SetSearch(""); return true; }
+                Close();
+                return true;
+            }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
@@ -167,9 +175,14 @@ namespace Blend
                 st.Accent = c.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(c);
                 Applied();
             }
+            else if (key == "search:clear") { view.SetSearch(""); return; }
             else if (key.StartsWith("zoomstep:"))
             {
                 if (int.TryParse(key.Substring(9), out int zs)) { st.ZoomStep = zs; Applied(); }
+            }
+            else if (key.StartsWith("osdseconds:"))
+            {
+                if (double.TryParse(key.Substring(11), NumberStyles.Float, CultureInfo.InvariantCulture, out double osd)) { st.OsdSeconds = osd; Applied(); }
             }
             else if (key.StartsWith("anime4k:")) { st.Anime4K = Anime4K.Parse(key.Substring(8)); Applied(); }
             else if (key.StartsWith("watch:")) { st.Watch = TrackPicker.ParseMode(key.Substring(6)); Applied(); }
@@ -235,27 +248,32 @@ namespace Blend
             if (IsHandleCreated) Theme.ApplyTitleBar(Handle);
             if (save) st.Save();
             changed?.Invoke();
+            view.SyncSearchTheme();
             view.Invalidate();
         }
 
         // ---------------------------------------------------------------- the surface: sidebar, cards, input
         sealed class View : Control
         {
+            const int HeaderHeight = 56;
             readonly SettingsForm f;
             float s;
             readonly SmoothScroller sc;
+            readonly TextBox searchBox;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
             readonly List<Placed> placed = new List<Placed>();
             readonly List<Rectangle> cards = new List<Rectangle>();
             readonly List<Group> shown = new List<Group>();
             Font fTitle, fHead, fBody, fSmall, fBold, fGlyph, fNav;
-            string hover, pressed, drag, listening, warning;
+            string hover, pressed, drag, listening, warning, searchQuery = "";
+            Rectangle searchRect, clearRect;
             Keys pending;
             int contentHeight;
 
             sealed class Placed { public Row Row; public Rectangle At; }
 
             public string Page = "general";
+            public string SearchQuery => searchQuery;
             public string Listening => listening;
             public string Warning => warning;
 
@@ -265,7 +283,75 @@ namespace Blend
                 s = form.s;
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
                 BuildFonts();
-                sc = new SmoothScroller(this, () => contentHeight - Height) { S = v => S(v) };
+                sc = new SmoothScroller(this, () => contentHeight - CardsArea.Height) { S = v => S(v) };
+                searchBox = new TextBox
+                {
+                    BorderStyle = BorderStyle.None,
+                    BackColor = Theme.Card,
+                    ForeColor = Theme.Text,
+                    Font = fBody,
+                    Visible = false,
+                };
+                searchBox.TextChanged += (o, e) =>
+                {
+                    string q = searchBox.Text ?? "";
+                    if (q == searchQuery) return;
+                    searchQuery = q;
+                    StopListening();
+                    PopupMenu.CloseCurrent();
+                    sc.JumpTo(0);
+                    Invalidate();
+                };
+                searchBox.GotFocus += (o, e) => Invalidate();
+                searchBox.LostFocus += (o, e) =>
+                {
+                    if (string.IsNullOrEmpty(searchBox.Text)) searchBox.Visible = false;
+                    Invalidate();
+                };
+                Controls.Add(searchBox);
+            }
+
+            public void SyncSearchTheme()
+            {
+                if (searchBox == null) return;
+                searchBox.BackColor = Theme.Card;
+                searchBox.ForeColor = Theme.Text;
+            }
+
+            public void FocusSearch()
+            {
+                PositionSearchBox();
+                searchBox.Visible = true;
+                searchBox.Focus();
+                searchBox.SelectAll();
+                Invalidate();
+            }
+
+            public void SetSearch(string query)
+            {
+                string q = query ?? "";
+                searchQuery = q;
+                if (searchBox.Text != q) searchBox.Text = q;
+                searchBox.Visible = q.Length > 0 || searchBox.Focused;
+                StopListening();
+                PopupMenu.CloseCurrent();
+                sc.JumpTo(0);
+                DoLayout();
+                Invalidate();
+            }
+
+            void PositionSearchBox()
+            {
+                var area = Content;
+                searchRect = new Rectangle(area.X + S(16), S(12), area.Width - S(32), S(34));
+                clearRect = new Rectangle(searchRect.Right - S(30), searchRect.Y + S(5), S(24), S(24));
+                if (searchBox == null) return;
+                int bh = searchBox.PreferredHeight;
+                int bx = searchRect.X + S(32);
+                int bw = Math.Max(S(60), searchRect.Width - S(66));
+                int by = searchRect.Y + (searchRect.Height - bh) / 2;
+                if (searchBox.Left != bx || searchBox.Top != by || searchBox.Width != bw || searchBox.Height != bh)
+                    searchBox.SetBounds(bx, by, bw, bh);
             }
 
             void BuildFonts()
@@ -288,6 +374,7 @@ namespace Blend
                 if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
                 s = newScale;
                 BuildFonts();
+                if (searchBox != null) searchBox.Font = fBody;
             }
 
             public void RelayoutAfterScale()
@@ -300,13 +387,19 @@ namespace Blend
             int S(float v) => (int)Math.Round(v * s);
 
             public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
-            public int ContentHeight { get { DoLayout(); return contentHeight; } }
+            public int ContentHeight { get { DoLayout(); return CardsArea.Y + contentHeight; } }
 
             public void Show_(string page)
             {
                 if (!PageNames.Any(p => p.Key == page)) return;
                 StopListening();
                 PopupMenu.CloseCurrent();
+                if (!string.IsNullOrEmpty(searchQuery))
+                {
+                    searchQuery = "";
+                    if (searchBox.Text.Length > 0) searchBox.Text = "";
+                    searchBox.Visible = false;
+                }
                 Page = page;
                 hover = null;
                 sc.JumpTo(0);
@@ -318,6 +411,7 @@ namespace Blend
 
             // ------------------------------------------------------------ layout
             Rectangle Content => new Rectangle(S(SideWidth), 0, Math.Max(S(200), Width - S(SideWidth)), Height);
+            Rectangle CardsArea => new Rectangle(S(SideWidth), S(HeaderHeight), Math.Max(S(200), Width - S(SideWidth)), Math.Max(S(100), Height - S(HeaderHeight)));
 
             int RowHeight(Row r, int width)
             {
@@ -342,9 +436,13 @@ namespace Blend
             {
                 hits.Clear(); placed.Clear(); cards.Clear(); shown.Clear();
                 for (int i = 0; i < PageNames.Length; i++) hits["nav:" + PageNames[i].Key] = new Rectangle(S(10), S(62) + i * S(38), S(SideWidth - 20), S(34));
-                var area = Content;
-                int x = area.X + S(16), w = area.Width - S(32), y = S(16) - sc.Value;
-                foreach (var group in f.Groups(Page))
+                PositionSearchBox();
+                bool searching = !string.IsNullOrWhiteSpace(searchQuery);
+                if (!string.IsNullOrEmpty(searchQuery)) hits["search:clear"] = clearRect;
+                var area = CardsArea;
+                int x = area.X + S(16), w = area.Width - S(32), y = area.Y + S(2) - sc.Value;
+                var groups = searching ? f.SearchGroups(searchQuery) : f.Groups(Page);
+                foreach (var group in groups)
                 {
                     int top = y;
                     y += group.Title != null ? S(36) : S(8);
@@ -361,7 +459,7 @@ namespace Blend
                     shown.Add(group);
                     y += S(12);
                 }
-                contentHeight = y + sc.Value + S(4);
+                contentHeight = (y + sc.Value) - area.Y + S(4);
             }
 
             void Targets(Row r, Rectangle at)
@@ -411,15 +509,27 @@ namespace Blend
                 g.Clear(Theme.Bg);
 
                 var area = Content;
-                g.SetClip(area);
+                var ca = CardsArea;
+                g.SetClip(ca);
+                bool searching = !string.IsNullOrWhiteSpace(searchQuery);
+                if (searching && cards.Count == 0)
+                {
+                    TextRenderer.DrawText(g, "No settings match \"" + searchQuery.Trim() + "\"", fBody,
+                        new Rectangle(ca.X + S(16), ca.Y + S(28), ca.Width - S(32), S(28)), Theme.Dim, Ux.C);
+                }
                 for (int i = 0; i < cards.Count; i++)
                 {
                     var c = cards[i];
-                    if (c.Bottom < 0 || c.Top > Height) continue;
+                    if (c.Bottom < ca.Y || c.Top > Height) continue;
                     Theme.Fill(g, c, Theme.Card, S(10));
                     Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1), Theme.Hairline, S(10), Math.Max(1, s));
                     if (shown[i].Title == null) continue;
                     TextRenderer.DrawText(g, shown[i].Title, fHead, new Rectangle(c.X + S(16), c.Y + S(8), c.Width - S(150), S(24)), Theme.Text, Ux.L);
+                    if (shown[i].SectionLabel != null)
+                    {
+                        TextRenderer.DrawText(g, shown[i].SectionLabel, fSmall, new Rectangle(c.Right - S(146), c.Y + S(9), S(130), S(22)), Theme.Dim, Ux.R);
+                        continue;
+                    }
                     var badge = shown[i].Badge?.Invoke();
                     if (badge == null) continue;
                     var pill = new Rectangle(c.Right - S(16) - S(104), c.Y + S(10), S(104), S(22));
@@ -428,10 +538,14 @@ namespace Blend
                     TextRenderer.DrawText(g, badge, fSmall, pill, on ? Theme.Accent : Theme.Dim, Ux.C);
                 }
                 foreach (var p in placed)
-                    if (p.At.Bottom >= 0 && p.At.Top <= Height) DrawRow(g, p.Row, p.At);
+                    if (p.At.Bottom >= ca.Y && p.At.Top <= Height) DrawRow(g, p.Row, p.At);
 
-                if (contentHeight > Height) sc.DrawBar(g);
+                if (contentHeight > ca.Height) sc.DrawBar(g);
                 g.ResetClip();
+
+                // fixed search bar header above the cards
+                using (var b = new SolidBrush(Theme.Bg)) g.FillRectangle(b, area.X, 0, area.Width, ca.Y);
+                DrawSearchBar(g);
 
                 // the sidebar
                 using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, 0, 0, area.X, Height);
@@ -446,13 +560,48 @@ namespace Blend
                 foreach (var page in PageNames)
                 {
                     var r = hits["nav:" + page.Key];
-                    bool sel = Page == page.Key;
+                    bool sel = !searching && Page == page.Key;
                     if (sel) Theme.Fill(g, r, Theme.AccentSoft, S(8));
                     else if (hover == "nav:" + page.Key) Theme.Fill(g, r, Theme.CardHi, S(8));
                     if (sel) Theme.Fill(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), Theme.Accent, S(1.5f));
                     TextRenderer.DrawText(g, page.Value, fNav, new Rectangle(r.X + S(14), r.Y, r.Width - S(18), r.Height), sel ? Theme.Text : Theme.Sub, Ux.L);
                 }
                 TextRenderer.DrawText(g, "Blend " + DisplayVersion, fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
+            }
+
+            void DrawSearchBar(Graphics g)
+            {
+                bool focused = searchBox.Focused;
+                bool hasText = !string.IsNullOrEmpty(searchQuery);
+                Theme.Fill(g, searchRect, Theme.Card, S(9));
+                Color border = focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+                Theme.Stroke(g, new RectangleF(searchRect.X + 0.5f, searchRect.Y + 0.5f, searchRect.Width - 1, searchRect.Height - 1), border, S(9), Math.Max(1, focused ? s * 1.4f : s));
+
+                // vector magnifying glass icon
+                float ix = searchRect.X + S(12), iy = searchRect.Y + searchRect.Height / 2f - S(6);
+                using (var pen = new Pen(focused ? Theme.Accent : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    g.DrawEllipse(pen, ix, iy, S(9.5f), S(9.5f));
+                    g.DrawLine(pen, ix + S(8.2f), iy + S(8.2f), ix + S(12), iy + S(12));
+                }
+
+                if (!hasText && !focused)
+                {
+                    TextRenderer.DrawText(g, "Search settings...", fBody, new Rectangle(searchRect.X + S(32), searchRect.Y, searchRect.Width - S(96), searchRect.Height), Theme.Dim, Ux.L);
+                    var hintRect = new Rectangle(searchRect.Right - S(58), searchRect.Y + S(6), S(48), S(22));
+                    Theme.Fill(g, hintRect, Theme.CardSoft, S(6));
+                    TextRenderer.DrawText(g, "Ctrl+F", fSmall, hintRect, Theme.Dim, Ux.C);
+                }
+                else if (hasText)
+                {
+                    if (hover == "search:clear") Theme.Fill(g, clearRect, Theme.CardHi, clearRect.Height / 2f);
+                    float cx = clearRect.X + clearRect.Width / 2f, cy = clearRect.Y + clearRect.Height / 2f, r = S(3.8f);
+                    using (var pen = new Pen(hover == "search:clear" ? Theme.Text : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(pen, cx - r, cy - r, cx + r, cy + r);
+                        g.DrawLine(pen, cx + r, cy - r, cx - r, cy + r);
+                    }
+                }
             }
 
             void DrawRow(Graphics g, Row r, Rectangle at)
@@ -641,8 +790,13 @@ namespace Blend
             string HitAt(Point p)
             {
                 DoLayout();
+                if (!string.IsNullOrEmpty(searchQuery) && clearRect.Contains(p)) return "search:clear";
+                if (p.X >= Content.X && p.Y < CardsArea.Y) return null;
                 foreach (var kv in hits)
+                {
+                    if (kv.Key == "search:clear") continue;
                     if (kv.Value.Contains(p) && (kv.Key.StartsWith("nav:") || p.X >= Content.X)) return Disabled(kv.Key) ? null : kv.Key;
+                }
                 return null;
             }
 
@@ -660,6 +814,11 @@ namespace Blend
             protected override void OnMouseDown(MouseEventArgs e)
             {
                 base.OnMouseDown(e);
+                if (e.Button == MouseButtons.Left && searchRect.Contains(e.Location) && (string.IsNullOrEmpty(searchQuery) || !clearRect.Contains(e.Location)))
+                {
+                    FocusSearch();
+                    return;
+                }
                 if (sc.MouseDown(e)) return;
                 string h = HitAt(e.Location);
                 PopupMenu.CloseUnless(this, h);
@@ -680,7 +839,9 @@ namespace Blend
                 if (drag != null) { Drag(e.X); return; }
                 if (sc.MouseMove(e)) { if (hover != null) { hover = null; Invalidate(); } Cursor = Cursors.Default; return; }
                 string h = HitAt(e.Location);
-                if (h != hover) { hover = h; Cursor = h != null ? Cursors.Hand : Cursors.Default; Invalidate(); }
+                Cursor want = h != null ? Cursors.Hand : (searchRect.Contains(e.Location) ? Cursors.IBeam : Cursors.Default);
+                if (Cursor != want) Cursor = want;
+                if (h != hover) { hover = h; Invalidate(); }
             }
 
             protected override void OnMouseUp(MouseEventArgs e)

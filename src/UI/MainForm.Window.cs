@@ -720,6 +720,7 @@ namespace Blend
             }
             zoom.StepPercent = st.ZoomStep;
             gestures.HoldEnabled = st.Hold2x;
+            toast.HoldSeconds = skipToast.HoldSeconds = volumeHud.HoldSeconds = st.OsdSeconds;
             ApplyBarSettings();
             if (player == null) return;
             Subtitles.Apply(player, st.Subs);
@@ -733,6 +734,7 @@ namespace Blend
             if (anime != null && anime.Mode != st.Anime4K) SetAnime4K(st.Anime4K);
             if (bars != null && bars.On != st.BlackBars) SetBlackBars(st.BlackBars);
             if (st.SmoothMotion != appliedSmoothMotion) { appliedSmoothMotion = st.SmoothMotion; SmoothMotion.Apply(player, st.SmoothMotion); }
+            if (st.DialogueBoost != appliedDialogueBoost) { appliedDialogueBoost = st.DialogueBoost; DialogueBoost.Apply(player, st.DialogueBoost); }
             if (PictureAdjust.Signature(st) != appliedPicture) ApplyPicture();
             if (st.LockVideoShape != appliedLockVideoShape)
             {

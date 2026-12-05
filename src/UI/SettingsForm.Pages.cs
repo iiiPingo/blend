@@ -13,8 +13,12 @@ namespace Blend
     {
         public static readonly KeyValuePair<string, string>[] PageNames =
         {
-            Pair("general", "General"), Pair("bar", "Bar and controls"), Pair("playback", "Playback"),
-            Pair("subtitles", "Subtitles"), Pair("anime", "Anime"), Pair("tracking", "Tracking"), Pair("shortcuts", "Shortcuts"),
+            Pair("general", "General"),
+            Pair("playback", "Playback"),
+            Pair("video", "Video & Audio"),
+            Pair("discord", "Discord"),
+            Pair("anime", "Anime & Tracking"),
+            Pair("shortcuts", "Shortcuts"),
         };
 
         static KeyValuePair<string, string> Pair(string k, string v) => new KeyValuePair<string, string>(k, v);
@@ -39,6 +43,7 @@ namespace Blend
         sealed class Group
         {
             public string Title;
+            public string SectionLabel;                      // shown muted on the right when displaying search results
             public Func<string> Badge;
             public List<Row> Rows = new List<Row>();
         }
@@ -73,6 +78,7 @@ namespace Blend
                     { "lockshape", On(() => st.LockVideoShape, v => st.LockVideoShape = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
                     { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
+                    { "dialogueboost", On(() => st.DialogueBoost, v => st.DialogueBoost = v) },
                     { "resume", On(() => st.ResumePlayback, v => st.ResumePlayback = v) },
                     { "hold2x", On(() => st.Hold2x, v => st.Hold2x = v) },
                     { "autoskipintro", On(() => st.AutoSkipIntro, v => st.AutoSkipIntro = v) },
@@ -136,6 +142,13 @@ namespace Blend
         static Group Card(string title, params Row[] rows) => new Group { Title = title, Rows = rows.ToList() };
 
         static string Seconds(double v) => v.ToString("0.##", CultureInfo.InvariantCulture) + "s";
+
+        static string OsdKey(double v)
+        {
+            foreach (var p in Settings.OsdPresets)
+                if (Math.Abs(v - p) < 0.05) return p.ToString("0.##", CultureInfo.InvariantCulture);
+            return v.ToString("0.##", CultureInfo.InvariantCulture);
+        }
 
         bool DiscordConfigured => DiscordRpc.IsConfiguredWith(st.DiscordClientId);
 
@@ -237,53 +250,23 @@ namespace Blend
         {
             switch (page)
             {
-                case "bar":
-                    yield return Card("Bar buttons",
-                        Toggle_("showskip", "Skip intro", "Off: the keyboard shortcut and the More menu still skip"),
-                        Toggle_("showanime4k", "Anime4K pill"),
-                        Toggle_("showcompare", "Hold to compare"),
-                        Toggle_("showbars", "Remove black bars"),
-                        Toggle_("showedit", "Edit video", "The film button beside Settings at the top; it opens and closes the editor"),
-                        Toggle_("showqueue", "Up next queue"),
-                        Toggle_("showcopy", "Copy frame"),
-                        Toggle_("showspeed", "Speed"));
-                    yield return Card("Seek bar",
-                        Toggle_("chapterticks", "Chapter marks"),
-                        Toggle_("seekpreview", "Seek bar preview", "Shows a thumbnail while hovering the seek bar"));
-                    yield return Card("Hiding",
-                        Slide("hidedelay", "Hide the bars after the mouse rests", () => Seconds(st.HideDelay)),
-                        Note(() => "They show while the mouse moves over the video, and leave at once when it leaves Blend."));
-                    break;
-
                 case "playback":
-                    yield return Card("Video",
-                        Segments("anime4k", "Anime4K preset", 84, () => Anime4K.Name(st.Anime4K), Anime4K.All.Select(m => Pair(Anime4K.Name(m), Anime4K.Label(m))).ToArray()),
-                        Toggle_("blackbars", "Remove black bars", "Applies to every video"),
-                        Toggle_("smoothmotion", "Smooth motion", "Blends frames to match your screen"),
-                        Note(() => "Works best while Blend is focused (Windows may throttle background windows)."));
-                    yield return Card("Picture",
-                        PictureSlider("brightness", "Brightness"),
-                        PictureSlider("contrast", "Contrast"),
-                        PictureSlider("saturation", "Saturation"),
-                        PictureSlider("gamma", "Gamma / Tone"),
-                        PictureSlider("hue", "Hue"),
-                        Note(() => "Changes show on the video as you drag, for every video. Double-click a slider to put it back to 0."),
-                        Buttons(new Button_ { Key = "picturereset", Text = "Reset to default", Enabled = () => !PictureAdjust.IsDefault(st) }));
-                    yield return Card("Controls",
+                    yield return Card("Playback & controls",
                         Toggle_("resume", "Resume where you left off", "Remembers your spot in each video"),
                         Toggle_("hold2x", "Hold for 2x speed", "Hold the mouse on the video, or a side button"),
                         Slide("scrollstep", "Volume per scroll notch", () => st.ScrollStep + "%"),
                         Slide("seekshort", "Short seek (Left / Right)", () => st.SeekShort + "s"),
                         Slide("seeklong", "Long seek (Shift+Left / Right, J / L)", () => st.SeekLong + "s"),
-                        Segments("zoomstep", "Zoom step", 56, () => st.ZoomStep.ToString(CultureInfo.InvariantCulture), Pair("2", "2%"), Pair("5", "5%"), Pair("10", "10%"), Pair("25", "25%")));
-                    yield return Card("Intro and outro",
-                        Toggle_("autoskipintro", "Auto-skip intro", "Found from chapter names and lengths, with Undo"),
-                        Toggle_("autoskipoutro", "Auto-skip outro"),
-                        Toggle_("aniskip", "Find intro and outro times online (AniSkip)", "Sends the anime title to aniskip.com when a file has no chapters"),
-                        Toggle_("aniskipask", "Ask me which anime it is when AniSkip can't tell", "A pop-up with a search bar: pick the anime or rename the folder", () => !st.AniSkip),
-                        Buttons(new Button_ { Key = "noaskreset", Text = "Reset folders I said no to", Enabled = () => Anime?.Folders?.NoAskCount > 0 }),
+                        Segments("zoomstep", "Zoom step", 56, () => st.ZoomStep.ToString(CultureInfo.InvariantCulture), Pair("2", "2%"), Pair("5", "5%"), Pair("10", "10%"), Pair("25", "25%")),
+                        Segments("osdseconds", "OSD timer", 52, () => OsdKey(st.OsdSeconds), Pair("1", "1s"), Pair("1.5", "1.5s"), Pair("2", "2s"), Pair("3", "3s"), Pair("5", "5s")));
+                    yield return Card("Seek bar",
+                        Toggle_("chapterticks", "Chapter marks"),
+                        Toggle_("seekpreview", "Seekbar hover previews", "Shows a thumbnail while hovering the seek bar"));
+                    yield return Card("Auto-skip chapters",
+                        Toggle_("autoskipintro", "Auto-skip intro", "Skips opening chapters in any show from chapter names and lengths, with Undo"),
+                        Toggle_("autoskipoutro", "Auto-skip outro", "Skips ending chapters in any show, with Undo"),
                         Slide("introskip", "Skip length without chapters", () => st.SkipSeconds + "s"));
-                    yield return Card("Sub or dub",
+                    yield return Card("Languages",
                         Segments("watch", "Viewing mode", 78, () => TrackPicker.ModeName(st.Watch), Pair("sub", "Sub"), Pair("dub", "Dub"), Pair("custom", "Custom")),
                         Pick("audiolang", st.Watch == WatchMode.Custom ? "Audio language" : "Dub language", () => Languages.Name(st.AudioLang)),
                         Pick("sublang", "Subtitle language", () => Languages.Name(st.SubLang)),
@@ -292,28 +275,47 @@ namespace Blend
                             : "Auto means English here. A track you pick in the player stays for that video."));
                     break;
 
-                case "subtitles":
-                    var style = Card("Subtitle style",
+                case "video":
+                    yield return Card("Video",
+                        Segments("anime4k", "Anime4K preset", 84, () => Anime4K.Name(st.Anime4K), Anime4K.All.Select(m => Pair(Anime4K.Name(m), Anime4K.Label(m))).ToArray()),
+                        Toggle_("blackbars", "Remove black bars", "Applies to every video"),
+                        Toggle_("smoothmotion", "Smooth motion", "Blends frames to match your screen"),
+                        Note(() => "Works best while Blend is focused (Windows may throttle background windows)."));
+                    yield return Card("Picture & Color",
+                        PictureSlider("brightness", "Brightness"),
+                        PictureSlider("contrast", "Contrast"),
+                        PictureSlider("saturation", "Saturation"),
+                        PictureSlider("gamma", "Gamma / Tone"),
+                        PictureSlider("hue", "Hue"),
+                        Note(() => "Changes show on the video as you drag, for every video. Double-click a slider to put it back to 0."),
+                        Buttons(new Button_ { Key = "picturereset", Text = "Reset to default", Enabled = () => !PictureAdjust.IsDefault(st) }));
+                    yield return Card("Audio",
+                        Toggle_("dialogueboost", "Dialogue boost", "Makes quiet speech easier to hear without raising loud scenes"));
+                    yield return Card("Subtitles",
                         Pick("subfont", "Font", () => Subtitles.FontText(st.Subs.Font)),
                         Slide("subsize", "Size", () => st.Subs.Size.ToString()),
                         Slide("subpos", "Vertical position", () => Subtitles.PositionText(st.Subs.Position)),
                         new Row { Kind = RowKind.Swatches, Key = "subcolor", Label = "Text colour", Colors = Subtitles.TextColors, Picked = () => Theme.TryHex(st.Subs.Color, out var c) ? c : Color.White },
                         Slide("suboutline", "Outline", () => Subtitles.EdgeText(st.Subs.Outline)),
                         Slide("subshadow", "Shadow", () => Subtitles.EdgeText(st.Subs.Shadow)),
-                        Toggle_("subbox", "Background box"));
-                    yield return style;
-                    yield return Card("Styled subtitles",
-                        Toggle_("forceass", "Force style on .ASS"),
-                        Note(() => "Off keeps styled anime subtitles and signs exactly as they were made."),
+                        Toggle_("subbox", "Background box"),
+                        Toggle_("forceass", "Force style on .ASS", "Off keeps styled subtitles and signs exactly as they were made"),
+                        Toggle_("autosyncsubs", "Auto-sync subtitles", "Lines subtitles up with speech when a video opens, with Undo"),
                         Buttons(Btn("subreset", "Reset style")));
-                    yield return Card("Timing",
-                        Toggle_("autosyncsubs", "Auto-sync subtitles", "Lines subtitles up with the speech when a video opens, with Undo"),
-                        Note(() => "Listens to the first 15 minutes with ffmpeg and only moves the timing (the file is never changed). Off by default."));
+                    break;
+
+                case "discord":
+                    yield return Card("Discord status",
+                        Toggle_("discordrpc", "Show what I'm watching on Discord",
+                            DiscordConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"),
+                        Toggle_("discordposter", "Poster art", "Sends the title to AniList to show cover art on Discord", () => !st.DiscordRpc || !DiscordConfigured),
+                        Toggle_("discordeptitle", "Episode title", "Looks up the episode title on MyAnimeList by episode number", () => !st.DiscordRpc || !DiscordConfigured),
+                        Segments("discordlink", "Profile link", 78, () => DiscordLinkShown, Pair("mal", "MAL"), Pair("anilist", "AniList"), Pair("none", "None")),
+                        Note(() => "Buttons: Get Minibar, plus the profile link above. Other people see them on your profile; your own Discord never shows them.", "discordbuttonsnote"));
                     break;
 
                 case "anime":
-                case "tracking":
-                    foreach (var g in AnimeGroups(page)) yield return g;
+                    foreach (var g in AnimeGroups()) yield return g;
                     break;
 
                 case "shortcuts":
@@ -336,20 +338,144 @@ namespace Blend
                         Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"),
                         Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"),
                         Toggle_("taskbarbuttons", "Taskbar preview buttons", "Previous, Play/Pause and Next under Blend's taskbar preview"));
-                    yield return Card("Discord",
-                        Toggle_("discordrpc", "Show what I'm watching on Discord",
-                            DiscordConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"),
-                        Toggle_("discordposter", "Show the anime's poster", "Sends the anime title to AniList to find its cover", () => !st.DiscordRpc || !DiscordConfigured),
-                        Toggle_("discordeptitle", "Show the episode title", "Looks it up on MyAnimeList by episode number", () => !st.DiscordRpc || !DiscordConfigured),
-                        Segments("discordlink", "Anime page button", 78, () => DiscordLinkShown, Pair("mal", "MAL"), Pair("anilist", "AniList"), Pair("none", "None")),
-                        Note(() => "Buttons: Get Minibar, plus the anime page above. Other people see them on your profile; your own Discord never shows them.", "discordbuttonsnote"));
+                    yield return Card("Screen share",
+                        Note(() => "Screen-share progress bar options are ready here and will be wired in the next update.", "screensharenote"));
+                    yield return Card("Player bar",
+                        Toggle_("showskip", "Skip intro", "Off: the keyboard shortcut and the More menu still skip"),
+                        Toggle_("showanime4k", "Anime4K pill"),
+                        Toggle_("showcompare", "Hold to compare"),
+                        Toggle_("showbars", "Remove black bars"),
+                        Toggle_("showedit", "Edit video", "The film button beside Settings at the top; it opens and closes the editor"),
+                        Toggle_("showqueue", "Up next queue"),
+                        Toggle_("showcopy", "Copy frame"),
+                        Toggle_("showspeed", "Speed"),
+                        Slide("hidedelay", "Hide the bars after the mouse rests", () => Seconds(st.HideDelay)));
                     bool on = isRegistered();
-                    var player = Card("Video player",
+                    var player = Card("File associations & menus",
                         Note(() => note ?? "Blend lists itself in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and Unregister undoes it.", "playernote"),
-                        on ? Buttons(Btn("defaults", "Open Default apps"), Btn("unregister", "Unregister")) : Buttons(Btn("register", "Register as video player", true)));
+                        on ? Buttons(Btn("defaults", "Open Default apps"), Btn("unregister", "Unregister")) : Buttons(Btn("register", "Register as video player", true)),
+                        Toggle_("foldermenu", "Add to the folder right-click menu", "\"Identify and rename episodes with Blend\" (Show more options on Windows 11)"));
                     player.Badge = () => isRegistered() ? "Registered" : "Not registered";
                     yield return player;
                     break;
+            }
+        }
+
+        // Lightweight in-memory synonyms for live Settings search
+        static readonly Dictionary<string, string> SearchKeywords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["theme"] = "theme dark oled light appearance look colour color",
+            ["accent"] = "accent color colour theme custom picker",
+            ["newwindow"] = "window new instance separate",
+            ["lockshape"] = "window shape aspect ratio lock resize",
+            ["taskbarbuttons"] = "taskbar preview buttons thumbnail media controls",
+            ["screensharenote"] = "share screen screenshare stream discord progress bar",
+            ["foldermenu"] = "folder context right-click menu shell explorer rename",
+            ["register"] = "file association default apps open with video player mkv mp4",
+            ["unregister"] = "file association default apps open with video player",
+            ["defaults"] = "file association default apps open with",
+            ["resume"] = "resume playback continue remember position start",
+            ["hold2x"] = "speed 2x fast forward hold mouse",
+            ["scrollstep"] = "volume wheel scroll step audio",
+            ["seekshort"] = "seek skip jump short arrow left right",
+            ["seeklong"] = "seek skip jump long shift j l",
+            ["zoomstep"] = "zoom magnify scale step percent",
+            ["osdseconds"] = "osd toast notification overlay popup timer duration seconds message",
+            ["chapterticks"] = "chapter ticks marks seek bar",
+            ["seekpreview"] = "seekbar hover preview thumbnail scrub",
+            ["autoskipintro"] = "skip intro opening op chapter auto",
+            ["autoskipoutro"] = "skip outro ending ed chapter auto",
+            ["introskip"] = "skip intro length seconds chapter",
+            ["watch"] = "sub dub subtitle audio language viewing mode",
+            ["audiolang"] = "audio dub language track sound",
+            ["sublang"] = "sub subs subtitle language track",
+            ["anime4k"] = "anime4k upscale shader sharpness video quality",
+            ["blackbars"] = "black bars letterbox pillarbox crop video",
+            ["smoothmotion"] = "smooth motion interpolation fps 60fps video",
+            ["brightness"] = "color colour picture video image brightness",
+            ["contrast"] = "color colour picture video image contrast",
+            ["saturation"] = "color colour picture video image saturation",
+            ["gamma"] = "color colour picture video image gamma tone",
+            ["hue"] = "color colour picture video image hue",
+            ["picturereset"] = "color colour picture reset default",
+            ["dialogueboost"] = "audio dialogue voice speech boost quiet loud sound",
+            ["subfont"] = "sub subs subtitle font text style",
+            ["subsize"] = "sub subs subtitle size text style",
+            ["subpos"] = "sub subs subtitle position vertical",
+            ["subcolor"] = "sub subs subtitle color colour text",
+            ["suboutline"] = "sub subs subtitle outline border",
+            ["subshadow"] = "sub subs subtitle shadow",
+            ["subbox"] = "sub subs subtitle background box",
+            ["forceass"] = "sub subs subtitle ass ssa styled",
+            ["autosyncsubs"] = "sub subs subtitle sync timing ffmpeg",
+            ["subreset"] = "sub subs subtitle reset style",
+            ["discordrpc"] = "discord rpc status rich presence watching activity",
+            ["discordposter"] = "discord poster cover art anilist",
+            ["discordeptitle"] = "discord episode title mal myanimelist",
+            ["discordlink"] = "discord profile link button mal anilist",
+            ["aniskip"] = "aniskip anime skip intro outro online lookup",
+            ["aniskipask"] = "aniskip anime ask unsure search popup",
+            ["noaskreset"] = "aniskip anime reset folders",
+            ["trackanilist"] = "anilist al tracker sync anime list",
+            ["trackmal"] = "mal myanimelist tracker sync anime list",
+            ["trackwhen"] = "tracker sync mal anilist list progress when",
+            ["trackpercent"] = "tracker sync mal anilist percent",
+            ["trackminutes"] = "tracker sync mal anilist minutes",
+            ["trackwatching"] = "tracker sync mal anilist watching status",
+            ["renameformat"] = "rename episode bulk format anime",
+            ["renamepad"] = "rename episode digits padding anime",
+            ["renamefolder"] = "rename episode bulk folder undo anime",
+            ["fm:add"] = "fix matches folder anime identify",
+        };
+
+        public static bool SearchMatches(string query, string haystack)
+        {
+            if (string.IsNullOrWhiteSpace(query)) return true;
+            string hay = haystack ?? "";
+            foreach (var token in query.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+                if (hay.IndexOf(token, StringComparison.OrdinalIgnoreCase) < 0) return false;
+            return true;
+        }
+
+        string RowSearchText(string sectionName, string cardTitle, Row r)
+        {
+            var parts = new List<string> { sectionName, cardTitle };
+            if (!string.IsNullOrEmpty(r.Label)) parts.Add(r.Label);
+            if (!string.IsNullOrEmpty(r.Hint)) parts.Add(r.Hint);
+            if (!string.IsNullOrEmpty(r.Key) && SearchKeywords.TryGetValue(r.Key, out var kw)) parts.Add(kw);
+            if (r.Kind == RowKind.Note && r.Value != null) parts.Add(r.Value());
+            if (r.Kind == RowKind.Shortcut) { parts.Add("shortcut key keybind hotkey"); parts.Add(st.Shortcuts.Text(r.Key)); }
+            if (r.Options != null) foreach (var o in r.Options) parts.Add(o.Value);
+            if (r.Buttons != null)
+            {
+                foreach (var b in r.Buttons)
+                {
+                    parts.Add(b.Text);
+                    if (SearchKeywords.TryGetValue(b.Key, out var bkw)) parts.Add(bkw);
+                    if (b.Key.Contains("anilist")) parts.Add("anilist tracker sync");
+                    if (b.Key.Contains("mal")) parts.Add("mal myanimelist tracker sync");
+                }
+            }
+            return string.Join(" ", parts);
+        }
+
+        IEnumerable<Group> SearchGroups(string query)
+        {
+            foreach (var page in PageNames)
+            {
+                foreach (var group in Groups(page.Key))
+                {
+                    var matched = new List<Row>();
+                    bool hasInteractive = group.Rows.Any(r => r.Kind != RowKind.Note);
+                    foreach (var row in group.Rows)
+                    {
+                        if (row.Kind == RowKind.Note && hasInteractive) continue;
+                        if (SearchMatches(query, RowSearchText(page.Value, group.Title, row)))
+                            matched.Add(row);
+                    }
+                    if (matched.Count > 0)
+                        yield return new Group { Title = group.Title, SectionLabel = page.Value, Rows = matched };
+                }
             }
         }
     }

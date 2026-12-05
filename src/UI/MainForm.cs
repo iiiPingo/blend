@@ -63,7 +63,7 @@ namespace Blend
         PartsPopup partsPop;
         Icon ownedIcon;
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
-        bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
+        bool appliedSmoothMotion, appliedDialogueBoost, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
         double prevEditPos;
         double? pendingSpeed;
         long saveDue = -1, lastResumeSaveMs, pendingSpeedUntilMs;
@@ -107,9 +107,9 @@ namespace Blend
             barWin = new OverlayWindow(bar, true, 0.96);
             topWin = new OverlayWindow(top, false, 0.94);
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };
-            toast = new Toast(s);
-            skipToast = new Toast(s, true);
-            volumeHud = new VolumeHud(s);
+            toast = new Toast(s) { HoldSeconds = st.OsdSeconds };
+            skipToast = new Toast(s, true) { HoldSeconds = st.OsdSeconds };
+            volumeHud = new VolumeHud(s) { HoldSeconds = st.OsdSeconds };
             ApplyBarSettings();
             appliedLook = Look;
             Controls.Add(video);
@@ -208,6 +208,7 @@ namespace Blend
             anime.Changed += () => { bar.Anime4K = anime.Mode; bar.Comparing = anime.Comparing; bar.Invalidate(); };
             anime.Apply();
             appliedSmoothMotion = st.SmoothMotion;
+            appliedDialogueBoost = st.DialogueBoost;
             appliedLockVideoShape = st.LockVideoShape;
             if (st.SmoothMotion) SmoothMotion.Apply(player, true);
             if (st.DialogueBoost) DialogueBoost.Apply(player, true);

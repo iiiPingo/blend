@@ -312,12 +312,11 @@ namespace Blend
                 Ok(h.ContainsKey("theme:dark") && h.ContainsKey("theme:oled") && h.ContainsKey("accent:custom") && h.Keys.Count(k => k.StartsWith("accent:")) == Theme.Presets.Length + 1, "theme, presets and custom accent");
                 var wanted = new Dictionary<string, string[]>
                 {
-                    { "general", new[] { "theme:dark", "register" } },
-                    { "bar", new[] { "showskip", "showanime4k", "showcompare", "showbars", "showcopy", "showspeed", "chapterticks", "hidedelay" } },
-                    { "playback", new[] { "anime4k:off", "anime4k:hq", "blackbars", "hold2x", "scrollstep", "autoskipintro", "autoskipoutro", "introskip", "watch:sub", "watch:dub", "watch:custom", "audiolang", "sublang" } },
-                    { "subtitles", new[] { "subfont", "subsize", "subpos", "subcolor:0", "suboutline", "subshadow", "subbox", "forceass", "subreset", "autosyncsubs" } },
-                    { "anime", new[] { "renameformat", "renamepad:2", "renamepad:3", "foldermenu", "renamefolder", "noaskreset" } },
-                    { "tracking", new[] { "trackwhen:percent", "trackwhen:manual", "trackpercent", "trackminutes", "trackwatching", "fm:add" } },
+                    { "general", new[] { "theme:dark", "register", "foldermenu", "showskip", "showanime4k", "showcompare", "showbars", "showcopy", "showspeed", "hidedelay" } },
+                    { "playback", new[] { "resume", "hold2x", "scrollstep", "seekshort", "seeklong", "zoomstep:10", "osdseconds:2", "chapterticks", "seekpreview", "autoskipintro", "autoskipoutro", "introskip", "watch:sub", "watch:dub", "watch:custom", "audiolang", "sublang" } },
+                    { "video", new[] { "anime4k:off", "anime4k:hq", "blackbars", "smoothmotion", "brightness", "picturereset", "dialogueboost", "subfont", "subsize", "subpos", "subcolor:0", "suboutline", "subshadow", "subbox", "forceass", "subreset", "autosyncsubs" } },
+                    { "discord", new[] { "discordrpc", "discordposter", "discordeptitle", "discordlink:none" } },
+                    { "anime", new[] { "aniskip", "aniskipask", "noaskreset", "trackwhen:percent", "trackwhen:manual", "trackpercent", "trackminutes", "trackwatching", "fm:add", "renameformat", "renamepad:2", "renamepad:3", "renamefolder" } },
                     { "shortcuts", ShortcutMap.Actions.Select(a => "key:" + a.Id).Concat(new[] { "keysreset" }).ToArray() },
                 };
                 foreach (var page in SettingsForm.PageNames)

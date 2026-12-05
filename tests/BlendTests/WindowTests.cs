@@ -369,7 +369,7 @@ namespace Blend
                 f.WheelForTest(120);
                 Ok(fake.Get("mute") == "no" && !f.VolumeHudForTest.Muted, "scrolling up unmutes");
                 st.ScrollStep = 5;
-                Pump(1500);
+                Pump(2500);
                 Ok(!f.VolumeHudForTest.Visible, "and the volume bar fades away");
 
                 // ---------------- auto-skip with Undo

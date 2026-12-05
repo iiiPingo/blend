@@ -32,7 +32,10 @@ namespace Blend
         public static readonly double DefaultHideDelay = Math.Round(OldHideDelay / 1.38, 3);   // 0.725s: the bars leave 1.38x sooner
         public const int MinScrollStep = 1, MaxScrollStep = 25, MinSkipSeconds = 10, MaxSkipSeconds = 240;
         public const int MinSeekShort = 1, MaxSeekShort = 60, MinSeekLong = 5, MaxSeekLong = 300;
+        public const double MinOsdSeconds = 0.5, MaxOsdSeconds = 10.0, DefaultOsdSeconds = 2.0;
+        public static readonly double[] OsdPresets = { 1.0, 1.5, 2.0, 3.0, 5.0 };
         public double HideDelay = DefaultHideDelay;      // barhide: seconds the bars stay after the mouse rests (only written when picked)
+        public double OsdSeconds = DefaultOsdSeconds;    // osdseconds: seconds on-screen OSD/toast messages stay visible
         public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
         public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true;
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
@@ -84,6 +87,7 @@ namespace Blend
         public void Clamp()
         {
             HideDelay = double.IsNaN(HideDelay) ? DefaultHideDelay : Math.Max(MinHideDelay, Math.Min(MaxHideDelay, HideDelay));
+            OsdSeconds = double.IsNaN(OsdSeconds) || double.IsInfinity(OsdSeconds) ? DefaultOsdSeconds : Math.Max(MinOsdSeconds, Math.Min(MaxOsdSeconds, Math.Round(OsdSeconds, 2)));
             ScrollStep = Math.Max(MinScrollStep, Math.Min(MaxScrollStep, ScrollStep));
             SeekShort = Math.Max(MinSeekShort, Math.Min(MaxSeekShort, SeekShort));
             SeekLong = Math.Max(MinSeekLong, Math.Min(MaxSeekLong, SeekLong));
@@ -139,6 +143,7 @@ namespace Blend
                         // the old key held 1s as the default for everyone: only a value picked by hand carries over
                         case "hidedelay": if (Number(v, out double old) && Math.Abs(old - OldHideDelay) > 1e-9) s.HideDelay = old; break;
                         case "barhide": if (Number(v, out double delay)) s.HideDelay = delay; break;
+                        case "osdseconds": if (Number(v, out double osd)) s.OsdSeconds = osd; break;
                         case "showskip": s.ShowSkip = v == "1"; break;
                         case "showanime4k": s.ShowAnime4K = v != "0"; break;
                         case "showcompare": s.ShowCompare = v != "0"; break;
@@ -265,6 +270,7 @@ namespace Blend
                 ["seekshort"] = SeekShort.ToString(CultureInfo.InvariantCulture),
                 ["seeklong"] = SeekLong.ToString(CultureInfo.InvariantCulture),
                 ["zoomstep"] = ZoomStep.ToString(CultureInfo.InvariantCulture),
+                ["osdseconds"] = Number(OsdSeconds),
                 ["autoskipintro"] = Flag(AutoSkipIntro),
                 ["autoskipoutro"] = Flag(AutoSkipOutro),
                 ["aniskip"] = Flag(AniSkip),
@@ -333,7 +339,7 @@ namespace Blend
             "theme", "accent", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
-            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
+            "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "watch", "audiolang", "sublang", "subfont",

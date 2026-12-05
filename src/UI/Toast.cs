@@ -18,7 +18,8 @@ namespace Blend
         int actionW;
         bool hot;
         DateTime shownAt;
-        const double HoldMs = 900, ActionHoldMs = 5000, FadeMs = 350;
+        const double ActionHoldMs = 5000, FadeMs = 350;
+        public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
 
         public Toast(float scale, bool clickable = false)
         {
@@ -109,7 +110,8 @@ namespace Blend
         void Step()
         {
             if (action != null && Bounds.Contains(Cursor.Position)) { shownAt = DateTime.UtcNow; Opacity = 0.97; return; }
-            double hold = action != null ? ActionHoldMs : HoldMs;
+            double holdMs = Math.Max(Settings.MinOsdSeconds, Math.Min(Settings.MaxOsdSeconds, HoldSeconds)) * 1000.0;
+            double hold = action != null ? Math.Max(ActionHoldMs, holdMs) : holdMs;
             double ms = (DateTime.UtcNow - shownAt).TotalMilliseconds;
             if (ms < hold) return;
             double t = (ms - hold) / FadeMs;

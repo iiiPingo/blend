@@ -156,6 +156,20 @@ namespace Blend
             taken.Press("key:skipintro");
             taken.CaptureKey(Keys.F);
             Snap(taken, dir, t + "-settings-shortcuts-taken.png");
+
+            var searched = Make("general");
+            searched.SearchQuery = "skip";
+            Snap(searched, dir, t + "-settings-search.png");
+
+            var mal = new MalTracker { Vault = new TokenVault(Path.Combine(sandbox, "pic-mal.dat")) };
+            var connectMal = new TrackerConnectForm(Dpi, mal, new Settings()) { ShowInTaskbar = false, Opacity = 0 };
+            Snap(connectMal, dir, t + "-connect-mal.png");
+
+            var guideMal = new TrackerGuideForm(Dpi, false) { ShowInTaskbar = false, Opacity = 0 };
+            Snap(guideMal, dir, t + "-connect-mal-guide.png");
+            var guideMalEnd = new TrackerGuideForm(Dpi, false) { ShowInTaskbar = false, Opacity = 0 };
+            guideMalEnd.ScrollTo(1000);
+            Snap(guideMalEnd, dir, t + "-connect-mal-guide-end.png");
         }
 
         // the volume bar and the skip note over the video, with no control bars

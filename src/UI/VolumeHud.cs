@@ -27,7 +27,8 @@ namespace Blend
     sealed class VolumeHud : Form
     {
         public const int HudWidth = 236, HudHeight = 40;
-        const double HoldMs = 1000, FadeMs = 220, Full = 0.95;
+        const double FadeMs = 220, Full = 0.95;
+        public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
         float s;
         readonly Timer timer = new Timer { Interval = 15 };
         Font fText, fIcon;
@@ -131,9 +132,10 @@ namespace Blend
 
         void Step()
         {
+            double holdMs = Math.Max(Settings.MinOsdSeconds, Math.Min(Settings.MaxOsdSeconds, HoldSeconds)) * 1000.0;
             double ms = (DateTime.UtcNow - shownAt).TotalMilliseconds;
-            if (ms < HoldMs) return;
-            double t = (ms - HoldMs) / FadeMs;
+            if (ms < holdMs) return;
+            double t = (ms - holdMs) / FadeMs;
             if (t >= 1) { Dismiss(); return; }
             Opacity = Full * (1 - t);
         }

@@ -85,27 +85,37 @@ namespace Blend
                     sf.ConnectShownForTest = shown =>
                     {
                         opened = true;
+                        var connect = shown as TrackerConnectForm;
+                        Ok(connect != null, (mal ? "3" : "4") + ": modern TrackerConnectForm opens");
                         shown.StartPosition = FormStartPosition.Manual; shown.Location = new Point(40, 40);
-                        shown.Show(); Pump(30);   // a button on a hidden window ignores clicks
-                        string all = string.Join("\n", AllControls(shown).Select(c => c.Text));
-                        string redirect = mal ? MalTracker.RedirectUrl : AniListTracker.RedirectUrl;
-                        var want = mal
-                            ? new[] { "https://myanimelist.net/apiconfig", "Create ID", "App Type", "other", "App Redirect URL", redirect, "non-commercial", "hobbyist", "tick the box yourself", "Client ID", "no Client Secret", "Common problems" }
-                            : new[] { "https://anilist.co/settings/developer", "Create New Application", redirect, "Client ID", "secret", "one year", "can't be deleted", "Common problems" };
-                        var missing = want.Where(x => all.IndexOf(x, StringComparison.Ordinal) < 0).ToList();
-                        Ok(missing.Count == 0, (mal ? "3" : "4") + ": the tutorial is in the window (missing: " + string.Join(", ", missing) + ")");
+                        shown.Show(); Pump(30);
+                        Eq(0, AllControls(shown).OfType<TextBox>().Count(x => x.Multiline), (mal ? "3" : "4") + ": no giant multiline TextBox in Connect window");
+                        Ok(AllControls(shown).Where(x => x.Visible).All(x => x.Bottom <= shown.ClientSize.Height && x.Right <= shown.ClientSize.Width), (mal ? "3" : "4") + ": every control fits in Connect window");
+
                         string copied = null;
                         sf.CopyTextForTest = text => copied = text;
-                        var copies = AllControls(shown).OfType<Button>().Where(x => x.Text == "Copy").ToList();
-                        Ok(copies.Count == (mal ? 2 : 1), (mal ? "3" : "4") + ": Copy buttons (" + copies.Count + ")");
-                        if (copies.Count > 0)
+                        using (var guide = new TrackerGuideForm(1f, !mal, text => copied = text) { StartPosition = FormStartPosition.Manual, Location = new Point(60, 60) })
                         {
-                            copies[0].PerformClick();
+                            guide.Show(); Pump(30);
+                            string all = guide.GuideText;
+                            string redirect = mal ? MalTracker.RedirectUrl : AniListTracker.RedirectUrl;
+                            var want = mal
+                                ? new[] { "https://myanimelist.net/apiconfig", "Create ID", "App Type", "other", "App Redirect URL", redirect, "non-commercial", "hobbyist", "agreement box yourself", "Client ID", "no Client Secret", "Common fixes" }
+                                : new[] { "https://anilist.co/settings/developer", "Create New Application", redirect, "Client ID", "Client Secret", "one year", "can't be deleted", "Common fixes" };
+                            var missing = want.Where(x => all.IndexOf(x, StringComparison.Ordinal) < 0).ToList();
+                            Ok(missing.Count == 0, (mal ? "3" : "4") + ": the Guide sheet has all steps and fixes (missing: " + string.Join(", ", missing) + ")");
+                            Eq(0, AllControls(guide).OfType<TextBox>().Count(), (mal ? "3" : "4") + ": Guide sheet has zero native TextBoxes or scrollbars");
+                            Ok(guide.Hits.ContainsKey("copy:redirect"), (mal ? "3" : "4") + ": Guide has Redirect URL Copy button");
+                            guide.Press("copy:redirect");
                             Eq(redirect, copied, (mal ? "3" : "4") + ": Copy puts the exact redirect URL on the clipboard");
+                            if (mal)
+                            {
+                                Ok(guide.Hits.ContainsKey("copy:desc"), "3: Guide has App Description Copy button");
+                                guide.Press("copy:desc");
+                                Eq(MalTracker.Description, copied, "3: and the description");
+                            }
+                            guide.Hide();
                         }
-                        if (mal && copies.Count > 1) { copies[1].PerformClick(); Eq(MalTracker.Description, copied, "3: and the description"); }
-                        var tut = AllControls(shown).OfType<TextBox>().First(x => x.Multiline);
-                        Ok(AllControls(shown).Where(x => x != tut && x.Visible).All(x => x.Bottom <= shown.ClientSize.Height && x.Right <= shown.ClientSize.Width), (mal ? "3" : "4") + ": every box and button fits in the window");
                         shown.Hide();
                     };
                     sf.ConnectForTest(t);

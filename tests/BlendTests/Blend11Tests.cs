@@ -1052,9 +1052,9 @@ namespace Blend
                         if (a.Right > b.Left) noOverlap100 = false;
                 }
                 Ok(noOverlap100, "accent circles do not overlap after 150% -> 100% move");
-                sf.Page = "playback"; Pump(40);
+                sf.Page = "video"; Pump(40);
                 var pbHits = sf.Hits;
-                Ok(pbHits.TryGetValue("anime4k:off", out var offSeg) && offSeg.Left >= SettingsForm.SideWidth, "Playback segments stay right of sidebar at 100%");
+                Ok(pbHits.TryGetValue("anime4k:off", out var offSeg) && offSeg.Left >= SettingsForm.SideWidth, "Video & Audio segments stay right of sidebar at 100%");
                 sf.Page = "general";
 
                 // Move 100% -> 150%

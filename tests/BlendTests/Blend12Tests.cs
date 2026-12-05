@@ -231,9 +231,9 @@ namespace Blend
             int applied = 0, live = 0;
             using (var f = new SettingsForm(1f, st, () => false, _ => { }, () => applied++, () => live++) { StartPosition = FormStartPosition.Manual, Location = new Point(40, 40) })
             {
-                f.Show(); f.Page = "playback"; Pump(80);
+                f.Show(); f.Page = "video"; Pump(80);
                 var view = f.Controls[0];
-                Ok(PictureAdjust.Names.All(f.Hits.ContainsKey) && f.Hits.ContainsKey("picturereset"), "Playback has the five sliders and Reset to default");
+                Ok(PictureAdjust.Names.All(f.Hits.ContainsKey) && f.Hits.ContainsKey("picturereset"), "Video & Audio has the five sliders and Reset to default");
                 f.Press("picturereset");
                 Eq(0, applied, "Reset to default does nothing while all are 0");
 
@@ -358,6 +358,96 @@ namespace Blend
                 int w1 = pf.ClientSize.Width;
                 pf.SetScaleForTest(1.5f);
                 Ok(pf.ClientSize.Width > w1 + 200, "AnimePickerForm rescales cleanly on DPI change (" + w1 + " -> " + pf.ClientSize.Width + ")");
+            }
+        }
+
+        static void Blend12Stage2_()
+        {
+            // 1. OSD timer clamping and multi-window safe settings.ini persistence
+            var st = new Settings();
+            Eq(Settings.DefaultOsdSeconds, st.OsdSeconds, "OSD timer defaults to 2s");
+            st.OsdSeconds = 0.01; st.Clamp();
+            Eq(Settings.MinOsdSeconds, st.OsdSeconds, "OSD timer clamps low values to MinOsdSeconds");
+            st.OsdSeconds = 99.0; st.Clamp();
+            Eq(Settings.MaxOsdSeconds, st.OsdSeconds, "OSD timer clamps high values to MaxOsdSeconds");
+            st.OsdSeconds = double.NaN; st.Clamp();
+            Eq(Settings.DefaultOsdSeconds, st.OsdSeconds, "OSD timer resets NaN to default");
+
+            string ini = Path.Combine(sandbox, "b12-osd.ini");
+            new Settings { OsdSeconds = 3.0 }.Save(ini);
+            Eq(3.0, Settings.Load(ini).OsdSeconds, "OSD timer round-trips through settings.ini");
+            var w1 = Settings.Load(ini);
+            var w2 = Settings.Load(ini);
+            w1.OsdSeconds = 1.5; w1.Save(ini);
+            w2.SeekShort = 12; w2.Save(ini);
+            var merged = Settings.Load(ini);
+            Ok(Math.Abs(merged.OsdSeconds - 1.5) < 0.001 && merged.SeekShort == 12, "OSD timer merges safely across two windows");
+
+            // 2. Settings 6-section reorganization + live search filter & synonyms
+            Eq(6, SettingsForm.PageNames.Length, "Settings has 6 clean sections");
+            Eq("General,Playback,Video & Audio,Discord,Anime & Tracking,Shortcuts",
+                string.Join(",", SettingsForm.PageNames.Select(p => p.Value)), "exact 6 section names");
+
+            var s2 = new Settings();
+            int applied = 0;
+            using (var sf = new SettingsForm(1f, s2, () => false, _ => { }, () => applied++) { StartPosition = FormStartPosition.Manual, Location = new Point(40, 40) })
+            {
+                sf.Show(); Pump(60);
+
+                // OSD timer pills work live in Settings > Playback
+                sf.Page = "playback"; Pump(30);
+                Ok(sf.Hits.ContainsKey("osdseconds:1") && sf.Hits.ContainsKey("osdseconds:1.5") && sf.Hits.ContainsKey("osdseconds:2") && sf.Hits.ContainsKey("osdseconds:3") && sf.Hits.ContainsKey("osdseconds:5"),
+                    "Playback has all 5 OSD timer pills");
+                sf.Press("osdseconds:3");
+                Eq(3.0, s2.OsdSeconds, "clicking 3s pill updates OsdSeconds immediately");
+
+                // Search synonyms: osd, color, mal, discord, zoom, sub, skip, share
+                sf.SearchQuery = "osd"; Pump(30);
+                Ok(sf.Hits.ContainsKey("osdseconds:2") && sf.Hits.ContainsKey("search:clear"), "searching 'osd' finds OSD timer and shows clear button");
+                sf.Press("osdseconds:1.5");
+                Eq(1.5, s2.OsdSeconds, "clicking a setting directly inside search results applies it");
+
+                sf.SearchQuery = "color"; Pump(30);
+                Ok(sf.Hits.ContainsKey("brightness") && sf.Hits.ContainsKey("subcolor:0"), "searching 'color' finds Picture sliders and Subtitle color");
+
+                sf.SearchQuery = "zoom"; Pump(30);
+                Ok(sf.Hits.ContainsKey("zoomstep:10"), "searching 'zoom' finds Zoom step");
+
+                sf.SearchQuery = "discord"; Pump(30);
+                Ok(sf.Hits.ContainsKey("discordrpc"), "searching 'discord' finds Discord status");
+
+                sf.SearchQuery = "mal"; Pump(30);
+                Ok(sf.Hits.ContainsKey("trackwhen:percent") || sf.Hits.ContainsKey("discordlink:mal"), "searching 'mal' finds MAL/tracking settings");
+
+                sf.SearchQuery = "dialogue"; Pump(30);
+                Ok(sf.Hits.ContainsKey("dialogueboost"), "searching 'dialogue' finds Dialogue boost");
+                sf.Press("dialogueboost");
+                Ok(s2.DialogueBoost, "toggling Dialogue boost inside search results works");
+
+                sf.SearchQuery = "xyznonexistent999"; Pump(30);
+                Ok(!sf.Hits.ContainsKey("osdseconds:2") && sf.Hits.ContainsKey("search:clear"), "non-matching search shows empty results cleanly");
+
+                // Clearing restores active tab cleanly
+                sf.Page = "video";
+                sf.SearchQuery = "zoom"; Pump(20);
+                sf.ClearSearch(); Pump(20);
+                Eq("", sf.SearchQuery, "ClearSearch empties query");
+                Eq("video", sf.Page, "clearing search restores the active tab");
+                Ok(sf.Hits.ContainsKey("dialogueboost") && !sf.Hits.ContainsKey("search:clear"), "restored tab shows its controls and hides clear button");
+            }
+
+            // 3. Toast and VolumeHud honor OsdSeconds immediately via MainForm.ApplySettings
+            var mst = new Settings { OsdSeconds = 3.0 };
+            var fake = new FakePlayer();
+            using (var mf = new MainForm(mst, null) { PlayerFactory = _ => fake, CursorSource = () => new Point(-4000, -4000) })
+            {
+                mf.Show(); Pump(100);
+                Eq(3.0, mf.NoteToastForTest.HoldSeconds, "Toast starts with settings OsdSeconds");
+                Eq(3.0, mf.VolumeHudForTest.HoldSeconds, "VolumeHud starts with settings OsdSeconds");
+                mst.OsdSeconds = 1.0;
+                mf.ApplySettingsForTest();
+                Eq(1.0, mf.NoteToastForTest.HoldSeconds, "Toast updates immediately on ApplySettings");
+                Eq(1.0, mf.VolumeHudForTest.HoldSeconds, "VolumeHud updates immediately on ApplySettings");
             }
         }
     }

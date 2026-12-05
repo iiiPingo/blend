@@ -21,23 +21,14 @@ namespace Blend
 
         static string FolderLabel(string folder) => Path.GetFileName(folder.TrimEnd('\\')) is string n && n.Length > 0 ? n : folder;
 
-        IEnumerable<Group> AnimeGroups(string page)
+        IEnumerable<Group> AnimeGroups()
         {
-            if (page == "anime")
-            {
-                yield return Card("Rename episodes",
-                    Pick("renameformat", "Name format", () => EpisodeRename.Label(st.RenameFormat)),
-                    Segments("renamepad", "Episode digits", 64, () => st.RenamePad == 3 ? "3" : "2", Pair("2", "01"), Pair("3", "001")),
-                    Note(() => "One format for every episode in the folder. Each file keeps its own format (.mkv stays .mkv) and its subtitles, resume spot and watched tick. Nothing is renamed until you confirm."),
-                    Toggle_("foldermenu", "Add to the folder right-click menu", "\"Identify and rename episodes with Blend\" (Show more options on Windows 11)"),
-                    Buttons(new Button_ { Key = "renamefolder", Text = "Rename a folder (with Undo)...", Enabled = () => Anime != null }));
-                yield return Card("Identify anime",
-                    Note(() => "Blend reads the anime from the filename, or from what you picked for its folder. Pick the anime by hand in Tracking > Fix matches, or from the right-click menu while it plays (Anime)."),
-                    Buttons(new Button_ { Key = "noaskreset", Text = "Reset folders I said no to", Enabled = () => Anime?.Folders?.NoAskCount > 0 }));
-                yield break;
-            }
+            yield return Card("AniSkip online lookup",
+                Toggle_("aniskip", "Find intro and outro times online (AniSkip)", "Sends the anime title to aniskip.com when a file has no chapters"),
+                Toggle_("aniskipask", "Ask me which anime it is when AniSkip can't tell", "Shows a quick search pop-up when Blend isn't sure", () => !st.AniSkip),
+                Buttons(new Button_ { Key = "noaskreset", Text = "Reset folders I said no to", Enabled = () => Anime?.Folders?.NoAskCount > 0 }));
 
-            var lists = Card("Lists");
+            var lists = Card("AniList & MyAnimeList sync");
             if (Trackers != null)
                 foreach (var t in Trackers.Trackers)
                 {
@@ -45,7 +36,7 @@ namespace Blend
                     lists.Rows.Add(Toggle_("track" + site, t.Name, t.Connected ? "Connected: updates your " + t.Name + " list" : "Not connected", () => !t.Connected));
                     lists.Rows.Add(t.Connected ? Buttons(Btn("track:disconnect:" + site, "Disconnect " + t.Name)) : Buttons(Btn("track:connect:" + site, "Connect " + t.Name + "...", true)));
                 }
-            lists.Rows.Add(Note(() => "Each site needs your own free app registration; Connect shows how. Tokens stay on this PC, encrypted for your Windows account."));
+            lists.Rows.Add(Note(() => "Each site needs your own free app registration; Connect includes a step-by-step Guide. Tokens stay on this PC, encrypted for your Windows account."));
             yield return lists;
 
             yield return Card("When to sync",
@@ -67,6 +58,12 @@ namespace Blend
             }
             fix.Rows.Add(Buttons(new Button_ { Key = "fm:add", Text = "Add folder...", Enabled = () => Anime != null }));
             yield return fix;
+
+            yield return Card("Bulk episode renamer",
+                Pick("renameformat", "Name format", () => EpisodeRename.Label(st.RenameFormat)),
+                Segments("renamepad", "Episode digits", 64, () => st.RenamePad == 3 ? "3" : "2", Pair("2", "01"), Pair("3", "001")),
+                Note(() => "One format for every episode in the folder. Each file keeps its own format (.mkv stays .mkv) and its subtitles, resume spot and watched tick. Nothing is renamed until you confirm."),
+                Buttons(new Button_ { Key = "renamefolder", Text = "Rename a folder (with Undo)...", Enabled = () => Anime != null }));
         }
 
         // the Discord anime page choice: off ("none") unless the user explicitly picks MAL or AniList
@@ -165,150 +162,14 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- connecting a list
-        // MAL's "Create ID" form, field by field, with the values Blend's sign-in code uses
-        static string MalSteps() =>
-            "Link MyAnimeList. Blend only needs the Client ID: with App Type \"" + MalTracker.AppType + "\" there is no Client Secret.\n\n" +
-            "1. Open https://myanimelist.net/apiconfig (MAL > Account Settings > API) and press Create ID.\n\n" +
-            "2. Fill in the form:\n" +
-            "- App Name: any name, for example Blend (your name).\n" +
-            "- App Type: " + MalTracker.AppType + ". Not web: web asks for a secret that a desktop app can't keep safe.\n" +
-            "- App Description: copy the sentence below (50 to 500 characters, no special characters).\n" +
-            "- App Redirect URL: exactly " + MalTracker.RedirectUrl + " (copy it below). Not the example in the form.\n" +
-            "- Homepage URL: https://github.com/iiiPingo/blend\n" +
-            "- App Logo URL, Privacy Policy URL, Terms of Use URL: leave empty.\n" +
-            "- Commercial / Non-Commercial: non-commercial.\n" +
-            "- Name / Company Name: your own name.\n" +
-            "- Purpose of Use: the hobbyist option, not professional.\n" +
-            "- API License and Developer Agreement: read it and tick the box yourself.\n\n" +
-            "3. Press Submit, then Edit on your new app. Copy its Client ID into the Client ID box below. Keep it private: don't post it or show it in screenshots.\n\n" +
-            "4. Press Open sign-in page, then Allow. The browser goes to " + MalTracker.RedirectUrl + "/?code=... and shows an error page: that is expected. " +
-            "Copy the whole address from the address bar into the last box and press Connect. Settings > Tracking then shows MAL as connected.\n\n" +
-            "Common problems:\n" +
-            "- An error about the redirect: the App Redirect URL isn't exactly " + MalTracker.RedirectUrl + ".\n" +
-            "- MAL asks for a secret: the App Type is web. Make a new ID with type " + MalTracker.AppType + ".\n" +
-            "- The sign-in page says the client is invalid: the Client ID was copied with a space or only in part.";
-
-        // AniList's "Create New Application", for the pin method Blend uses (the token is shown on AniList's page)
-        static string AniListSteps() =>
-            "Link AniList. Blend only needs the Client ID; it never uses the Client Secret.\n\n" +
-            "1. While signed in to AniList, open https://anilist.co/settings/developer and press Create New Application.\n\n" +
-            "2. Name: any name, for example Blend (your name). Applications can't be deleted on AniList, so pick a sensible name.\n\n" +
-            "3. Redirect URL: exactly " + AniListTracker.RedirectUrl + " (copy it below). Press Save.\n\n" +
-            "4. AniList shows a Client ID (a number) and a Client Secret. Copy only the Client ID into the Client ID box below. Keep the secret private.\n\n" +
-            "5. Press Open sign-in page, then approve. AniList shows a long token: copy all of it into the Token box and press Connect. Blend checks it with AniList before saving it.\n\n" +
-            "The token lasts one year. AniList can't renew it, so after a year Blend says the sign-in expired: connect again here.\n\n" +
-            "Common problems:\n" +
-            "- AniList shows an error instead of the token: the Redirect URL isn't exactly " + AniListTracker.RedirectUrl + ".\n" +
-            "- The secret was pasted instead of the Client ID (the Client ID is the short number).\n" +
-            "- The token was copied with spaces or only in part.";
-
         public Action<Form> ConnectShownForTest { get; set; }
         public Action<string> CopyTextForTest { get; set; }
         public void ConnectForTest(Tracker t) => ConnectTracker(t);
 
         void ConnectTracker(Tracker t)
         {
-            bool al = t is AniListTracker;
-            string devUrl = al ? "https://anilist.co/settings/developer" : "https://myanimelist.net/apiconfig";
-            string verifier = MalTracker.NewVerifier();
-            using (var dlg = new Form
+            using (var dlg = new TrackerConnectForm(s, t, st, CopyTextForTest) { TopMost = TopMost })
             {
-                Text = "Connect " + t.Name, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-                ShowInTaskbar = false, ShowIcon = false, StartPosition = FormStartPosition.CenterParent, AutoScaleMode = AutoScaleMode.None,
-                BackColor = Theme.Bg, ForeColor = Theme.Text, ClientSize = new Size(S(520), S(al ? 600 : 634)), TopMost = TopMost,
-            })
-            using (var fBody = Theme.Ui(9.25f, s))
-            using (var fBtn = Theme.UiSemi(9.25f, s))
-            {
-                dlg.HandleCreated += (o, e) => Theme.ApplyTitleBar(dlg.Handle);
-                Label L(string text, int y, int h, int x = 18, int w = 484) => new Label { Text = text, Font = fBody, ForeColor = Theme.Text, BackColor = Theme.Bg, Location = new Point(S(x), S(y)), Size = new Size(S(w), S(h)) };
-                TextBox Box(string text, int y, int x = 18, int w = 484) => new TextBox { Text = text, Font = fBody, BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Location = new Point(S(x), S(y)), Width = S(w) };
-                Button B(string text, bool primary, int x, int y, int w) => new Button
-                {
-                    Text = text, Font = fBtn, FlatStyle = FlatStyle.Flat, BackColor = primary ? Theme.Accent : Theme.CardHi, ForeColor = primary ? Theme.Ink : Theme.Text,
-                    Location = new Point(S(x), S(y)), Size = new Size(S(w), S(32)), Cursor = Cursors.Hand,
-                };
-                // the steps, written from the values the sign-in code uses (Trackers.cs)
-                var steps = new TextBox
-                {
-                    Text = (al ? AniListSteps() : MalSteps()).Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true,
-                    Font = fBody, BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Location = new Point(S(18), S(14)), Size = new Size(S(484), S(270)), TabStop = false,
-                };
-                var extra = new List<Control>();
-                int y = 294;
-                // a value to type into the site's form, with a Copy button
-                void CopyRow(string label, string value)
-                {
-                    var box = Box(value, y + 20, 18, 392);
-                    box.ReadOnly = true;
-                    var copy = B("Copy", false, 420, y + 18, 82);
-                    copy.Click += (o, e) => Log.Safe(() => { if (CopyTextForTest != null) CopyTextForTest(value); else Clipboard.SetText(value); });
-                    extra.AddRange(new Control[] { L(label, y, 18), box, copy });
-                    y += 54;
-                }
-                CopyRow(al ? "Redirect URL" : "App Redirect URL", al ? AniListTracker.RedirectUrl : MalTracker.RedirectUrl);
-                if (!al) CopyRow("App Description", MalTracker.Description);
-                var link = new LinkLabel { Text = devUrl, Font = fBody, BackColor = Theme.Bg, LinkColor = Theme.Accent, ActiveLinkColor = Theme.AccentHover, Location = new Point(S(18), S(y)), Size = new Size(S(484), S(20)) };
-                link.LinkClicked += (o, e) => Log.Safe(() => Process.Start(new ProcessStartInfo(devUrl) { UseShellExecute = true }));
-                var idLabel = L("Client ID (from step " + (al ? "4" : "3") + ")", y + 26, 18);
-                var id = Box(al ? st.AniListClientId : st.MalClientId, y + 46);
-                var open = B("Open sign-in page", false, 18, y + 80, 160);
-                var pasteLabel = L(al ? "Token (from step 5)" : "Address you were sent to (from step 4)", y + 122, 18);
-                var paste = Box("", y + 142);
-                var cancel = B("Cancel", false, 330, y + 182, 82);
-                var ok = B("Connect", true, 420, y + 182, 82);
-                cancel.DialogResult = DialogResult.Cancel;
-                open.Click += (o, e) =>
-                {
-                    string cid = id.Text.Trim();
-                    if (cid.Length == 0) { id.Focus(); return; }
-                    string url = al ? AniListTracker.SignInUrl(cid) : MalTracker.SignInUrl(cid, verifier);
-                    Log.Safe(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }));
-                };
-                ok.Click += async (o, e) =>
-                {
-                    if (dlg.IsDisposed || dlg.Disposing) return;
-                    string cid = id.Text.Trim(), got = paste.Text.Trim();
-                    if (cid.Length == 0 || got.Length == 0) return;
-                    try
-                    {
-                        dlg.Cursor = Cursors.WaitCursor;
-                        if (al)
-                        {
-                            // the pin page shows the bare token; a pasted redirect address carries it after access_token=
-                            int at = got.IndexOf("access_token=", StringComparison.Ordinal);
-                            if (at >= 0) { got = got.Substring(at + 13); int amp = got.IndexOf('&'); if (amp >= 0) got = got.Substring(0, amp); }
-                            ok.Enabled = false;
-                            await ((AniListTracker)t).SignInAsync(got);   // checked with AniList before it is saved
-                            if (dlg.IsDisposed || dlg.Disposing || IsDisposed || Disposing) return;
-                            st.AniListClientId = cid;
-                        }
-                        else
-                        {
-                            var mal = (MalTracker)t;
-                            mal.ClientId = cid;
-                            string code = MalTracker.CodeFrom(got);
-                            if (code == null) { BlendDialog.Show(dlg, "That doesn't look like the address with ?code= in it.", "Connect MAL", MessageBoxButtons.OK, s); return; }
-                            ok.Enabled = false;
-                            await mal.SignInAsync(code, verifier);
-                            if (dlg.IsDisposed || dlg.Disposing || IsDisposed || Disposing) return;
-                            st.MalClientId = cid;
-                        }
-                        dlg.DialogResult = DialogResult.OK;
-                    }
-                    catch (Exception ex)
-                    {
-                        if (!dlg.IsDisposed && !dlg.Disposing)
-                            BlendDialog.Show(dlg, "Couldn't connect: " + ex.Message, "Connect " + t.Name, MessageBoxButtons.OK, s);
-                    }
-                    finally
-                    {
-                        if (!dlg.IsDisposed && !dlg.Disposing) { dlg.Cursor = Cursors.Default; ok.Enabled = true; }
-                    }
-                };
-                dlg.Controls.AddRange(new Control[] { steps, link, idLabel, id, open, pasteLabel, paste, cancel, ok });
-                dlg.Controls.AddRange(extra.ToArray());
-                dlg.CancelButton = cancel;
                 if (ConnectShownForTest != null) { ConnectShownForTest(dlg); return; }
                 if (dlg.ShowDialog(this) == DialogResult.OK) Applied();
             }
