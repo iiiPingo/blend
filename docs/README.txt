@@ -1,4 +1,4 @@
-Blend 1.3.0 BETA
+Blend 1.4.0 BETA
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
@@ -7,6 +7,11 @@ ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Bl
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
 
 This is a beta. Things may still break.
+
+NEW IN 1.4.0:
+- Visual polish and smooth eased motion across the player, bars, popups, and settings, with zero timer activity at rest during playback and full support for Windows Animation effects.
+- Added subtle surface depth derived from your accent colour: soft accent gradients, 1px top inner highlights on cards and pills, rounded floating surfaces with drop shadows, and fading accent focus rings on text boxes and search bars.
+- Upgraded the seekbar and volume slider so the track and glowing knob grow smoothly on hover with zero added scrubbing lag, plus sliding toggle knobs, sliding tab and section indicators, and smooth list hover highlights.
 
 NEW IN 1.3.0:
 - Added experimental RAM-only torrent streaming (off by default in Settings > Streaming) with a built-in RSS search window (Ctrl+Shift+O), episode and downloads badges, group filter, magnet links, and .torrent support. Cache stays in RAM and is freed immediately when you close the video.

@@ -3,11 +3,10 @@
 <p align="center">A fast, minimal video player for Windows 11 with a built-in editor. Beta.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
-## New in 1.3.0 BETA
-- Added experimental RAM-only torrent streaming (off by default in Settings > Streaming) with a built-in RSS search window (`Ctrl+Shift+O`), episode and downloads badges, group filter, magnet links, and `.torrent` support.
-- Added a RAM cache size dropdown in Settings > Streaming (64 MB to 5 GB, default 256 MB) with 64-bit byte handling and fast playback startup.
-- Added manual Check for updates and one-click self-updating in Settings > General, with automatic rollback if relaunching fails.
-- Fixed `Ctrl+Backspace`, `Ctrl+Delete`, and `Ctrl+A` across all text boxes.
+## New in 1.4.0 BETA
+- Visual polish and smooth eased motion across the player, floating bars, popups, and settings, with zero timer activity at rest during playback and full support for Windows Animation effects.
+- Added subtle surface depth derived from your accent colour: soft accent gradients, 1px top inner highlights on cards and pills, rounded floating surfaces with drop shadows, and fading accent focus rings on text boxes and search bars.
+- Upgraded the seekbar and volume slider so the track and glowing knob grow smoothly on hover with zero added scrubbing lag, plus sliding toggle knobs, sliding tab and section indicators, and smooth hover highlights in lists.
 
 ## Features
 - Plays local videos with hardware decoding, HDR tone mapping and volume up to 150%. The controls hide while you watch.
