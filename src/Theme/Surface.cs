@@ -603,6 +603,9 @@ namespace Blend
             byte[] rowBuf;
             int width, height;
 
+            public Size CanvasSize => canvas == null ? Size.Empty : new Size(width, height);
+            public int Uploads { get; private set; }      // how often the canvas was converted into the layered bitmap
+
             public Bitmap EnsureCanvas(int w, int h)
             {
                 w = Math.Max(1, w);
@@ -647,7 +650,15 @@ namespace Blend
 
             public void Present(IntPtr hwnd, Point screenLocation, byte masterAlpha = 255)
             {
-                if (hwnd == IntPtr.Zero || canvas == null || dib == IntPtr.Zero || memDc == IntPtr.Zero || dibBits == IntPtr.Zero)
+                if (hwnd == IntPtr.Zero) return;
+                Upload();
+                Blit(hwnd, screenLocation, CanvasSize, Point.Empty, masterAlpha);
+            }
+
+            /// <summary>Converts the painted canvas into the premultiplied bitmap that Blit shows (the costly part).</summary>
+            public void Upload()
+            {
+                if (canvas == null || dib == IntPtr.Zero || memDc == IntPtr.Zero || dibBits == IntPtr.Zero)
                     return;
 
                 int totalBytes = width * height * 4;
@@ -702,10 +713,17 @@ namespace Blend
                 }
 
                 Marshal.Copy(rowBuf, 0, dibBits, totalBytes);
+                Uploads++;
+            }
+
+            /// <summary>Shows the uploaded bitmap, or the part of it starting at source, without converting it again.</summary>
+            public void Blit(IntPtr hwnd, Point screenLocation, Size size, Point source, byte masterAlpha)
+            {
+                if (hwnd == IntPtr.Zero || memDc == IntPtr.Zero || dib == IntPtr.Zero || size.Width < 1 || size.Height < 1) return;
 
                 var dstPt = new POINT { X = screenLocation.X, Y = screenLocation.Y };
-                var sz = new SIZE { CX = width, CY = height };
-                var srcPt = new POINT { X = 0, Y = 0 };
+                var sz = new SIZE { CX = size.Width, CY = size.Height };
+                var srcPt = new POINT { X = source.X, Y = source.Y };
                 var blend = new BLENDFUNCTION
                 {
                     BlendOp = AC_SRC_OVER,
@@ -754,6 +772,28 @@ namespace Blend
             }
         }
 
+        /// <summary>Position-only moves gathered and applied together, so a HUD and its shadows travel in one step.</summary>
+        public sealed class WindowMoves
+        {
+            readonly System.Collections.Generic.List<(IntPtr Handle, Point To)> list = new System.Collections.Generic.List<(IntPtr, Point)>(4);
+
+            public void Add(IntPtr handle, Point to) => list.Add((handle, to));
+
+            public void Commit()
+            {
+                if (list.Count == 0) return;
+                IntPtr batch = Native.BeginDeferWindowPos(list.Count);
+                foreach (var m in list)
+                {
+                    if (batch == IntPtr.Zero) break;
+                    batch = Native.DeferWindowPos(batch, m.Handle, IntPtr.Zero, m.To.X, m.To.Y, 0, 0, Native.SWP_MOVE_ONLY);
+                }
+                if (batch == IntPtr.Zero || !Native.EndDeferWindowPos(batch))
+                    foreach (var m in list) Native.SetWindowPos(m.Handle, IntPtr.Zero, m.To.X, m.To.Y, 0, 0, Native.SWP_MOVE_ONLY);
+                list.Clear();
+            }
+        }
+
         /// <summary>
         /// Lightweight click-through non-activating Win32 WS_POPUP layered window (NativeWindow, never added to Application.OpenForms).
         /// Used for multi-pass feathered shadows, cinematic edge scrims, and the center playback feedback glyph.
@@ -771,6 +811,9 @@ namespace Blend
             bool visible;
             bool disposed;
             Rectangle bounds;
+            Point source;
+            byte alpha;
+            object cacheKey;
 
             public bool Visible => visible;
             public Rectangle Bounds => bounds;
@@ -799,28 +842,50 @@ namespace Blend
                 CreateHandle(cp);
             }
 
-            public void RenderAndShow(IntPtr ownerHwnd, Rectangle screenBounds, byte masterAlpha, Action<Graphics, Size> paint, IntPtr insertBehindHwnd = default)
+            /// <summary>How often this window's picture was painted (moves and fades don't count).</summary>
+            public int Paints => presenter.Uploads;
+
+            public void RenderAndShow(IntPtr ownerHwnd, Rectangle screenBounds, byte masterAlpha, Action<Graphics, Size> paint, IntPtr insertBehindHwnd = default) =>
+                ShowCached(ownerHwnd, screenBounds, screenBounds, masterAlpha, new object(), paint, insertBehindHwnd);
+
+            /// <summary>
+            /// Shows a picture of size full.Size at full (only the part inside clip). It is painted again only when the
+            /// size or the key changes; a new position or opacity reuses the bitmap already there.
+            /// </summary>
+            public void ShowCached(IntPtr ownerHwnd, Rectangle full, Rectangle clip, byte masterAlpha, object key, Action<Graphics, Size> paint, IntPtr insertBehindHwnd = default)
             {
-                if (disposed || screenBounds.Width < 1 || screenBounds.Height < 1 || masterAlpha == 0)
+                var shown = Rectangle.Intersect(full, clip);
+                if (disposed || masterAlpha == 0 || shown.Width < 1 || shown.Height < 1)
                 {
                     Hide();
                     return;
                 }
-                bounds = screenBounds;
+                var from = new Point(shown.X - full.X, shown.Y - full.Y);
+                var was = bounds;
+                bounds = shown;
                 EnsureCreated(ownerHwnd);
                 if (Handle == IntPtr.Zero) return;
 
-                var bmp = presenter.EnsureCanvas(screenBounds.Width, screenBounds.Height);
-                using (var g = Graphics.FromImage(bmp))
+                bool repaint = cacheKey == null || !cacheKey.Equals(key) || presenter.CanvasSize != full.Size;
+                if (repaint)
                 {
-                    g.CompositingMode = CompositingMode.SourceCopy;
-                    g.Clear(Color.Transparent);
-                    g.CompositingMode = CompositingMode.SourceOver;
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    paint?.Invoke(g, screenBounds.Size);
+                    var bmp = presenter.EnsureCanvas(full.Width, full.Height);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.CompositingMode = CompositingMode.SourceCopy;
+                        g.Clear(Color.Transparent);
+                        g.CompositingMode = CompositingMode.SourceOver;
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        paint?.Invoke(g, full.Size);
+                    }
+                    presenter.Upload();
+                    cacheKey = key;
                 }
-                presenter.Present(Handle, screenBounds.Location, masterAlpha);
+                if (repaint || !visible || shown != was || from != source || masterAlpha != alpha)
+                    presenter.Blit(Handle, shown.Location, shown.Size, from, masterAlpha);
+                source = from;
+                alpha = masterAlpha;
 
                 if (!visible)
                 {
@@ -836,7 +901,24 @@ namespace Blend
                 if (Handle == IntPtr.Zero || !visible || disposed) return;
                 if (masterAlpha == 0) { Hide(); return; }
                 bounds = new Rectangle(screenLoc, bounds.Size);
-                presenter.Present(Handle, screenLoc, masterAlpha);
+                alpha = masterAlpha;
+                presenter.Blit(Handle, screenLoc, bounds.Size, source, masterAlpha);
+            }
+
+            /// <summary>Adds this window to a batch of position-only moves.</summary>
+            public void QueueMove(Point delta, WindowMoves moves)
+            {
+                if (Handle == IntPtr.Zero || !visible || disposed || delta.IsEmpty) return;
+                bounds.Offset(delta);
+                moves.Add(Handle, bounds.Location);
+            }
+
+            // a new window, or the old one went away with its owner: nothing is on it yet
+            protected override void OnHandleChange()
+            {
+                base.OnHandleChange();
+                visible = false;
+                cacheKey = null;
             }
 
             public void Hide()

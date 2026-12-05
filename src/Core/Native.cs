@@ -57,6 +57,10 @@ namespace Blend
         [DllImport("user32.dll")] public static extern bool EnableMenuItem(IntPtr hMenu, uint uIDEnableItem, uint uEnable);
         [DllImport("user32.dll")] public static extern uint TrackPopupMenuEx(IntPtr hMenu, uint uFlags, int x, int y, IntPtr hwnd, IntPtr lptpm);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr BeginDeferWindowPos(int count);
+        [DllImport("user32.dll")] public static extern IntPtr DeferWindowPos(IntPtr batch, IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern bool EndDeferWindowPos(IntPtr batch);
+        public const uint SWP_MOVE_ONLY = 0x001D;      // NOSIZE | NOZORDER | NOREDRAW | NOACTIVATE
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
         [DllImport("user32.dll")] static extern short GetKeyState(int nVirtKey);

@@ -628,9 +628,9 @@ namespace Blend
             if (!overlaysReady || closing || WindowState == FormWindowState.Minimized) return;
             var screenClient = RectangleToScreen(ClientRectangle);
             OverlayLayout(screenClient, s, out var t, out var b);
-            topWin.SetVideoBounds(screenClient);
-            barWin.SetVideoBounds(screenClient);
-            topWin.SetTargetBounds(t);
+            bool barMoved = !barDocked && barWin.Bounds != b;
+            if (barDocked) OverlayWindow.Arrange(screenClient, (topWin, t));
+            else OverlayWindow.Arrange(screenClient, (topWin, t), (barWin, b));
             if (topProgressWin != null && !topProgressWin.IsDisposed)
             {
                 var stripRect = new Rectangle(t.X, t.Y, t.Width, Math.Max(2, S(2)));
@@ -638,16 +638,14 @@ namespace Blend
             }
             if (!barDocked)
             {
-                bool changed = barWin.Bounds != b;
-                barWin.SetTargetBounds(b);
-                if (changed) FollowQueueButton();
+                if (barMoved) FollowQueueButton();
             }
             else
             {
                 LayoutDockedBar();
                 FollowQueueButton();
             }
-            if (cropMode && cropOverlay != null && cropOverlay.Visible)
+            if (cropMode && cropOverlay != null && cropOverlay.Visible && !cropOverlay.TryMove(video.RectangleToScreen(video.ClientRectangle)))
             {
                 ConfigureCropOverlay();
                 RaiseBarsAboveCrop();

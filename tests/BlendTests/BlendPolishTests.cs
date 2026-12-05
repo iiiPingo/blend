@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Windows.Forms;
 
 namespace Blend
@@ -94,9 +95,7 @@ namespace Blend
                     using (var barWin = new OverlayWindow(bar, true, 1.0, slideDir: 1, slidePx: 12))
                     {
                         host.Show();
-                        topWin.SetVideoBounds(area); barWin.SetVideoBounds(area);
-                        topWin.SetTargetBounds(new Rectangle(area.X, area.Y, area.Width, 44));
-                        barWin.SetTargetBounds(new Rectangle(area.X + 20, area.Bottom - BottomBar.BarHeight - 14, area.Width - 40, BottomBar.BarHeight));
+                        OverlayWindow.Arrange(area, (topWin, TopSpot(area)), (barWin, DockSpot(area)));
                         topWin.SetShown(host, true, true); barWin.SetShown(host, true, true);
                         Pump(80);
 
@@ -187,10 +186,133 @@ namespace Blend
             Native.SendMessage(h, msg, (IntPtr)buttons, (IntPtr)((p.Y << 16) | (p.X & 0xFFFF)));
         }
 
+        static Rectangle TopSpot(Rectangle video) => new Rectangle(video.X, video.Y, video.Width, 44);
+        static Rectangle DockSpot(Rectangle video, int inset = 20) =>
+            new Rectangle(video.X + inset, video.Bottom - BottomBar.BarHeight - 14, video.Width - 2 * inset, BottomBar.BarHeight);
+
+        static Rectangle OnScreen(IntPtr h)
+        {
+            Native.GetWindowRect(h, out var r);
+            return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+        }
+
+        // Moving the window must cost no painting at all, and the shadow bitmaps are painted once per size, DPI and theme
+        static void OverlayMove_()
+        {
+            var prevAnim = Motion.AnimationsEnabledOverride;
+            var prevMode = Theme.Mode;
+            try
+            {
+                Motion.AnimationsEnabledOverride = false;
+                Theme.SetMode(ThemeMode.Dark);
+                var area = new Rectangle(20, 20, 1000, 480);
+                using (var host = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = area })
+                {
+                    var top = new TopBar(1f) { Title = "Show - 01" };
+                    var bar = new BottomBar(1f) { HasFile = true, Duration = 1000, Position = 100 };
+                    using (var topWin = new OverlayWindow(top, false, 1.0, slideDir: -1, slidePx: 10))
+                    using (var barWin = new OverlayWindow(bar, true, 1.0, slideDir: 1, slidePx: 12))
+                    {
+                        host.Show();
+                        OverlayWindow.Arrange(area, (topWin, TopSpot(area)), (barWin, DockSpot(area)));
+                        topWin.SetShown(host, true, true); barWin.SetShown(host, true, true);
+                        Pump(80);
+                        Func<string> paints = () => "top " + topWin.Redraws + "/" + topWin.ScrimPaints + ", dock " + barWin.Redraws + "/" + barWin.ScrimPaints + "/" + barWin.ShadowPaints;
+                        Ok(barWin.ShadowPaints == 1 && barWin.ScrimPaints == 1 && topWin.ScrimPaints == 1, "showing the bars paints each shadow once (" + paints() + ")");
+
+                        int redraws = barWin.Redraws;
+                        bar.HoverForTest("play"); Pump(60);
+                        bar.HoverForTest("full"); Pump(60);
+                        Ok(barWin.Redraws > redraws, "a hover repaints the dock");
+                        Ok(barWin.ShadowPaints == 1 && barWin.ScrimPaints == 1, "a hover reuses the cached shadow and scrim (" + paints() + ")");
+
+                        // ---- dragging the window: positions only
+                        string before = paints();
+                        var shadowAt = barWin.ShadowBoundsForTest;
+                        var scrimAt = barWin.ScrimBoundsForTest;
+                        var moved = area;
+                        for (int i = 0; i < 12; i++)
+                        {
+                            moved.Offset(7, 3);
+                            OverlayWindow.Arrange(moved, (topWin, TopSpot(moved)), (barWin, DockSpot(moved)));
+                        }
+                        Pump(60);
+                        Eq(before, paints(), "moving the window repaints and re-uploads nothing");
+                        Eq(DockSpot(moved), OnScreen(barWin.Handle), "the dock window travelled with the video");
+                        Eq(TopSpot(moved), OnScreen(topWin.Handle), "the top bar window travelled with the video");
+                        Eq(DockSpot(moved), barWin.Bounds, "WinForms knows where the dock went");
+                        shadowAt.Offset(84, 36); scrimAt.Offset(84, 36);
+                        Eq(shadowAt, barWin.ShadowBoundsForTest, "the dock shadow travelled too");
+                        Eq(scrimAt, barWin.ScrimBoundsForTest, "the scrim travelled too");
+                        Eq(bar.Handle, MouseTarget(bar, Middle(bar.Hits["play"])), "the moved dock still takes the mouse");
+                        Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning, "moving starts no animation");
+
+                        // ---- the video grows evenly around a dock of the same size: it only slides over
+                        var wide = new Rectangle(moved.X, moved.Y, moved.Width + 40, moved.Height);
+                        var sameDock = new Rectangle(DockSpot(moved).X + 20, DockSpot(moved).Y, DockSpot(moved).Width, BottomBar.BarHeight);
+                        redraws = barWin.Redraws;
+                        OverlayWindow.Arrange(wide, (topWin, TopSpot(wide)), (barWin, sameDock));
+                        Pump(60);
+                        Ok(barWin.Redraws == redraws && barWin.ShadowPaints == 1 && barWin.ScrimPaints == 2, "a wider video redraws only the full-width scrim under an unchanged dock (" + paints() + ")");
+                        Eq(sameDock, OnScreen(barWin.Handle), "the unchanged dock slid to the new middle");
+
+                        // ---- a new dock size, theme and DPI each throw the cached shadow away
+                        OverlayWindow.Arrange(wide, (topWin, TopSpot(wide)), (barWin, DockSpot(wide, 90)));
+                        Pump(60);
+                        Ok(barWin.Redraws > redraws && barWin.ShadowPaints == 2, "a resized dock repaints itself and its shadow once (" + paints() + ")");
+                        int scrim = barWin.ScrimPaints, topScrim = topWin.ScrimPaints;
+                        Theme.SetMode(ThemeMode.Oled);
+                        barWin.Retheme(); topWin.Retheme(); Pump(60);
+                        Ok(barWin.ShadowPaints == 3 && barWin.ScrimPaints == scrim + 1 && topWin.ScrimPaints == topScrim + 1, "a theme change repaints the shadows once (" + paints() + ")");
+                        barWin.Retheme(); Pump(60);
+                        Eq(3, barWin.ShadowPaints, "repainting in the same theme keeps the cached shadow");
+                        bar.SetScale(1.25f); Pump(60);
+                        Ok(barWin.ShadowPaints == 4 && barWin.ScrimPaints == scrim + 2, "a DPI change repaints the shadows once (" + paints() + ")");
+
+                        // ---- hidden bars follow silently
+                        topWin.SetShown(host, false, true); barWin.SetShown(host, false, true);
+                        Pump(40);
+                        before = paints();
+                        var away = wide; away.Offset(-15, 11);
+                        var hiddenDock = DockSpot(wide, 90); hiddenDock.Offset(-15, 11);
+                        OverlayWindow.Arrange(away, (topWin, TopSpot(away)), (barWin, hiddenDock));
+                        Pump(40);
+                        Eq(before, paints(), "moving hidden bars paints nothing");
+                        Eq(hiddenDock.Location, barWin.Location, "hidden bars keep up with the window");
+                    }
+                }
+
+                // ---- the real window: its move handler takes the same position-only path
+                File.Delete(Paths.Settings);
+                var fake = new FakePlayer();
+                using (var mf = new MainForm(new Settings { ResumePlayback = false }, null) { PlayerFactory = _ => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) })
+                {
+                    mf.StartPosition = FormStartPosition.Manual;
+                    mf.Bounds = new Rectangle(120, 100, 960, 540);
+                    mf.Show(); Pump(100);
+                    fake.State.Duration = 1440; fake.State.VideoW = 1920; fake.State.VideoH = 1080;
+                    mf.Open(@"C:\v\Move - 01.mkv"); fake.Raise(); Pump(80);
+                    var tw = mf.TopWindowForTest; var bw = mf.BarWindowForTest;
+                    tw.SetShown(mf, true, true); bw.SetShown(mf, true, true);
+                    int t0 = tw.Redraws + tw.ScrimPaints, b0 = bw.Redraws + bw.ScrimPaints + bw.ShadowPaints;
+                    Point tp = tw.Location, bp = bw.Location;
+                    for (int i = 0; i < 10; i++) mf.Location = new Point(mf.Left + 6, mf.Top + 4);
+                    Ok(tw.Redraws + tw.ScrimPaints == t0 && bw.Redraws + bw.ScrimPaints + bw.ShadowPaints == b0, "dragging the main window paints no bar or shadow");
+                    Eq(new Point(tp.X + 60, tp.Y + 40), tw.Location, "the top bar follows the main window");
+                    Eq(new Point(bp.X + 60, bp.Y + 40), bw.Location, "the dock follows the main window");
+                }
+            }
+            finally
+            {
+                Motion.AnimationsEnabledOverride = prevAnim;
+                Theme.SetMode(prevMode);
+            }
+        }
+
         static void BlendPolish_()
         {
             PopupGlide_();
-            if (OnHiddenDesktop) OverlayInput_();
+            if (OnHiddenDesktop) { OverlayInput_(); OverlayMove_(); }
             // ---- Quintic & S-curve easing bounds and monotonicity
             Ok(Math.Abs(Motion.EaseOutQuint(0f)) < 1e-6f, "EaseOutQuint(0) == 0");
             Ok(Math.Abs(Motion.EaseOutQuint(1f) - 1f) < 1e-6f, "EaseOutQuint(1) == 1");
@@ -276,7 +398,7 @@ namespace Blend
                 Motion.To(owner, "hover", 0f, 1f, 80, v => val = v, Motion.EaseOut, () => done = true);
                 Ok(Motion.ActiveCount == 1 && Motion.TimerRunning && Motion.HighResTimerActive && Motion.HighResPeriodBalance == 1,
                     "active animation enables ~120fps timer and single paired timeBeginPeriod(1)");
-                Pump(35);
+                for (int i = 0; i < 40 && val <= 0f; i++) Pump(5);      // a hidden desktop can deliver the first tick late
                 float mid = val;
                 Ok(mid > 0f && mid <= 1f, "animation progresses smoothly (" + mid.ToString("F2") + ")");
 

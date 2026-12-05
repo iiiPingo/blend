@@ -28,7 +28,8 @@ namespace Blend
         public const double FadeInMs = 80, FadeOutMs = 180 / 1.38;
 
         readonly Surface.LayeredPresenter presenter = new Surface.LayeredPresenter();
-        readonly Surface.LayeredPopupWindow backdrop = new Surface.LayeredPopupWindow(clickThrough: true);
+        readonly Surface.LayeredPopupWindow backdrop = new Surface.LayeredPopupWindow(clickThrough: true);      // the full-width scrim
+        readonly Surface.LayeredPopupWindow dockShadow = new Surface.LayeredPopupWindow(clickThrough: true);    // bottom dock only: slides with it
 
         Rectangle restBounds;
         Rectangle videoScreenBounds;
@@ -96,24 +97,53 @@ namespace Blend
                 CompositeNow();
         }
 
-        public void SetVideoBounds(Rectangle screenVideoRect)
+        public int Redraws => presenter.Uploads;
+        public int ScrimPaints => backdrop.Paints;
+        public int ShadowPaints => dockShadow.Paints;
+        public Rectangle ScrimBoundsForTest => backdrop.Bounds;
+        public Rectangle ShadowBoundsForTest => dockShadow.Bounds;
+
+        // One layout pass for the floating bars. A bar that keeps its size is only moved, together with its
+        // shadows, in a single batch: no painting and no bitmap upload, so dragging the window stays smooth.
+        public static void Arrange(Rectangle video, params (OverlayWindow Bar, Rectangle Target)[] bars)
         {
-            if (videoScreenBounds == screenVideoRect) return;
-            videoScreenBounds = screenVideoRect;
-            if (Visible && IsHandleCreated)
-                UpdateBackdrop();
+            var moves = new Surface.WindowMoves();
+            var reshade = new System.Collections.Generic.List<OverlayWindow>(2);
+            foreach (var b in bars)
+                if (b.Bar.Place(video, b.Target, moves)) reshade.Add(b.Bar);
+            moves.Commit();
+            foreach (var bar in reshade) bar.UpdateBackdrop();
         }
 
-        public void SetTargetBounds(Rectangle r)
+        // true when the shadows still need a look after the batch (the video changed in some other way than moving along)
+        bool Place(Rectangle video, Rectangle target, Surface.WindowMoves moves)
         {
-            bool sizeChanged = Bounds.Size != r.Size || restBounds.Size != r.Size;
-            if (restBounds == r && !sizeChanged) return;
-            restBounds = r;
-            if (content != null && !content.IsDisposed && content.Dock == DockStyle.Fill && content.Size != r.Size)
-                content.Size = r.Size;
-            ApplyAnim(animT);
-            if (sizeChanged && Visible && IsHandleCreated)
-                CompositeNow();
+            var oldVideo = videoScreenBounds;
+            var oldRest = restBounds;
+            bool resized = oldRest.IsEmpty || target.Size != oldRest.Size || Bounds.Size != target.Size;
+            if (!resized && target == oldRest && video == oldVideo) return false;
+            videoScreenBounds = video;
+            restBounds = target;
+            if (resized)
+            {
+                if (content != null && !content.IsDisposed && content.Dock == DockStyle.Fill && content.Size != target.Size)
+                    content.Size = target.Size;
+                ApplyAnim(animT);       // paints the bar and its shadows when shown
+                return false;
+            }
+
+            var delta = new Point(target.X - oldRest.X, target.Y - oldRest.Y);
+            if (!delta.IsEmpty)
+            {
+                var to = new Point(target.X, target.Y + currentDy);
+                if (IsHandleCreated) moves.Add(Handle, to);
+                else Location = to;
+            }
+            bool together = video.Size == oldVideo.Size && video.X - oldVideo.X == delta.X && video.Y - oldVideo.Y == delta.Y;
+            if (!together) return Visible && IsHandleCreated;
+            backdrop.QueueMove(delta, moves);
+            dockShadow.QueueMove(delta, moves);
+            return false;
         }
 
         void OnContentInvalidated()
@@ -179,49 +209,60 @@ namespace Blend
             UpdateBackdrop();
         }
 
+        void HideShadows()
+        {
+            backdrop.Hide();
+            dockShadow.Hide();
+        }
+
+        // The scrim and the dock's shadow are painted once per size, DPI and theme; bar repaints, fades, slides and
+        // window moves reuse those bitmaps.
         void UpdateBackdrop()
         {
             if (!Visible || !IsHandleCreated || IsDisposed || animT <= 0.01f)
             {
-                backdrop.Hide();
+                HideShadows();
                 return;
             }
 
             Rectangle vid = !videoScreenBounds.IsEmpty ? videoScreenBounds : Bounds;
-            if (vid.Width < 4 || vid.Height < 4) { backdrop.Hide(); return; }
+            if (vid.Width < 4 || vid.Height < 4) { HideShadows(); return; }
 
             byte scrimAlpha = (byte)Math.Max(1, Math.Min(255, (int)Math.Round(255 * animT)));
             IntPtr ownerHwnd = Owner != null && Owner.IsHandleCreated ? Owner.Handle : IntPtr.Zero;
+            object scrimKey = (CurrentScale, Theme.Mode);
 
             if (!rounded && slideDir < 0)
             {
                 // Top cinematic edge scrim spanning full video width behind TopBar
                 int sh = Math.Min(S(88), Math.Max(Height + S(8), vid.Height / 2));
                 var scrimRect = new Rectangle(vid.X, vid.Y, vid.Width, sh);
-                backdrop.RenderAndShow(ownerHwnd, scrimRect, scrimAlpha, (g, sz) =>
+                backdrop.ShowCached(ownerHwnd, scrimRect, scrimRect, scrimAlpha, scrimKey, (g, sz) =>
                 {
                     Surface.DrawCinematicScrim(g, new Rectangle(0, 0, sz.Width, sz.Height), fromTop: true, maxAlpha: 164);
                 }, insertBehindHwnd: Handle);
             }
             else if (rounded)
             {
-                // Bottom cinematic edge scrim + multi-pass feathered floating dock shadow behind BottomBar
-                int sh = Math.Min(S(142), Math.Max(Height + S(28), vid.Height * 3 / 5));
-                var scrimRect = new Rectangle(vid.X, vid.Bottom - sh, vid.Width, sh);
-                var dockLocal = new RectangleF(
-                    Bounds.X - scrimRect.X,
-                    Bounds.Y - scrimRect.Y,
-                    Bounds.Width,
-                    Bounds.Height);
+                // Multi-pass feathered floating dock shadow right behind BottomBar...
                 float rad = layeredContent != null ? layeredContent.CornerRadiusPx : S(18);
                 float spread = S(20);
                 float offY = S(6);
-
-                backdrop.RenderAndShow(ownerHwnd, scrimRect, scrimAlpha, (g, sz) =>
+                int pad = (int)Math.Ceiling(spread * 1.1f) + 2;
+                var full = Rectangle.FromLTRB(Left - pad, Top - pad, Right + pad, Bottom + pad + (int)offY);
+                var dockLocal = new RectangleF(pad, pad, Width, Height);
+                dockShadow.ShowCached(ownerHwnd, full, vid, scrimAlpha, (CurrentScale, Theme.Mode, rad), (g, sz) =>
                 {
-                    Surface.DrawCinematicScrim(g, new Rectangle(0, 0, sz.Width, sz.Height), fromTop: false, maxAlpha: 176);
                     Surface.DrawFeatheredShadow(g, dockLocal, rad, spread, offY, 1f);
                 }, insertBehindHwnd: Handle);
+
+                // ...over the bottom cinematic edge scrim
+                int sh = Math.Min(S(142), Math.Max(Height + S(28), vid.Height * 3 / 5));
+                var scrimRect = new Rectangle(vid.X, vid.Bottom - sh, vid.Width, sh);
+                backdrop.ShowCached(ownerHwnd, scrimRect, scrimRect, scrimAlpha, scrimKey, (g, sz) =>
+                {
+                    Surface.DrawCinematicScrim(g, new Rectangle(0, 0, sz.Width, sz.Height), fromTop: false, maxAlpha: 176);
+                }, insertBehindHwnd: dockShadow.Visible ? dockShadow.Handle : Handle);
             }
         }
 
@@ -236,7 +277,7 @@ namespace Blend
         {
             if (layeredContent != null) layeredContent.IsLayeredHosted = false;
             if (content != null && Controls.Contains(content)) Controls.Remove(content);
-            backdrop.Hide();
+            HideShadows();
         }
 
         public void AttachContent()
@@ -277,7 +318,7 @@ namespace Blend
                 else
                 {
                     animT = 0f;
-                    backdrop.Hide();
+                    HideShadows();
                     Hide();
                 }
             }
@@ -292,7 +333,7 @@ namespace Blend
                     showingIn = false;
                     if (!wanted && !IsDisposed)
                     {
-                        backdrop.Hide();
+                        HideShadows();
                         Hide();
                     }
                     else if (wanted && !IsDisposed)
@@ -317,7 +358,7 @@ namespace Blend
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; backdrop.Hide(); Hide(); }
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideShadows(); Hide(); }
             base.OnFormClosing(e);
         }
 
@@ -327,6 +368,7 @@ namespace Blend
             {
                 Motion.Cancel(this);
                 backdrop.Dispose();
+                dockShadow.Dispose();
                 presenter.Dispose();
             }
             base.Dispose(disposing);

@@ -75,6 +75,14 @@ namespace Blend
             if (IsHandleCreated && Visible) RedrawLayered();
         }
 
+        // the window moved and kept its shape: the frame travels as drawn, with nothing to ask the player
+        public bool TryMove(Rectangle screenClientRect)
+        {
+            if (Bounds.Size != screenClientRect.Size || Bounds.Location == screenClientRect.Location) return false;
+            Location = screenClientRect.Location;
+            return true;
+        }
+
         // the picture moved inside the window (mpv's layout settled): the frame follows it
         public void SetVideoBox(RectangleF box)
         {
