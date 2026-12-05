@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -1097,6 +1098,7 @@ namespace Blend
         {
             top.PinToggle += () => { if (PopupMenu.ShouldSwallowTrigger(top, "pin")) return; SetPin(!st.KeepOnTop, !st.KeepOnTop); };
             top.PinMenu += OpenPinMenu;
+            top.CastScreen += OpenCastFlyout;
             top.OpenSettings += ShowSettings;
             top.EditVideo += ToggleEditMode;
             top.Minimize += () => WindowState = FormWindowState.Minimized;
@@ -1617,6 +1619,74 @@ namespace Blend
         {
             history.End();
             EditChanged();
+        }
+
+        public Func<bool> CastOpener { get; set; }     // tests: stands in for launching Windows Cast
+
+        void OpenCastFlyout()
+        {
+            try
+            {
+                if (CastOpener != null)
+                {
+                    if (!CastOpener()) ShowToast("Couldn't open Cast");
+                    return;
+                }
+                if (TryOpenCastUri() || TrySendWinK()) return;
+                ShowToast("Couldn't open Cast");
+            }
+            catch (Exception ex)
+            {
+                Log.Crash(ex);
+                ShowToast("Couldn't open Cast");
+            }
+        }
+
+        static bool TryOpenCastUri()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("ms-settings-connectabledevices:devicediscovery") { UseShellExecute = true });
+                return true;
+            }
+            catch { return false; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct CastInput { public uint type; public CastInputUnion u; }
+
+        [StructLayout(LayoutKind.Explicit)]
+        struct CastInputUnion
+        {
+            [FieldOffset(0)] public CastMouseInput mi;
+            [FieldOffset(0)] public CastKeybdInput ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct CastMouseInput { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct CastKeybdInput { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern uint SendInput(uint nInputs, CastInput[] pInputs, int cbSize);
+
+        static bool TrySendWinK()
+        {
+            try
+            {
+                const uint INPUT_KEYBOARD = 1, KEYEVENTF_KEYUP = 2;
+                const ushort VK_LWIN = 0x5B, VK_K = 0x4B;
+                var inputs = new[]
+                {
+                    new CastInput { type = INPUT_KEYBOARD, u = new CastInputUnion { ki = new CastKeybdInput { wVk = VK_LWIN } } },
+                    new CastInput { type = INPUT_KEYBOARD, u = new CastInputUnion { ki = new CastKeybdInput { wVk = VK_K } } },
+                    new CastInput { type = INPUT_KEYBOARD, u = new CastInputUnion { ki = new CastKeybdInput { wVk = VK_K, dwFlags = KEYEVENTF_KEYUP } } },
+                    new CastInput { type = INPUT_KEYBOARD, u = new CastInputUnion { ki = new CastKeybdInput { wVk = VK_LWIN, dwFlags = KEYEVENTF_KEYUP } } },
+                };
+                return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(CastInput))) == inputs.Length;
+            }
+            catch { return false; }
         }
 
         // ---------------------------------------------------------------- export

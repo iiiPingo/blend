@@ -22,7 +22,7 @@ namespace Blend
         public bool Pinned, Mini, Maximized, Fullscreen, StopAfterCurrent;
         public bool ShowEdit = true;                // the film button beside Settings
 
-        public event Action PinToggle, EditVideo, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
+        public event Action PinToggle, CastScreen, EditVideo, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
         public event Action<Rectangle> PinMenu;
         public event Action<int> SizeMove;          // a WM_NCHITTEST code: caption drag or a top resize edge
         public event Action<Point> SystemMenu;      // right-click on empty space: screen coords
@@ -70,6 +70,7 @@ namespace Blend
             int b = S(36), y = (Height - b) / 2;
             r -= S(8) + b; hits["settings"] = new Rectangle(r, y, b, b);
             if (ShowEdit) { r -= S(2) + b; hits["edit"] = new Rectangle(r, y, b, b); }
+            r -= S(2) + b; hits["cast"] = new Rectangle(r, y, b, b);
             r -= S(2) + b; hits["pin"] = new Rectangle(r, y, b, b);
         }
 
@@ -112,6 +113,10 @@ namespace Blend
             float ib = S(16);
             Theme.DrawOnTopIcon(g, new RectangleF(pr.X + (pr.Width - ib) / 2f, pr.Y + (pr.Height - ib) / 2f, ib, ib), Pinned ? Theme.Ink : hover == "pin" ? Theme.Text : Theme.Sub, s);
 
+            var cr = hits["cast"];
+            if (hover == "cast" || pressed == "cast") Theme.Fill(g, Rectangle.Inflate(cr, -S(3), -S(3)), pressed == "cast" ? Theme.CardHover : Theme.CardHi, S(8));
+            DrawCastIcon(g, cr, Color.White);
+
             if (hits.TryGetValue("edit", out var er))
             {
                 bool can = Title != null;
@@ -126,6 +131,37 @@ namespace Blend
             Chrome(g, "min", Theme.GMinimize);
             if (hits.ContainsKey("max")) Chrome(g, "max", Fullscreen ? Theme.GExitFull : Maximized ? Theme.GRestore : Theme.GMaximize);
             Chrome(g, "close", Theme.GClose);
+        }
+
+        // crisp cast screen icon: open rounded screen frame with broadcast arcs in the bottom-left corner
+        void DrawCastIcon(Graphics g, Rectangle box, Color c)
+        {
+            float w = 1.3f * s;
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+            float l = cx - 7.5f * s, r = cx + 7.5f * s, t = cy - 6.0f * s, b = cy + 6.0f * s;
+            float d = 4.0f * s;
+            float ox = l + 0.5f * s, oy = b - 0.5f * s;
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using (var pen = new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var path = new GraphicsPath())
+            {
+                path.AddLine(l, cy - 2.0f * s, l, t + d / 2f);
+                path.AddArc(l, t, d, d, 180, 90);
+                path.AddArc(r - d, t, d, d, 270, 90);
+                path.AddArc(r - d, b - d, d, d, 0, 90);
+                path.AddLine(r - d / 2f, b, ox + 8.0f * s, b);
+                g.DrawPath(pen, path);
+
+                float r1 = 3.2f * s, r2 = 6.0f * s;
+                g.DrawArc(pen, ox - r1, oy - r1, r1 * 2f, r1 * 2f, 270, 90);
+                g.DrawArc(pen, ox - r2, oy - r2, r2 * 2f, r2 * 2f, 270, 90);
+            }
+            float dotR = 1.0f * s;
+            using (var brush = new SolidBrush(c))
+                g.FillEllipse(brush, ox - dotR, oy - dotR, dotR * 2f, dotR * 2f);
+            g.Restore(state);
         }
 
         // a film strip in vector strokes on the pixel grid: the frame, a sprocket column each side, one cut across
@@ -176,6 +212,7 @@ namespace Blend
             switch (key)
             {
                 case "pin": return Pinned ? (Mini ? "Leave the mini-player" : "Stop keeping on top") : "Mini-player, stays on top (right-click for more)";
+                case "cast": return "Cast screen (Win+K)";
                 case "edit": return "Edit video";
                 case "settings": return "Settings";
                 case "min": return "Minimize";
@@ -267,6 +304,7 @@ namespace Blend
             switch (was)
             {
                 case "pin": PinToggle?.Invoke(); break;
+                case "cast": CastScreen?.Invoke(); break;
                 case "edit": EditVideo?.Invoke(); break;
                 case "settings": OpenSettings?.Invoke(); break;
                 case "min": Minimize?.Invoke(); break;
@@ -290,6 +328,8 @@ namespace Blend
             if (!Hits.ContainsKey(key)) return;
             switch (key)
             {
+                case "pin": PinToggle?.Invoke(); break;
+                case "cast": CastScreen?.Invoke(); break;
                 case "edit": EditVideo?.Invoke(); break;
                 case "settings": OpenSettings?.Invoke(); break;
             }

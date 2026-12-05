@@ -470,10 +470,11 @@ namespace Blend
             {
                 var shape = ClientSize;
                 if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
-                st.MiniWindow = Bounds;
+                var currentMini = Bounds;
+                st.MiniWindow = currentMini;
                 miniMode = false;
                 MinimumSize = NormalMinimum;
-                Bounds = beforeMiniMax ? beforeMini : FullTarget(beforeMini, shape);
+                Bounds = beforeMiniMax ? beforeMini : FullTarget(beforeMini, currentMini, shape);
                 if (beforeMiniMax) WindowState = FormWindowState.Maximized;
             }
             TopMost = pinned;
@@ -501,32 +502,36 @@ namespace Blend
             return new Size(client.Width + 2 * fx, client.Height + fy);
         }
 
-        // where the mini-player goes: about the size and corner it had last (else bottom right, 480 wide), in the
-        // shape the window has now
+        // where the mini-player goes: stays in place when PinStayInPlace is on, else last saved mini spot / bottom-right corner
         Rectangle MiniTarget(Rectangle from, Size shape, bool restoring)
         {
             var r = st.MiniWindow;
             bool known = r.Width >= MiniMinimum.Width && r.Height >= MiniMinimum.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r));
-            var wa = Screen.FromRectangle(known ? r : from).WorkingArea;
+            bool stay = !restoring && st.PinStayInPlace;
+            var wa = Screen.FromRectangle(!stay && known ? r : from).WorkingArea;
             float ms = Dpi.ForRect(wa);
             int SM(float v) => (int)Math.Round(v * ms);
             var minWin = new Size(SM(340), SM(200));
-            if (known && (restoring || WindowFit.SameAspect(ClientOf(r.Size, ms), shape))) return r;
+            if (known && (restoring || (!stay && WindowFit.SameAspect(ClientOf(r.Size, ms), shape)))) return r;
             int w0 = Math.Min(SM(480), wa.Width / 2);
             var want = known ? ClientOf(r.Size, ms) : new Size(w0, w0 * 9 / 16);
             var size = WindowOf(WindowFit.Scale(shape, want, ClientOf(minWin, ms), new Size(wa.Width / 2, wa.Height / 2)), ms);
+            if (stay) return WindowFit.StayInPlace(from, size, wa);
             var at = known ? r : new Rectangle(wa.Right - SM(12) - 1, wa.Bottom - SM(12) - 1, 1, 1);
             return WindowFit.Anchor(at, size, wa, true);
         }
 
-        // back to full size: the size from before, in the mini-player's shape now (unchanged when the shape is)
-        Rectangle FullTarget(Rectangle before, Size shape)
+        // back to full size: the size from before, in the mini-player's shape now; stays at currentMini when PinStayInPlace is on
+        Rectangle FullTarget(Rectangle before, Rectangle currentMini, Size shape)
         {
-            var wa = Screen.FromRectangle(before).WorkingArea;
+            var wa = Screen.FromRectangle(st.PinStayInPlace ? currentMini : before).WorkingArea;
             float fs = Dpi.ForRect(wa);
             var minWin = new Size((int)Math.Round(560 * fs), (int)Math.Round(360 * fs));
-            if (WindowFit.SameAspect(ClientOf(before.Size, fs), shape)) return before;
-            var size = WindowOf(WindowFit.Scale(shape, ClientOf(before.Size, fs), ClientOf(minWin, fs), ClientOf(wa.Size, fs)), fs);
+            Size size = WindowFit.SameAspect(ClientOf(before.Size, fs), shape)
+                ? before.Size
+                : WindowOf(WindowFit.Scale(shape, ClientOf(before.Size, fs), ClientOf(minWin, fs), ClientOf(wa.Size, fs)), fs);
+            if (st.PinStayInPlace) return WindowFit.StayInPlace(currentMini, size, wa);
+            if (size == before.Size) return before;
             return WindowFit.Anchor(before, size, wa, false);
         }
 

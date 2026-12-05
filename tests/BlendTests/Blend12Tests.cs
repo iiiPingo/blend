@@ -450,5 +450,178 @@ namespace Blend
                 Eq(1.0, mf.VolumeHudForTest.HoldSeconds, "VolumeHud updates immediately on ApplySettings");
             }
         }
+
+        static void Blend12Stage3A_()
+        {
+            // 1. TopBar Cast button bounds, hit-testing, DPI scaling, tooltip, and click behavior
+            using (var tb = new TopBar(1f) { Width = 960, Title = "Episode 01.mkv", ShowEdit = true })
+            {
+                Ok(tb.Hits.ContainsKey("cast"), "TopBar has Cast button");
+                Eq("Cast screen (Win+K)", tb.Tip("cast"), "Cast button tooltip matches");
+                Eq(tb.Hits["edit"].Left - 2, tb.Hits["cast"].Right, "Cast button sits directly beside Editor at 100% DPI");
+                Eq(tb.Hits["cast"].Left - 2, tb.Hits["pin"].Right, "Pin sits directly beside Cast at 100% DPI");
+                Ok(tb.TitleRect.Right < tb.Hits["pin"].Left, "Title area stays clear of buttons");
+                Ok(tb.Hits["cast"].Height == 36 && tb.Hits["cast"].Width == 36, "Cast button is 36x36 at 100% DPI");
+
+                int castClicks = 0;
+                tb.CastScreen += () => castClicks++;
+                ClickAt(tb, Mid(tb.Hits["cast"]));
+                Eq(1, castClicks, "clicking Cast button invokes CastScreen");
+
+                // Empty space drag / maximize still hits no button at 100% and 150% DPI
+                int maxClicks = 0;
+                tb.MaximizeToggle += () => maxClicks++;
+                ClickAt(tb, new Point(tb.TitleRect.X + 40, tb.Height / 2), 2);
+                Eq(1, maxClicks, "double-clicking empty TopBar maximizes at 100% DPI");
+
+                tb.SetScale(1.5f);
+                tb.Width = 1440;
+                Eq(54, tb.Hits["cast"].Width, "Cast button scales cleanly to 54px at 150% DPI");
+                Eq(tb.Hits["edit"].Left - 3, tb.Hits["cast"].Right, "Cast button stays beside Editor at 150% DPI");
+                ClickAt(tb, new Point(tb.TitleRect.X + 40, tb.Height / 2), 2);
+                Eq(2, maxClicks, "double-clicking empty TopBar maximizes at 150% DPI");
+            }
+
+            // 2. Pin stay-in-place setting default, persistence, Settings search, and placement math
+            var def = new Settings();
+            Ok(def.PinStayInPlace, "PinStayInPlace defaults to true");
+
+            string pinIni = Path.Combine(sandbox, "b12-pinstay.ini");
+            new Settings { PinStayInPlace = false }.Save(pinIni);
+            Ok(!Settings.Load(pinIni).PinStayInPlace, "pinstay=0 round-trips through settings.ini");
+            var pw1 = Settings.Load(pinIni);
+            var pw2 = Settings.Load(pinIni);
+            pw1.PinStayInPlace = true; pw1.Save(pinIni);
+            pw2.SeekShort = 8; pw2.Save(pinIni);
+            var pMerged = Settings.Load(pinIni);
+            Ok(pMerged.PinStayInPlace && pMerged.SeekShort == 8, "PinStayInPlace merges safely across two windows");
+
+            // Pure placement math: stays at current (X, Y) and clamps inside working area
+            var wa = new Rectangle(0, 0, 1920, 1040);
+            var stayed = WindowFit.StayInPlace(new Rectangle(240, 180, 960, 540), new Size(480, 270), wa);
+            Eq(new Rectangle(240, 180, 480, 270), stayed, "StayInPlace keeps top-left when shrinking");
+            var clamped = WindowFit.StayInPlace(new Rectangle(1600, 820, 480, 270), new Size(960, 540), wa);
+            Eq(new Rectangle(960, 500, 960, 540), clamped, "StayInPlace clamps safely inside working area when expanding near edge");
+            var clampedNeg = WindowFit.StayInPlace(new Rectangle(-50, -30, 480, 270), new Size(480, 270), wa);
+            Eq(new Rectangle(0, 0, 480, 270), clampedNeg, "StayInPlace clamps off-screen top-left into working area");
+
+            // Settings > General toggle & search indexing
+            var sst = new Settings();
+            using (var sf = new SettingsForm(1f, sst, () => false, _ => { }, () => { }) { StartPosition = FormStartPosition.Manual, Location = new Point(40, 40) })
+            {
+                sf.Show(); Pump(50);
+                sf.Page = "general"; Pump(20);
+                Ok(sf.Hits.ContainsKey("pinstay"), "Settings > General has pinstay toggle");
+                sf.Press("pinstay");
+                Ok(!sst.PinStayInPlace && !Settings.Load().PinStayInPlace, "toggling pinstay turns it off and saves immediately");
+                sf.Press("pinstay");
+                Ok(sst.PinStayInPlace && Settings.Load().PinStayInPlace, "toggling pinstay turns it back on and saves immediately");
+
+                foreach (var q in new[] { "pin", "top", "mini", "position", "place", "stay" })
+                {
+                    sf.SearchQuery = q; Pump(15);
+                    Ok(sf.Hits.ContainsKey("pinstay"), "Settings search '" + q + "' finds Keep window in place when pinning");
+                }
+            }
+
+            // 3. Live MainForm: Cast button, Pin stay-in-place ON vs OFF, and compact right-click menu
+            File.Delete(Paths.Settings);
+            var mst = new Settings
+            {
+                PinStayInPlace = true,
+                MiniWindow = new Rectangle(900, 420, 480, 270),
+                ResumePlayback = false,
+            };
+            var fake = new FakePlayer();
+            using (var mf = new MainForm(mst, null) { PlayerFactory = _ => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) })
+            {
+                mf.StartPosition = FormStartPosition.Manual;
+                mf.Bounds = new Rectangle(120, 100, 960, 540);
+                mf.Show(); Pump(100);
+                fake.State.Duration = 1440; fake.State.VideoW = 1920; fake.State.VideoH = 1080;
+                mf.Open(@"C:\v\Stage3A - 01.mkv"); fake.Raise(); Pump(80);
+
+                // Cast button failure shows toast cleanly
+                int castAttempts = 0;
+                mf.CastOpener = () => { castAttempts++; return false; };
+                mf.TopForTest.Press("cast"); Pump(30);
+                Eq(1, castAttempts, "TopBar Cast press calls CastOpener");
+                Eq("Couldn't open Cast", mf.NoteToastForTest.Message, "failed Cast shows brief toast");
+
+                // Pin stay-in-place ON: keeps current (120, 100), never jumps to saved MiniWindow (900, 420)
+                mf.SetPinForTest(true, true); Pump(80);
+                Eq(120, mf.Left, "Pin ON (stay in place) keeps current Left instead of jumping to saved MiniWindow");
+                Eq(100, mf.Top, "Pin ON (stay in place) keeps current Top instead of jumping to saved MiniWindow");
+                mf.Location = new Point(260, 190); Pump(30);
+                mf.SetPinForTest(false, false); Pump(80);
+                Eq(260, mf.Left, "Unpin (stay in place) stays at moved Left");
+                Eq(190, mf.Top, "Unpin (stay in place) stays at moved Top");
+
+                // Pin stay-in-place OFF: jumps to saved MiniWindow and restores back to beforeMini
+                mst.PinStayInPlace = false;
+                mst.MiniWindow = new Rectangle(620, 320, 480, 270);
+                mf.Bounds = new Rectangle(120, 100, 960, 540); Pump(40);
+                mf.SetPinForTest(true, true); Pump(80);
+                Eq(620, mf.Left, "Pin ON (stay OFF) jumps to saved MiniWindow Left");
+                Eq(320, mf.Top, "Pin ON (stay OFF) jumps to saved MiniWindow Top");
+                mf.SetPinForTest(false, false); Pump(80);
+                Eq(120, mf.Left, "Unpin (stay OFF) restores beforeMini Left");
+                Eq(100, mf.Top, "Unpin (stay OFF) restores beforeMini Top");
+
+                // Compact right-click menu structure, item count, and shortened shortcut labels
+                Eq("Shift+Left", MainForm.ShortKey("Shift+Left or J"), "ShortKey trims alternate key for Shift+Left");
+                Eq("Ctrl+0", MainForm.ShortKey("Ctrl+0 or Num 0"), "ShortKey trims alternate key for Ctrl+0");
+                Eq("Space", MainForm.ShortKey("Space"), "ShortKey leaves single key unchanged");
+
+                var ctx = mf.ContextPage((r, k) => { });
+                var actionRows = ctx.Where(i => i.Kind != PopupKind.Separator).ToList();
+                Ok(actionRows.Count <= 12, "top-level context menu is compact (" + actionRows.Count + " rows <= 12)");
+                Ok(new[] { "Audio", "Subtitles", "Speed", "Video", "Zoom", "Seek", "Auto-skip", "Open editor", "Up next queue", "Open a video...", "Close video" }
+                    .All(t => actionRows.Any(i => i.Text == t)), "top-level menu has all expected compact entries");
+
+                var seekSub = mf.SeekPage(null);
+                Eq(4, seekSub.Count(i => i.Kind == PopupKind.Item), "Seek submenu has all 4 seek items");
+                Ok(seekSub.Any(i => i.Detail == "Shift+Left") && seekSub.Any(i => i.Detail == "Shift+Right"), "Seek submenu uses shortened shortcut labels");
+
+                var zoomSub = mf.ZoomPage(null);
+                Eq(3, zoomSub.Count(i => i.Kind == PopupKind.Item), "Zoom submenu has Zoom in, Zoom out, Reset zoom");
+                Ok(zoomSub.Any(i => i.Detail == "Ctrl+0"), "Zoom submenu uses shortened Ctrl+0 label");
+
+                var videoSub = mf.VideoPage((r, k) => { }, null);
+                Ok(new[] { "Anime4K", "Remove black bars", "Smooth motion", "Copy frame", "Copy frame with subtitles" }
+                    .All(t => videoSub.Any(i => i.Text == t)), "Video submenu has all video and frame options");
+
+                var skipSub = mf.AutoSkipPage((r, k) => { }, null);
+                Ok(new[] { "Auto-skip intro", "Auto-skip outro" }.All(t => skipSub.Any(i => i.Text == t)), "Auto-skip submenu has both toggles");
+
+                // Verify compact popup dimensions and optionally render review screenshots
+                using (var pm = new PopupMenu(1f, ctx, 22, 220))
+                {
+                    Ok(pm.ClientSize.Width <= 260, "compact right-click menu width is realistic (" + pm.ClientSize.Width + "px)");
+                    Ok(pm.ClientSize.Height <= 420, "compact right-click menu height is realistic (" + pm.ClientSize.Height + "px)");
+
+                    string shotDir = Environment.GetEnvironmentVariable("BLEND_STAGE3A_SHOTS");
+                    if (!string.IsNullOrEmpty(shotDir))
+                    {
+                        Directory.CreateDirectory(shotDir);
+                        pm.ShowForTest(hoverIndex: 5); Pump(40);
+                        using (var bmp = new Bitmap(pm.Width, pm.Height))
+                        {
+                            pm.DrawToBitmap(bmp, new Rectangle(0, 0, pm.Width, pm.Height));
+                            bmp.Save(Path.Combine(shotDir, "compact-context-menu.png"));
+                        }
+                        using (var tbShot = new TopBar(1.5f) { Width = 960, Title = "Frieren - 01.mkv", ShowEdit = true })
+                        {
+                            tbShot.HoverForTest("cast");
+                            using (var bmp = new Bitmap(tbShot.Width, tbShot.Height))
+                            {
+                                tbShot.DrawToBitmap(bmp, new Rectangle(0, 0, tbShot.Width, tbShot.Height));
+                                bmp.Save(Path.Combine(shotDir, "topbar-cast.png"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

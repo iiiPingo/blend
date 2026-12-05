@@ -54,6 +54,17 @@ namespace Blend
             return new Rectangle(x, y, size.Width, size.Height);
         }
 
+        // Keep the window at its current top-left position when resizing (e.g. toggling Pin),
+        // clamped safely inside the monitor's working area so it never jumps to an old spot.
+        public static Rectangle StayInPlace(Rectangle current, Size size, Rectangle work)
+        {
+            int w = Math.Min(size.Width, Math.Max(1, work.Width));
+            int h = Math.Min(size.Height, Math.Max(1, work.Height));
+            int x = Math.Max(work.Left, Math.Min(work.Right - w, current.Left));
+            int y = Math.Max(work.Top, Math.Min(work.Bottom - h, current.Top));
+            return new Rectangle(x, y, w, h);
+        }
+
         // Rescale a saved window rectangle proportionally when moving to a monitor with different DPI / work area.
         public static Rectangle RescaleRect(Rectangle rect, Rectangle fromWork, Rectangle toWork, float fromScale, float toScale, Size minSize)
         {

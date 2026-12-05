@@ -93,7 +93,7 @@ namespace Blend
         bool closing, allowDeactivateClose = true;
 
         int S(float v) => (int)Math.Round(v * s);
-        int Pad => S(6);
+        int Pad => S(5);
         int ContentH => Pad * 2 + items.Sum(RowHeight);
         bool Scrollable => ContentH > Height;
 
@@ -101,7 +101,7 @@ namespace Blend
         {
             s = scale;
             this.maxVisibleRows = maxVisibleRows;
-            maxHeight = Pad * 2 + maxVisibleRows * S(32);
+            maxHeight = Pad * 2 + maxVisibleRows * S(28);
             minWidth = minWidthPx;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -127,9 +127,9 @@ namespace Blend
         void BuildFonts()
         {
             var oItem = fItem; var oSel = fSel; var oSmall = fSmall; var oIcon = fIcon;
-            fItem = Theme.Ui(9.5f, s);
-            fSel = Theme.UiSemi(9.5f, s);
-            fSmall = Theme.Ui(8.5f, s);
+            fItem = Theme.Ui(9.0f, s);
+            fSel = Theme.UiSemi(9.0f, s);
+            fSmall = Theme.Ui(8.25f, s);
             fIcon = Theme.Icons(8f, s);
             oItem?.Dispose(); oSel?.Dispose(); oSmall?.Dispose(); oIcon?.Dispose();
         }
@@ -140,7 +140,7 @@ namespace Blend
         {
             if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
             s = newScale;
-            maxHeight = Pad * 2 + maxVisibleRows * S(32);
+            maxHeight = Pad * 2 + maxVisibleRows * S(28);
             BuildFonts();
             Load_(items, true);
         }
@@ -171,13 +171,13 @@ namespace Blend
             {
                 if (it.Kind == PopupKind.Note || it.Kind == PopupKind.Separator) continue;
                 int w = Measure(it.Text, it.Selected ? fSel : fItem);
-                if (!string.IsNullOrEmpty(it.Detail)) w += Measure(it.Detail, fSmall) + S(18);
+                if (!string.IsNullOrEmpty(it.Detail)) w += Measure(it.Detail, fSmall) + S(14);
                 if (it.Kind == PopupKind.Toggle) w += S(40);
                 if (w > widest) widest = w;
             }
-            int width = Math.Max(minWidth, widest + S(60));
+            int width = Math.Max(minWidth, widest + S(44));
             int content = Pad * 2 + items.Sum(i => RowHeight(i, width));
-            ClientSize = new Size(width, Math.Max(Pad * 2 + S(32), Math.Min(content, maxHeight)));
+            ClientSize = new Size(width, Math.Max(Pad * 2 + S(28), Math.Min(content, maxHeight)));
             keyIdx = items.FindIndex(x => x.Selected && x.Focusable);
             sc.JumpTo(0);
             if (toSelection && keyIdx >= 0 && content > Height) sc.JumpTo(RowTop(keyIdx) - (Height - RowHeight(items[keyIdx])) / 2);
@@ -191,17 +191,17 @@ namespace Blend
         {
             switch (it.Kind)
             {
-                case PopupKind.Header: return S(28);
-                case PopupKind.Back: return S(34);
-                case PopupKind.Separator: return S(11);
-                case PopupKind.Toggle: return S(34);
-                case PopupKind.Stepper: return S(66);
-                case PopupKind.Slider: return S(48);
-                case PopupKind.Swatches: return S(58);
+                case PopupKind.Header: return S(24);
+                case PopupKind.Back: return S(30);
+                case PopupKind.Separator: return S(9);
+                case PopupKind.Toggle: return S(30);
+                case PopupKind.Stepper: return S(62);
+                case PopupKind.Slider: return S(44);
+                case PopupKind.Swatches: return S(54);
                 case PopupKind.Note:
-                    return TextRenderer.MeasureText(it.Text ?? "", fSmall, new Size(Math.Max(S(80), width - Pad * 2 - S(24)), int.MaxValue),
-                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + S(8);
-                default: return S(32);
+                    return TextRenderer.MeasureText(it.Text ?? "", fSmall, new Size(Math.Max(S(80), width - Pad * 2 - S(20)), int.MaxValue),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + S(6);
+                default: return S(28);
             }
         }
 
@@ -520,8 +520,8 @@ namespace Blend
         void DrawRow(Graphics g, PopupItem it, Rectangle rr, bool active, bool hovered)
         {
             // the check mark gets a column only on pages that have a picked row
-            var text = Rectangle.FromLTRB(rr.X + (it.Kind == PopupKind.Back || items.Any(x => x.Selected) ? S(27) : S(10)), rr.Y, rr.Right - S(10), rr.Bottom);
-            var head = new Rectangle(rr.X + S(10), rr.Y + S(2), rr.Width - S(20), S(24));
+            var text = Rectangle.FromLTRB(rr.X + (it.Kind == PopupKind.Back || items.Any(x => x.Selected) ? S(24) : S(8)), rr.Y, rr.Right - S(8), rr.Bottom);
+            var head = new Rectangle(rr.X + S(8), rr.Y + S(2), rr.Width - S(16), S(22));
             switch (it.Kind)
             {
                 case PopupKind.Header:
@@ -597,20 +597,20 @@ namespace Blend
             else if (it.Selected) Theme.Fill(g, rr, Color.FromArgb(20, Theme.Accent), S(6));
             if (it.Selected)
             {
-                float cx = rr.X + S(13), cy = rr.Y + rr.Height / 2f;
+                float cx = rr.X + S(12), cy = rr.Y + rr.Height / 2f;
                 using (var pen = new Pen(Theme.Accent, Math.Max(1.6f, s * 1.6f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                     g.DrawLines(pen, new[] { new PointF(cx - S(4.2f), cy + S(0.4f)), new PointF(cx - S(1.2f), cy + S(3.3f)), new PointF(cx + S(4.4f), cy - S(3.0f)) });
             }
             if (it.Kind == PopupKind.Link)
             {
-                Theme.Glyph(g, Theme.GChevron, fIcon, new Rectangle(rr.Right - S(22), rr.Y, S(18), rr.Height), Theme.Dim);
-                text.Width -= S(16);
+                Theme.Glyph(g, Theme.GChevron, fIcon, new Rectangle(rr.Right - S(20), rr.Y, S(16), rr.Height), Theme.Dim);
+                text.Width -= S(14);
             }
             if (!string.IsNullOrEmpty(it.Detail))
             {
                 int dw = Math.Min(text.Width / 2 + S(30), Measure(it.Detail, fSmall) + S(2));
                 TextRenderer.DrawText(g, it.Detail, fSmall, new Rectangle(text.Right - dw, text.Y, dw, text.Height), Theme.Dim, Ux.R);
-                text.Width -= dw + S(8);
+                text.Width -= dw + S(6);
             }
             TextRenderer.DrawText(g, it.Text ?? "", it.Selected ? fSel : fItem, text, it.Disabled ? Theme.Dim : it.Selected ? Theme.Accent : Theme.Text, Ux.L);
         }

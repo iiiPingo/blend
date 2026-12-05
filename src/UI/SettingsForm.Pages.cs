@@ -76,6 +76,7 @@ namespace Blend
                     { "newwindow", On(() => st.NewWindow, v => st.NewWindow = v) },
                     { "taskbarbuttons", On(() => st.TaskbarButtons, v => st.TaskbarButtons = v) },
                     { "lockshape", On(() => st.LockVideoShape, v => st.LockVideoShape = v) },
+                    { "pinstay", On(() => st.PinStayInPlace, v => st.PinStayInPlace = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
                     { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
                     { "dialogueboost", On(() => st.DialogueBoost, v => st.DialogueBoost = v) },
@@ -337,6 +338,7 @@ namespace Blend
                     yield return Card("Windows",
                         Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"),
                         Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"),
+                        Toggle_("pinstay", "Keep window in place when pinning", "Stay at the current position instead of jumping to the last pinned spot"),
                         Toggle_("taskbarbuttons", "Taskbar preview buttons", "Previous, Play/Pause and Next under Blend's taskbar preview"));
                     yield return Card("Screen share",
                         Note(() => "Screen-share progress bar options are ready here and will be wired in the next update.", "screensharenote"));
@@ -368,6 +370,7 @@ namespace Blend
             ["accent"] = "accent color colour theme custom picker",
             ["newwindow"] = "window new instance separate",
             ["lockshape"] = "window shape aspect ratio lock resize",
+            ["pinstay"] = "pin top mini position place stay window",
             ["taskbarbuttons"] = "taskbar preview buttons thumbnail media controls",
             ["screensharenote"] = "share screen screenshare stream discord progress bar",
             ["foldermenu"] = "folder context right-click menu shell explorer rename",

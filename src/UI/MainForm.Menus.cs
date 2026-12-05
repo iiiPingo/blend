@@ -20,7 +20,7 @@ namespace Blend
             if (PopupMenu.ShouldSwallowTrigger(bar, trigger)) return;
             var screen = bar.RectangleToScreen(anchor);
             int room = screen.Top - Screen.FromRectangle(screen).WorkingArea.Top - S(16);
-            int rows = Math.Max(6, Math.Min(15, room / S(32)));
+            int rows = Math.Max(6, Math.Min(15, room / S(28)));
             PopupMenu menu = null;
             PageTurn turn = (items, keep) => menu.SetItems(items, keep);
             menu = new PopupMenu(s, page(turn), rows, S(width)) { PreferAbove = true };
@@ -253,12 +253,70 @@ namespace Blend
             PopupMenu.CloseCurrent();
             PopupMenu menu = null;
             PageTurn turn = (items, keep) => menu.SetItems(items, keep);
-            menu = new PopupMenu(s, ContextPage(turn), 22, S(300));
+            menu = new PopupMenu(s, ContextPage(turn), 22, S(220));
             menu.OpenAt(this, new Rectangle(PointToClient(screen), new Size(1, 1)), "context");
         }
 
+        // Keep right-click shortcut labels compact: "Shift+Left or J" -> "Shift+Left", "Ctrl+0 or Num 0" -> "Ctrl+0"
+        public static string ShortKey(string keys)
+        {
+            if (string.IsNullOrEmpty(keys)) return keys;
+            int i = keys.IndexOf(" or ", StringComparison.Ordinal);
+            return i > 0 ? keys.Substring(0, i) : keys;
+        }
+
         PopupItem Row(string text, string action, Action click, bool enabled = true, bool selected = false) =>
-            new PopupItem { Text = text, Detail = st.Shortcuts.Text(action), Click = click, Disabled = !enabled, Selected = selected };
+            new PopupItem { Text = text, Detail = ShortKey(st.Shortcuts.Text(action)), Click = click, Disabled = !enabled, Selected = selected };
+
+        public List<PopupItem> VideoPage(PageTurn turn, Action back)
+        {
+            Action backVideo = () => turn(VideoPage(turn, back));
+            return new List<PopupItem>
+            {
+                Title("Video", back),
+                PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, backVideo))),
+                Row("Remove black bars", "blackbars", ToggleBlackBars, true, bars?.On ?? st.BlackBars),
+                new PopupItem { Text = "Smooth motion", Selected = st.SmoothMotion, KeepOpen = true, Click = () => { ToggleSmoothMotion(); turn(VideoPage(turn, back), true); } },
+                new PopupItem { Text = "Lock window to video shape", Selected = st.LockVideoShape, KeepOpen = true, Click = () => { ToggleLockVideoShape(); turn(VideoPage(turn, back), true); } },
+                PopupItem.Line(),
+                Row("Copy frame", "copy", () => CopyFrame(false)),
+                Row("Copy frame with subtitles", "copysubs", () => CopyFrame(true)),
+                PopupItem.Line(),
+                Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen),
+            };
+        }
+
+        public List<PopupItem> ZoomPage(Action back) => new List<PopupItem>
+        {
+            Title("Zoom", back),
+            Row(ShortcutMap.LabelFor("zoomin", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomin", () => ZoomBy(1), zoom.Factor < VideoZoom.Max),
+            Row(ShortcutMap.LabelFor("zoomout", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomout", () => ZoomBy(-1), zoom.Factor > VideoZoom.Min),
+            Row(zoom.Zoomed ? "Reset zoom (" + zoom.Percent + "%)" : "Reset zoom", "zoomreset", () => ResetZoom(), zoom.Zoomed),
+        };
+
+        public List<PopupItem> SeekPage(Action back) => new List<PopupItem>
+        {
+            Title("Seek", back),
+            Row(ShortcutMap.LabelFor("back", st.SeekShort, st.SeekLong), "back", () => SeekBy(-st.SeekShort)),
+            Row(ShortcutMap.LabelFor("forward", st.SeekShort, st.SeekLong), "forward", () => SeekBy(st.SeekShort)),
+            Row(ShortcutMap.LabelFor("back30", st.SeekShort, st.SeekLong), "back30", () => SeekBy(-st.SeekLong)),
+            Row(ShortcutMap.LabelFor("forward30", st.SeekShort, st.SeekLong), "forward30", () => SeekBy(st.SeekLong)),
+        };
+
+        public List<PopupItem> AutoSkipPage(PageTurn turn, Action back)
+        {
+            Action backSkip = () => turn(AutoSkipPage(turn, back));
+            return new List<PopupItem>
+            {
+                Title("Auto-skip", back),
+                Row(SkipLabel, "skipintro", SkipIntro),
+                new PopupItem { Text = "Auto-skip intro", Selected = st.AutoSkipIntro, KeepOpen = true, Click = () => { st.AutoSkipIntro = !st.AutoSkipIntro; st.Save(); turn(AutoSkipPage(turn, back), true); } },
+                new PopupItem { Text = "Auto-skip outro", Selected = st.AutoSkipOutro, KeepOpen = true, Click = () => { st.AutoSkipOutro = !st.AutoSkipOutro; st.Save(); turn(AutoSkipPage(turn, back), true); } },
+                PopupItem.Line(),
+                new PopupItem { Text = "Stop after this episode", Selected = stopAfterCurrent, Click = ToggleStopAfterCurrent },
+                PopupItem.Link("Anime", CurrentMatch?.Name, () => turn(AnimeMenuItems(backSkip))),
+            };
+        }
 
         public List<PopupItem> ContextPage(PageTurn turn)
         {
@@ -297,38 +355,21 @@ namespace Blend
                 return list;
             }
             list.Add(Row(paused ? "Play" : "Pause", "play", TogglePause));
-            list.Add(Row(SkipLabel, "skipintro", SkipIntro));
-            list.Add(new PopupItem { Text = "Auto-skip intro", Selected = st.AutoSkipIntro, KeepOpen = true, Click = () => { st.AutoSkipIntro = !st.AutoSkipIntro; st.Save(); turn(ContextPage(turn), true); } });
-            list.Add(new PopupItem { Text = "Auto-skip outro", Selected = st.AutoSkipOutro, KeepOpen = true, Click = () => { st.AutoSkipOutro = !st.AutoSkipOutro; st.Save(); turn(ContextPage(turn), true); } });
-            list.Add(Row(ShortcutMap.LabelFor("back", st.SeekShort, st.SeekLong), "back", () => SeekBy(-st.SeekShort)));
-            list.Add(Row(ShortcutMap.LabelFor("forward", st.SeekShort, st.SeekLong), "forward", () => SeekBy(st.SeekShort)));
-            list.Add(Row(ShortcutMap.LabelFor("back30", st.SeekShort, st.SeekLong), "back30", () => SeekBy(-st.SeekLong)));
-            list.Add(Row(ShortcutMap.LabelFor("forward30", st.SeekShort, st.SeekLong), "forward30", () => SeekBy(st.SeekLong)));
-            list.Add(PopupItem.Line());
-            list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
-            list.Add(Row("Remove black bars", "blackbars", ToggleBlackBars, true, bars?.On ?? st.BlackBars));
-            list.Add(new PopupItem { Text = "Smooth motion", Selected = st.SmoothMotion, KeepOpen = true, Click = () => { ToggleSmoothMotion(); turn(ContextPage(turn), true); } });
-            list.Add(Row("Copy frame", "copy", () => CopyFrame(false)));
-            list.Add(Row("Copy frame with subtitles", "copysubs", () => CopyFrame(true)));
+            if (bar.ActiveSkip != null) list.Add(Row(SkipLabel, "skipintro", SkipIntro));
             list.Add(PopupItem.Line());
             list.Add(PopupItem.Link("Audio", null, () => turn(AudioPage(turn, back))));
             list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
             list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
+            list.Add(PopupItem.Link("Video", null, () => turn(VideoPage(turn, back))));
+            list.Add(PopupItem.Link("Zoom", zoom.Zoomed ? zoom.Percent + "%" : null, () => turn(ZoomPage(back))));
+            list.Add(PopupItem.Link("Seek", null, () => turn(SeekPage(back))));
+            list.Add(PopupItem.Link("Auto-skip", null, () => turn(AutoSkipPage(turn, back))));
             list.Add(PopupItem.Line());
-            list.Add(Row(ShortcutMap.LabelFor("zoomin", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomin", () => ZoomBy(1), zoom.Factor < VideoZoom.Max));
-            list.Add(Row(ShortcutMap.LabelFor("zoomout", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomout", () => ZoomBy(-1), zoom.Factor > VideoZoom.Min));
-            list.Add(Row(zoom.Zoomed ? "Reset zoom (" + zoom.Percent + "%)" : "Reset zoom", "zoomreset", () => ResetZoom(), zoom.Zoomed));
-            list.Add(PopupItem.Line());
-            list.Add(Row("Open the editor", "edit", () => SetEditMode(true)));
+            list.Add(Row("Open editor", "edit", () => SetEditMode(true)));
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
-            list.Add(new PopupItem { Text = "Stop after this episode", Selected = stopAfterCurrent, Click = ToggleStopAfterCurrent });
-            list.Add(PopupItem.Link("Anime", CurrentMatch?.Name, () => turn(AnimeMenuItems(back))));
-            list.Add(new PopupItem { Text = "Lock window to video shape", Selected = st.LockVideoShape, KeepOpen = true, Click = () => { ToggleLockVideoShape(); turn(ContextPage(turn), true); } });
             list.Add(PopupItem.Line());
             list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));
             list.Add(Row("Close video", "closevideo", CloseVideo));
-            list.Add(Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen));
-            list.Add(Row("Settings", "settings", () => BeginInvoke((Action)ShowSettings)));
             return list;
         }
 

@@ -23,6 +23,7 @@ namespace Blend
         public bool KeepOnTop;                           // keepontop=1: Pin is on
         public bool Mini;                                // mini=1: pinned as the small mini-player
         public Rectangle MiniWindow = Rectangle.Empty;   // miniwindow=x,y,w,h
+        public bool PinStayInPlace = true;               // pinstay=0: jump to saved pinned spot instead of staying in place
         public bool Hold2x = true;                       // hold2x=0: holding the video or a side button does nothing
         public WatchMode Watch = WatchMode.Custom;       // watch=sub | dub | custom
         public string AudioLang = "", SubLang = "";      // audiolang (the dub language) / sublang: mpv language lists, empty = auto
@@ -205,6 +206,7 @@ namespace Blend
                         case "clipsize": s.ClipSizeMb = ClipMath.Parse(v); break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
                         case "mini": s.Mini = v == "1"; break;
+                        case "pinstay": s.PinStayInPlace = v != "0"; break;
                         case "hold2x": s.Hold2x = v != "0"; break;
                         case "audiolang": s.AudioLang = v; break;
                         case "sublang": s.SubLang = v; break;
@@ -253,6 +255,7 @@ namespace Blend
                 ["autoregister"] = Flag(AutoRegister),
                 ["keepontop"] = Flag(KeepOnTop),
                 ["mini"] = Flag(Mini),
+                ["pinstay"] = Flag(PinStayInPlace),
                 ["hold2x"] = Flag(Hold2x),
                 ["showskip"] = Flag(ShowSkip),
                 ["showanime4k"] = Flag(ShowAnime4K),
@@ -337,7 +340,7 @@ namespace Blend
         static readonly string[] KeyOrder =
         {
             "theme", "accent", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
-            "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
+            "keepontop", "mini", "miniwindow", "pinstay", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",

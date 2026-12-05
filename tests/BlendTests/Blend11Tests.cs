@@ -301,7 +301,7 @@ namespace Blend
                 f.Open(@"C:\v\ep1.mkv"); fake.Raise(); Pump(50);
 
                 // Right-click menu Auto-skip intro & outro sync with Settings and save immediately
-                var ctx = f.ContextPage((rows, keep) => { });
+                var ctx = f.AutoSkipPage((rows, keep) => { }, null);
                 var introItem = ctx.FirstOrDefault(i => i.Text == "Auto-skip intro");
                 var outroItem = ctx.FirstOrDefault(i => i.Text == "Auto-skip outro");
                 Ok(introItem != null && outroItem != null && !introItem.Selected && !outroItem.Selected, "context menu has Auto-skip intro & outro checkboxes");
@@ -309,7 +309,7 @@ namespace Blend
                 Ok(st.AutoSkipIntro && Settings.Load().AutoSkipIntro, "Auto-skip intro saves immediately");
                 outroItem.Click();
                 Ok(st.AutoSkipOutro && Settings.Load().AutoSkipOutro, "Auto-skip outro saves immediately");
-                ctx = f.ContextPage((rows, keep) => { });
+                ctx = f.AutoSkipPage((rows, keep) => { }, null);
                 Ok(ctx.First(i => i.Text == "Auto-skip intro").Selected && ctx.First(i => i.Text == "Auto-skip outro").Selected, "context menu reflects checked state");
 
                 // Audio menu has Dialogue boost toggle that applies filter and saves
@@ -465,11 +465,11 @@ namespace Blend
                 f.HandleKey(Keys.J);
                 Eq("seek -60 relative+exact", fake.Log.Last(), "J uses custom SeekLong=-60");
 
-                var ctx = f.ContextPage((rows, keep) => { });
-                Ok(ctx.Any(i => i.Text == "Forward 10 seconds") && ctx.Any(i => i.Text == "Back 60 seconds"), "Context menu reflects custom seek steps");
+                var seekMenu = f.SeekPage(null);
+                Ok(seekMenu.Any(i => i.Text == "Forward 10 seconds") && seekMenu.Any(i => i.Text == "Back 60 seconds"), "Context menu reflects custom seek steps");
 
                 // Stop after this episode: arms indicator, prevents advancing Up next on EOF, pauses, disarms itself
-                var stopItem = ctx.FirstOrDefault(i => i.Text == "Stop after this episode");
+                var stopItem = f.AutoSkipPage((rows, keep) => { }, null).FirstOrDefault(i => i.Text == "Stop after this episode");
                 Ok(stopItem != null && !stopItem.Selected, "Context menu has Stop after this episode");
                 stopItem.Click();
                 Ok(f.StopAfterCurrentForTest && f.TopForTest.StopAfterCurrent && f.BarForTest.StopAfterCurrent, "arming sets indicator on TopBar and BottomBar");
@@ -924,7 +924,7 @@ namespace Blend
                 // Right-click menu Smooth motion checkbox syncs with Settings and works alongside Anime4K
                 st.Anime4K = Anime4KMode.Fast; f.ApplySettingsForTest();
                 string shadersBefore = fake.Get("glsl-shaders");
-                var ctx = f.ContextPage((rows, keep) => { });
+                var ctx = f.VideoPage((rows, keep) => { }, null);
                 var sm = ctx.FirstOrDefault(i => i.Text == "Smooth motion");
                 Ok(sm != null && !sm.Selected, "context menu has Smooth motion checkbox (off by default)");
                 sm.Click();
@@ -933,7 +933,7 @@ namespace Blend
                 Eq("yes", fake.Get("interpolation"), "Smooth motion applies interpolation=yes");
                 Eq("oversample", fake.Get("tscale"), "Smooth motion applies tscale=oversample");
                 Eq(shadersBefore, fake.Get("glsl-shaders"), "Smooth motion keeps Anime4K shaders intact");
-                ctx = f.ContextPage((rows, keep) => { });
+                ctx = f.VideoPage((rows, keep) => { }, null);
                 Ok(ctx.First(i => i.Text == "Smooth motion").Selected, "context menu reflects Smooth motion on");
 
                 // Toggling off from context menu restores defaults and syncs
@@ -944,7 +944,7 @@ namespace Blend
 
                 // Toggling from Settings stays in sync with context menu
                 st.SmoothMotion = true; f.ApplySettingsForTest();
-                ctx = f.ContextPage((rows, keep) => { });
+                ctx = f.VideoPage((rows, keep) => { }, null);
                 Ok(ctx.First(i => i.Text == "Smooth motion").Selected, "Settings toggle syncs to context menu");
             }
             finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
@@ -1877,7 +1877,7 @@ namespace Blend
                     SendMessage(f.Handle, Native.WM_EXITSIZEMOVE, IntPtr.Zero, ref freeRect);
 
                     // 3. Context menu has synced "Lock window to video shape" checkbox
-                    var ctx = f.ContextPage((rows, keep) => { });
+                    var ctx = f.VideoPage((rows, keep) => { }, null);
                     var item = ctx.FirstOrDefault(i => i.Text == "Lock window to video shape");
                     Ok(item != null && item.Selected, "context menu shows checked Lock window to video shape");
                     item.Click();

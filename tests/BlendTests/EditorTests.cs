@@ -407,7 +407,7 @@ namespace Blend
                 f.ZoomWheelForTest = false;
                 f.WheelForTest(120);
                 Ok(f.ZoomForTest.Percent == 120 && fake.Get("volume") != vol, "the plain wheel is still volume");
-                Ok(f.ContextPage((r, k) => { }).Any(r => r.Text == "Reset zoom (120%)" && r.Detail == "Ctrl+0 or Num 0" && !r.Disabled), "right-click menu: reset zoom with its keys");
+                Ok(f.ZoomPage(null).Any(r => r.Text == "Reset zoom (120%)" && r.Detail == "Ctrl+0" && !r.Disabled), "right-click menu: reset zoom with its compact key");
                 f.HandleKey(Keys.NumPad0);
                 Ok(fake.Get("video-zoom") == "0" && f.ZoomForTest.Percent == 100, "Num 0 resets");
                 f.HandleKey(Keys.Control | Keys.Oemplus);
@@ -535,9 +535,13 @@ namespace Blend
                 Ok(!f.EditModeForTest && !bar.EditMode && bar.Shows("anime4k") && !bar.Shows("setin"), "Done: the player row is back");
                 Eq("", fake.Get("video-crop"), "leaving the editor drops the live crop");
                 var player = f.ContextPage((r, k) => { });
-                string Detail(string start) => player.FirstOrDefault(r => r.Text != null && r.Text.StartsWith(start))?.Detail;
-                Ok(player.FirstOrDefault(r => r.Text == "Play" || r.Text == "Pause")?.Detail == "Space" && Detail("Skip intro") == "S" && Detail("Back 5") == "Left" && Detail("Forward 30") == "Shift+Right or L", "player menu: play, skip, seeks with keys");
-                Ok(new[] { "Anime4K", "Remove black bars", "Copy frame", "Copy frame with subtitles", "Audio", "Subtitles", "Speed", "Open the editor", "Up next queue", "Fullscreen", "Settings" }.All(t => player.Any(r => r.Text == t)), "player menu: everything asked for");
+                var seekSub = f.SeekPage(null);
+                var skipSub = f.AutoSkipPage((r, k) => { }, null);
+                var videoSub = f.VideoPage((r, k) => { }, null);
+                string SeekDetail(string start) => seekSub.FirstOrDefault(r => r.Text != null && r.Text.StartsWith(start))?.Detail;
+                Ok(player.FirstOrDefault(r => r.Text == "Play" || r.Text == "Pause")?.Detail == "Space" && skipSub.FirstOrDefault(r => r.Text == "Skip intro")?.Detail == "S" && SeekDetail("Back 5") == "Left" && SeekDetail("Forward 30") == "Shift+Right", "player menu: play, skip, seeks with compact keys");
+                Ok(new[] { "Audio", "Subtitles", "Speed", "Video", "Zoom", "Seek", "Auto-skip", "Open editor", "Up next queue", "Open a video...", "Close video" }.All(t => player.Any(r => r.Text == t)), "player menu: compact top-level items");
+                Ok(new[] { "Anime4K", "Remove black bars", "Smooth motion", "Copy frame", "Copy frame with subtitles", "Fullscreen" }.All(t => videoSub.Any(r => r.Text == t)), "video submenu: everything asked for");
                 Ok(player.All(r => r.Text == null || !r.Text.Contains("\u2014")), "plain labels");
                 Ok(f.HandleKey(Keys.Control | Keys.Z) == false, "Ctrl+Z does nothing outside the editor");
 
