@@ -278,6 +278,28 @@ namespace Blend
                         Input("nyaaurl", "RSS search URL", () => st.EffectiveNyaaUrl, v => { st.NyaaUrl = (v ?? "").Trim(); Applied(); },
                             "Use {query} for the search term. Mirrors like mirror.example work here too."),
                         Buttons(Btn("streaming:reseturl", "Reset to default URL")));
+
+                    var addonsCard = Card("Stremio addons",
+                        Input("stremio:url", "Addon manifest URL", () => stremioDraftUrl, v => { stremioDraftUrl = (v ?? "").Trim(); },
+                            "Paste https://.../manifest.json or stremio://... (P2P and Debrid)."),
+                        Buttons(new Button_ { Key = "stremio:add", Text = stremioBusy ? "Checking..." : "Add addon", Primary = true, Enabled = () => !stremioBusy }));
+                    if (!string.IsNullOrWhiteSpace(stremioStatus))
+                        addonsCard.Rows.Add(Note(() => stremioStatus, "stremio:status"));
+                    if (st.StremioAddons != null && st.StremioAddons.Count > 0)
+                    {
+                        for (int i = 0; i < st.StremioAddons.Count; i++)
+                        {
+                            int idx = i;
+                            string label = StremioClient.ShortAddonLabel(st.StremioAddons[idx]);
+                            addonsCard.Rows.Add(Note(() => label, null, true));
+                            addonsCard.Rows.Add(Buttons(Btn("stremio:remove:" + idx.ToString(CultureInfo.InvariantCulture), "Remove")));
+                        }
+                    }
+                    else
+                    {
+                        addonsCard.Rows.Add(Note(() => "No addons added yet. Add one here or in the Movies & Series tab of Open stream.", "stremio:empty"));
+                    }
+                    yield return addonsCard;
                     break;
 
                 case "shortcuts":
@@ -448,11 +470,15 @@ namespace Blend
             ["renamepad"] = "rename episode digits padding anime",
             ["renamefolder"] = "rename episode bulk folder undo anime",
             ["fm:add"] = "fix matches folder anime identify",
-            ["streaming"] = "torrent stream streaming rss magnet stremio p2p experimental",
+            ["streaming"] = "torrent stream streaming rss magnet stremio p2p experimental movies series debrid addon",
             ["streamcache"] = "torrent stream streaming cache ram memory buffer stremio",
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
             ["nyaaurl"] = "torrent stream streaming nyaa rss url mirror search stremio magnet",
             ["streaming:reseturl"] = "torrent stream streaming rss rss url reset",
+            ["stremio:url"] = "stremio addon torrentio movies series debrid manifest url stream streaming",
+            ["stremio:add"] = "stremio addon torrentio movies series debrid add stream streaming",
+            ["stremio:empty"] = "stremio addon torrentio movies series debrid",
+            ["stremio:status"] = "stremio addon torrentio movies series debrid",
             ["update:check"] = "update updates version download latest upgrade release check",
             ["update:download"] = "update updates version download latest upgrade release",
             ["update:notes"] = "update updates version release notes changelog",

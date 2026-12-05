@@ -204,6 +204,91 @@ namespace Blend
             Handles(streamWin);
             Snap(streamWin, dir, t + "-stream.png");
 
+            // Movies & Series: 1) Empty addon setup card
+            var mediaSetupWin = new StreamForm(Dpi, new Settings { Streaming = true }) { ShowInTaskbar = false, Opacity = 0 };
+            mediaSetupWin.SetTabForTest(StreamTab.MoviesSeries);
+            Handles(mediaSetupWin);
+            Snap(mediaSetupWin, dir, t + "-stream-media-setup.png");
+
+            // Movies & Series: 2) Catalog search results
+            var configuredSt = new Settings { Streaming = true, StremioAddons = new List<string> { "https://addon.example.com" } };
+            var catalogSamples = new List<StremioCatalogItem>
+            {
+                new StremioCatalogItem { ImdbId = "tt1375666", Type = "movie", Name = "Inception", Year = "2010", ImdbRating = "8.8", Genres = new List<string> { "Action", "Sci-Fi", "Thriller" } },
+                new StremioCatalogItem { ImdbId = "tt0903747", Type = "series", Name = "Breaking Bad", Year = "2008–2013", ImdbRating = "9.5", Genres = new List<string> { "Crime", "Drama", "Thriller" } },
+                new StremioCatalogItem { ImdbId = "tt11126994", Type = "series", Name = "Arcane", Year = "2021–2024", ImdbRating = "9.0", Genres = new List<string> { "Animation", "Action", "Sci-Fi" } },
+                new StremioCatalogItem { ImdbId = "tt4633694", Type = "movie", Name = "Spider-Man: Into the Spider-Verse", Year = "2018", ImdbRating = "8.4", Genres = new List<string> { "Animation", "Action", "Adventure" } },
+            };
+            var mediaSearchWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
+            mediaSearchWin.SetMediaSearchSampleForTest(catalogSamples, "Breaking", MediaFilter.All);
+            Handles(mediaSearchWin);
+            Snap(mediaSearchWin, dir, t + "-stream-media-search.png");
+
+            // Movies & Series: 3) Series Season / Episode picker
+            var bbShow = catalogSamples[1];
+            var bbMeta = new StremioSeriesMeta
+            {
+                ImdbId = "tt0903747", Name = "Breaking Bad", Year = "2008–2013",
+                Genres = new List<string> { "Crime", "Drama", "Thriller" },
+                Seasons = new List<StremioSeason>
+                {
+                    new StremioSeason
+                    {
+                        Number = 1, Label = "S1",
+                        Episodes = new List<StremioEpisode>
+                        {
+                            new StremioEpisode { Season = 1, Episode = 1, Title = "Pilot", Released = "2008-01-20" },
+                            new StremioEpisode { Season = 1, Episode = 2, Title = "Cat's in the Bag...", Released = "2008-01-27" },
+                            new StremioEpisode { Season = 1, Episode = 3, Title = "...And the Bag's in the River", Released = "2008-02-10" },
+                            new StremioEpisode { Season = 1, Episode = 4, Title = "Cancer Man", Released = "2008-02-17" },
+                            new StremioEpisode { Season = 1, Episode = 5, Title = "Gray Matter", Released = "2008-02-24" },
+                        }
+                    },
+                    new StremioSeason { Number = 2, Label = "S2", Episodes = new List<StremioEpisode>() },
+                    new StremioSeason { Number = 3, Label = "S3", Episodes = new List<StremioEpisode>() },
+                    new StremioSeason { Number = 4, Label = "S4", Episodes = new List<StremioEpisode>() },
+                    new StremioSeason { Number = 5, Label = "S5", Episodes = new List<StremioEpisode>() },
+                    new StremioSeason { Number = 0, Label = "Specials", Episodes = new List<StremioEpisode>() },
+                }
+            };
+            var mediaSeriesWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
+            mediaSeriesWin.SetSeriesDetailSampleForTest(bbShow, bbMeta, 0);
+            Handles(mediaSeriesWin);
+            Snap(mediaSeriesWin, dir, t + "-stream-media-series.png");
+
+            // Movies & Series: 4) Stream picker (Debrid 4K DV/HDR + P2P 1080p seeders)
+            var streamListSamples = new List<StremioStream>
+            {
+                new StremioStream
+                {
+                    AddonName = "Torrentio", Resolution = "4K", HdrTag = "DV · HDR", SizeText = "18.4 GB",
+                    IsDebrid = true, DebridTag = "Debrid", Url = "https://debrid.example.com/s01e01-4k.mkv",
+                    CleanTitle = "Breaking.Bad.S01E01.Pilot.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.DTS-HD.MA.5.1-GROUP",
+                },
+                new StremioStream
+                {
+                    AddonName = "Torrentio", Resolution = "1080p", HdrTag = "HDR", SizeText = "4.2 GB",
+                    IsDebrid = true, DebridTag = "Debrid", Url = "https://debrid.example.com/s01e01-1080p.mkv",
+                    CleanTitle = "Breaking.Bad.S01E01.1080p.BluRay.10bit.x265.HDR-NTb",
+                },
+                new StremioStream
+                {
+                    AddonName = "Torrentio", Resolution = "1080p", SizeText = "2.1 GB",
+                    Seeders = 284, InfoHash = "0123456789abcdef0123456789abcdef01234567",
+                    CleanTitle = "Breaking.Bad.S01E01.1080p.BluRay.x264-DEMAND",
+                },
+                new StremioStream
+                {
+                    AddonName = "Torrentio", Resolution = "720p", SizeText = "980 MB",
+                    Seeders = 96, InfoHash = "fedcba9876543210fedcba9876543210fedcba98",
+                    CleanTitle = "Breaking.Bad.S01E01.720p.BluRay.x264-REWARD",
+                },
+            };
+            var mediaStreamsWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
+            mediaStreamsWin.SetStreamsSampleForTest(bbShow, bbMeta.Seasons[0].Episodes[0], streamListSamples);
+            Handles(mediaStreamsWin);
+            Snap(mediaStreamsWin, dir, t + "-stream-media-streams.png");
+
             var mal = new MalTracker { Vault = new TokenVault(Path.Combine(sandbox, "pic-mal.dat")) };
             var connectMal = new TrackerConnectForm(Dpi, mal, new Settings()) { ShowInTaskbar = false, Opacity = 0 };
             Snap(connectMal, dir, t + "-connect-mal.png");

@@ -38,6 +38,12 @@ namespace Blend
         string updateError;
         CancellationTokenSource updateCts;
 
+        string stremioDraftUrl = "";
+        string stremioStatus;
+        bool stremioBusy;
+        CancellationTokenSource stremioCts;
+        public Func<string, CancellationToken, Task<StremioManifest>> ValidateStremioOverride { get; set; }
+
         bool IsTorrReady()
         {
             if (TorrServerReady != null) return TorrServerReady();
@@ -187,6 +193,9 @@ namespace Blend
             var c = updateCts;
             updateCts = null;
             if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
+            var sc = stremioCts;
+            stremioCts = null;
+            if (sc != null) { try { sc.Cancel(); } catch { } sc.Dispose(); }
         }
 
         async Task CheckForUpdatesAsync()
@@ -327,7 +336,18 @@ namespace Blend
                 view.SyncInputBox();
                 Applied();
             }
-            else if (key == "nyaaurl") view.FocusInput(key);
+            else if (key == "nyaaurl" || key == "stremio:url") view.FocusInput(key);
+            else if (key == "stremio:add") { view.CommitInputIfActive(); _ = AddStremioAddonAsync(); }
+            else if (key.StartsWith("stremio:remove:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(key.Substring("stremio:remove:".Length), out int idx) &&
+                    st.StremioAddons != null && idx >= 0 && idx < st.StremioAddons.Count)
+                {
+                    st.StremioAddons.RemoveAt(idx);
+                    stremioStatus = "Addon removed.";
+                    Applied();
+                }
+            }
             else if (key.StartsWith("watch:")) { st.Watch = TrackPicker.ParseMode(key.Substring(6)); Applied(); }
             else if (key.StartsWith("subcolor:")) { st.Subs.Color = Theme.Hex(Subtitles.TextColors[int.Parse(key.Substring(9))]); Applied(); }
             else if (key.StartsWith("key:")) view.Listen(key.Substring(4));
@@ -349,6 +369,70 @@ namespace Blend
                 string url = availableRelease?.HtmlUrl;
                 if (!string.IsNullOrWhiteSpace(url))
                     Log.Safe(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }));
+            }
+        }
+
+        async Task AddStremioAddonAsync()
+        {
+            if (stremioBusy) return;
+            string raw = (stremioDraftUrl ?? "").Trim();
+            if (raw.Length == 0)
+            {
+                stremioStatus = "Paste a Stremio addon manifest URL first.";
+                view.Invalidate();
+                return;
+            }
+
+            stremioBusy = true;
+            stremioStatus = "Checking addon manifest...";
+            view.Invalidate();
+
+            var prev = stremioCts;
+            stremioCts = new CancellationTokenSource();
+            if (prev != null) { try { prev.Cancel(); } catch { } prev.Dispose(); }
+            var ct = stremioCts.Token;
+
+            try
+            {
+                StremioManifest manifest;
+                if (ValidateStremioOverride != null)
+                {
+                    manifest = await ValidateStremioOverride(raw, ct);
+                }
+                else
+                {
+                    using (var sc = new StremioClient())
+                        manifest = await sc.ValidateAddonAsync(raw, ct);
+                }
+                if (ct.IsCancellationRequested || IsDisposed) return;
+
+                if (manifest == null || string.IsNullOrWhiteSpace(manifest.BaseUrl))
+                {
+                    stremioStatus = "That URL didn't return a valid Stremio manifest.json.";
+                }
+                else
+                {
+                    if (st.StremioAddons == null) st.StremioAddons = new List<string>();
+                    if (!st.StremioAddons.Any(u => string.Equals(u, manifest.BaseUrl, StringComparison.OrdinalIgnoreCase)))
+                        st.StremioAddons.Add(manifest.BaseUrl);
+                    stremioDraftUrl = "";
+                    stremioStatus = "Added " + manifest.Name + ".";
+                    Applied();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (ct.IsCancellationRequested || IsDisposed) return;
+                stremioStatus = ex.Message;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    stremioBusy = false;
+                    view.Invalidate();
+                }
             }
         }
 
@@ -515,6 +599,11 @@ namespace Blend
             public void SyncInputBox()
             {
                 if (activeInputKey != null) CancelInput();
+            }
+
+            public void CommitInputIfActive()
+            {
+                if (activeInputKey != null) CommitInput();
             }
 
             void CommitInput()

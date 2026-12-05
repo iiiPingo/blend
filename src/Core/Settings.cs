@@ -88,6 +88,7 @@ namespace Blend
         public const string DefaultNyaaUrl = "https://feed.example/?page=rss&c=1_2&q={query}";
         public string NyaaUrl = "";                      // nyaaurl: editable RSS template; empty uses DefaultNyaaUrl when enabled
         public string EffectiveNyaaUrl => !string.IsNullOrWhiteSpace(NyaaUrl) ? NyaaUrl.Trim() : DefaultNyaaUrl;
+        public List<string> StremioAddons = new List<string>(); // stremioaddons=url1|url2 (normalized base URLs)
         public const int MinStreamCacheMb = 64, MaxStreamCacheMb = 5120, DefaultStreamCacheMb = 256;
         public static readonly int[] StreamCachePresets = { 64, 128, 256, 512, 1024, 2048, 5120 };
         public int StreamCacheMb = DefaultStreamCacheMb; // streamcache=64..5120 (MB): TorrServer RAM cache size
@@ -226,6 +227,7 @@ namespace Blend
                         case "clipsize": s.ClipSizeMb = ClipMath.Parse(v); break;
                         case "streaming": s.Streaming = v == "1"; break;
                         case "nyaaurl": s.NyaaUrl = v; break;
+                        case "stremioaddons": s.StremioAddons = ParseStremioAddons(v); break;
                         case "streamcache": if (int.TryParse(v, out int sc)) s.StreamCacheMb = sc; break;
                         case "streamwindow": s.StreamWindow = Rect(v); break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
@@ -262,6 +264,34 @@ namespace Blend
         static string Number(double d) => d.ToString("0.##", CultureInfo.InvariantCulture);
         static string Rect(Rectangle r) => r.X + "," + r.Y + "," + r.Width + "," + r.Height;
         static string Flag(bool on) => on ? "1" : "0";
+
+        public static List<string> ParseStremioAddons(string raw)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(raw)) return list;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in raw.Split(new[] { '|', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string norm = StremioClient.NormalizeAddonBaseUrl(part);
+                if (!string.IsNullOrEmpty(norm) && seen.Add(norm))
+                    list.Add(norm);
+            }
+            return list;
+        }
+
+        public static string SerializeStremioAddons(IEnumerable<string> addons)
+        {
+            if (addons == null) return "";
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clean = new List<string>();
+            foreach (var a in addons)
+            {
+                string norm = StremioClient.NormalizeAddonBaseUrl(a);
+                if (!string.IsNullOrEmpty(norm) && seen.Add(norm))
+                    clean.Add(norm);
+            }
+            return string.Join("|", clean);
+        }
 
         static readonly object saveGate = new object();
 
@@ -355,6 +385,8 @@ namespace Blend
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
             if (!StreamWindow.IsEmpty) m["streamwindow"] = Rect(StreamWindow);
             if (!string.IsNullOrWhiteSpace(NyaaUrl)) m["nyaaurl"] = NyaaUrl.Trim();
+            string addonsJoined = SerializeStremioAddons(StremioAddons);
+            if (!string.IsNullOrEmpty(addonsJoined)) m["stremioaddons"] = addonsJoined;
             if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) m["barhide"] = HideDelay.ToString("0.###", CultureInfo.InvariantCulture);
             if (!string.IsNullOrWhiteSpace(ExportFolder)) m["exportfolder"] = ExportFolder;
             if (!string.IsNullOrWhiteSpace(LastFolder)) m["lastfolder"] = LastFolder;
@@ -375,7 +407,7 @@ namespace Blend
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "streamcache", "streamwindow", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "stremioaddons", "streamcache", "streamwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

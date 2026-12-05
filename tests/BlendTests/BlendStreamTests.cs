@@ -469,6 +469,177 @@ namespace Blend
             try { AppUpdater.ExtractReleaseZip(badZip, Path.Combine(updDir, "extract-bad")); }
             catch { badThrew = true; }
             Ok(badThrew, "ExtractReleaseZip rejects zip without Blend.exe");
+
+            // 11. StremioClient: URL normalization, settings round-trip, manifest, anime exclusion, Cinemeta & stream parsing
+            Eq("https://addon.example.com", StremioClient.NormalizeAddonBaseUrl("stremio://addon.example.com/manifest.json"),
+                "normalizes stremio:// and strips /manifest.json");
+            Eq("https://addon.example.com/providers=yts|realdebrid=TOKEN",
+                StremioClient.NormalizeAddonBaseUrl("https://addon.example.com/providers=yts|realdebrid=TOKEN/manifest.json"),
+                "preserves configured path segments when stripping /manifest.json");
+            Eq("https://addon.example.com", StremioClient.NormalizeAddonBaseUrl("https://addon.example.com/"),
+                "strips trailing slash");
+            Ok(StremioClient.NormalizeAddonBaseUrl("not-a-url") == null, "rejects invalid addon url");
+            Ok(StremioClient.NormalizeAddonBaseUrl("") == null, "rejects empty addon url");
+
+            string sfAddons = Path.Combine(sandbox, "stremio-addons.ini");
+            var stA = new Settings
+            {
+                Streaming = true,
+                StremioAddons = new List<string>
+                {
+                    "stremio://one.example.com/manifest.json",
+                    "https://two.example.com/cfg=1/manifest.json",
+                    "https://one.example.com",
+                },
+            };
+            stA.Save(sfAddons);
+            var stB = Settings.Load(sfAddons);
+            Eq(2, stB.StremioAddons.Count, "stremioaddons deduplicates and persists");
+            Eq("https://one.example.com", stB.StremioAddons[0], "first addon normalized on round-trip");
+            Eq("https://two.example.com/cfg=1", stB.StremioAddons[1], "second addon with path config preserved");
+
+            // Manifest parsing (both string and object resources)
+            string manifestJson = @"{
+                ""id"": ""com.example.streams"",
+                ""name"": ""Example Addon"",
+                ""version"": ""0.0.15"",
+                ""types"": [""movie"", ""series""],
+                ""resources"": [""catalog"", { ""name"": ""stream"", ""types"": [""movie"", ""series""] }]
+            }";
+            var man = StremioClient.ParseManifest(manifestJson, "https://addon.example.com");
+            Ok(man != null && man.Name == "Example Addon" && man.SupportsStream, "parses manifest name and object stream resource");
+            Eq(2, man.Types.Count, "parses manifest types");
+            Ok(StremioClient.ParseManifest("{broken") == null, "malformed manifest JSON returns null safely");
+
+            // IsAnimeEntry pure anime exclusion helper
+            Ok(StremioClient.IsAnimeEntry(new[] { "Animation", "Action", "Adventure" }, "Japan"), "excludes Japanese anime");
+            Ok(StremioClient.IsAnimeEntry(new[] { "Animation", "Fantasy" }, "United States, Japan"), "excludes Japan co-produced animation");
+            Ok(!StremioClient.IsAnimeEntry(new[] { "Animation", "Sci-Fi", "Action" }, "United States"), "keeps Western animation (Arcane / Spider-Verse)");
+            Ok(!StremioClient.IsAnimeEntry(new[] { "Drama", "Thriller" }, "Japan"), "keeps live-action Japanese drama/movies");
+            Ok(!StremioClient.IsAnimeEntry(null, "Japan"), "null genres returns false safely");
+            Ok(!StremioClient.IsAnimeEntry(new[] { "Animation" }, ""), "empty country returns false safely");
+
+            // Cinemeta catalog + smart parallel anime exclusion via FetchOverride
+            using (var scClient = new StremioClient())
+            {
+                scClient.FetchOverride = (url, ct) =>
+                {
+                    if (url.Contains("/catalog/movie/"))
+                    {
+                        return Task.FromResult(@"{""metas"":[
+                            {""id"":""tt1375666"",""type"":""movie"",""name"":""Inception"",""releaseInfo"":""2010"",""imdbRating"":""8.8"",""genres"":[""Action"",""Sci-Fi""],""poster"":""https://img/inc.jpg""},
+                            {""id"":""tt4633694"",""type"":""movie"",""name"":""Spider-Man: Into the Spider-Verse"",""releaseInfo"":""2018"",""imdbRating"":""8.4"",""genres"":[""Animation"",""Action""],""poster"":""https://img/spidey.jpg""},
+                            {""id"":""tt5311514"",""type"":""movie"",""name"":""Your Name."",""releaseInfo"":""2016"",""imdbRating"":""8.4"",""genres"":[""Animation"",""Drama""],""poster"":""https://img/kimi.jpg""},
+                            {""id"":""tt8075192"",""type"":""movie"",""name"":""Shoplifters"",""releaseInfo"":""2018"",""imdbRating"":""7.9"",""genres"":[""Crime"",""Drama""],""country"":""Japan""}
+                        ]}");
+                    }
+                    if (url.Contains("/catalog/series/"))
+                    {
+                        return Task.FromResult(@"{""metas"":[
+                            {""id"":""tt11126994"",""type"":""series"",""name"":""Arcane"",""releaseInfo"":""2021-2024"",""imdbRating"":""9.0"",""genres"":[""Animation"",""Action""]},
+                            {""id"":""tt2560140"",""type"":""series"",""name"":""Attack on Titan"",""releaseInfo"":""2013-2023"",""imdbRating"":""9.1"",""genres"":[""Animation"",""Action""]}
+                        ]}");
+                    }
+                    if (url.Contains("/meta/movie/tt4633694.json"))
+                        return Task.FromResult(@"{""meta"":{""id"":""tt4633694"",""name"":""Spider-Man: Into the Spider-Verse"",""country"":""United States"",""genres"":[""Animation"",""Action""]}}");
+                    if (url.Contains("/meta/movie/tt5311514.json"))
+                        return Task.FromResult(@"{""meta"":{""id"":""tt5311514"",""name"":""Your Name."",""country"":""Japan"",""genres"":[""Animation"",""Drama""]}}");
+                    if (url.Contains("/meta/series/tt11126994.json"))
+                        return Task.FromResult(@"{""meta"":{""id"":""tt11126994"",""name"":""Arcane"",""country"":""United States"",""genres"":[""Animation"",""Action""]}}");
+                    if (url.Contains("/meta/series/tt2560140.json"))
+                        return Task.FromResult(@"{""meta"":{""id"":""tt2560140"",""name"":""Attack on Titan"",""country"":""Japan"",""genres"":[""Animation"",""Action""]}}");
+                    return Task.FromResult("{}");
+                };
+
+                var hits = scClient.SearchCatalogAsync("test", CancellationToken.None).GetAwaiter().GetResult();
+                Eq(4, hits.Count, "SearchCatalogAsync excludes Japanese anime while keeping live-action JP and Western animation");
+                Ok(hits.Any(h => h.ImdbId == "tt1375666"), "keeps Inception");
+                Ok(hits.Any(h => h.ImdbId == "tt4633694"), "keeps Spider-Verse (Western animation)");
+                Ok(hits.Any(h => h.ImdbId == "tt11126994"), "keeps Arcane (Western animation)");
+                Ok(hits.Any(h => h.ImdbId == "tt8075192"), "keeps Shoplifters (live-action Japan)");
+                Ok(!hits.Any(h => h.ImdbId == "tt5311514"), "excludes Your Name. (Japanese anime movie)");
+                Ok(!hits.Any(h => h.ImdbId == "tt2560140"), "excludes Attack on Titan (Japanese anime series)");
+            }
+
+            // Series metadata grouping: Seasons >= 1 ascending, Season 0 (Specials) at the end, episodes sorted
+            string seriesMetaJson = @"{
+                ""meta"": {
+                    ""id"": ""tt0903747"",
+                    ""name"": ""Breaking Bad"",
+                    ""releaseInfo"": ""2008-2013"",
+                    ""country"": ""United States"",
+                    ""genres"": [""Crime"", ""Drama""],
+                    ""videos"": [
+                        { ""id"": ""tt0903747:0:1"", ""season"": 0, ""episode"": 1, ""name"": ""Good Cop Bad Cop"", ""released"": ""2009-02-17T00:00:00.000Z"" },
+                        { ""id"": ""tt0903747:2:1"", ""season"": 2, ""episode"": 1, ""name"": ""Seven Thirty-Seven"", ""released"": ""2009-03-08T00:00:00.000Z"" },
+                        { ""id"": ""tt0903747:1:2"", ""season"": 1, ""episode"": 2, ""name"": ""Cat's in the Bag..."", ""released"": ""2008-01-27T00:00:00.000Z"" },
+                        { ""id"": ""tt0903747:1:1"", ""season"": 1, ""episode"": 1, ""name"": ""Pilot"", ""released"": ""2008-01-20T00:00:00.000Z"" }
+                    ]
+                }
+            }";
+            var sMeta = StremioClient.ParseSeriesMeta(seriesMetaJson);
+            Ok(sMeta != null && sMeta.Name == "Breaking Bad", "parses series meta");
+            Eq(3, sMeta.Seasons.Count, "groups into S1, S2, and Specials");
+            Eq("S1", sMeta.Seasons[0].Label, "first season is S1");
+            Eq("S2", sMeta.Seasons[1].Label, "second season is S2");
+            Eq("Specials", sMeta.Seasons[2].Label, "Season 0 placed at end and tagged Specials");
+            Eq(1, sMeta.Seasons[0].Episodes[0].Episode, "episodes sorted ascending (E01 first)");
+            Eq("Pilot", sMeta.Seasons[0].Episodes[0].Title, "reads episode title");
+            Eq("2008-01-20", sMeta.Seasons[0].Episodes[0].Released, "formats episode release date");
+
+            // Torrentio stream parsing: Direct Debrid HTTP url vs Direct non-debrid vs P2P infoHash + fileIdx + trackers
+            string streamsJson = @"{
+                ""streams"": [
+                    {
+                        ""name"": ""[RD+] Torrentio\n4k DV | HDR"",
+                        ""title"": ""Inception.2010.2160p.UHD.BluRay.x265.DoVi.HDR-GROUP\n👤 84 💾 18.4 GB ⚙️ YTS"",
+                        ""url"": ""https://debrid.example.com/dl/inception-4k.mkv""
+                    },
+                    {
+                        ""name"": ""DirectAddon\n1080p"",
+                        ""description"": ""Inception (2010) 1080p WEB-DL\n💾 3.1 GB"",
+                        ""url"": ""https://cdn.example.com/inception-1080p.mp4""
+                    },
+                    {
+                        ""name"": ""Torrentio\n1080p"",
+                        ""title"": ""Inception.2010.1080p.BluRay.x264-SPARKS\n👤 142 💾 2.4 GB ⚙️ 1337x"",
+                        ""infoHash"": ""0123456789abcdef0123456789abcdef01234567"",
+                        ""fileIdx"": 2,
+                        ""sources"": [""tracker:udp://custom.tracker.example:6969/announce""]
+                    },
+                    {
+                        ""name"": ""Broken entry without url or hash""
+                    }
+                ]
+            }";
+            var streams = StremioClient.ParseStreams(streamsJson, "Torrentio");
+            Eq(3, streams.Count, "parses 3 valid streams and skips entry without url/infoHash");
+
+            Ok(streams[0].IsDirect && streams[0].IsDebrid, "detects direct Debrid stream");
+            Eq("Debrid", streams[0].DebridTag, "labels RD+ direct stream as Debrid");
+            Eq("4K", streams[0].Resolution, "extracts 4K resolution");
+            Eq("DV · HDR", streams[0].HdrTag, "extracts DV · HDR tag");
+            Eq("18.4 GB", streams[0].SizeText, "extracts file size");
+            Ok(!streams[0].CleanTitle.Contains("👤") && !streams[0].CleanTitle.Contains("💾") && streams[0].CleanTitle.Contains("Inception.2010"),
+                "strips emoji stats from clean release title");
+
+            Ok(streams[1].IsDirect && !streams[1].IsDebrid, "detects non-debrid direct HTTP stream");
+            Eq("Direct", streams[1].DebridTag, "labels non-debrid direct HTTP stream as Direct");
+            Eq("1080p", streams[1].Resolution, "extracts 1080p from direct stream");
+
+            Ok(!streams[2].IsDirect, "detects P2P infoHash stream");
+            Eq("0123456789abcdef0123456789abcdef01234567", streams[2].InfoHash, "extracts infoHash");
+            Eq(2, streams[2].FileIdx.Value, "extracts 0-based fileIdx");
+            Eq(3, streams[2].PreferredTorrFileId.Value, "maps 0-based fileIdx to 1-based TorrServer file id");
+            Eq(142, streams[2].Seeders, "extracts seeder count");
+            Eq("2.4 GB", streams[2].SizeText, "extracts P2P size");
+            Ok(streams[2].MagnetUri.StartsWith("magnet:?xt=urn:btih:0123456789abcdef") &&
+               streams[2].MagnetUri.Contains("custom.tracker.example"), "builds magnet with custom tracker from sources");
+
+            // Malformed JSON safety
+            Eq(0, StremioClient.ParseCatalog("{broken").Count, "malformed catalog JSON returns empty safely");
+            Ok(StremioClient.ParseSeriesMeta("{broken") == null, "malformed meta JSON returns null safely");
+            Eq(0, StremioClient.ParseStreams("{broken").Count, "malformed streams JSON returns empty safely");
         }
 
         static void BlendStreamWindow_()
@@ -521,6 +692,14 @@ namespace Blend
                 Pump(60);
                 Eq("[SubsPlease] Solo Leveling - 02 (1080p).mkv", f.CurrentDisplayName, "episode 2 updates CurrentDisplayName");
 
+                // Direct HTTP stream starts libmpv immediately with clean virtual display title
+                f.OpenDirectStream("https://debrid.example.com/dl/inception.mkv", "Inception (2010)");
+                Pump(60);
+                Ok(f.IsStream, "OpenDirectStream sets IsStream");
+                Eq("Inception (2010)", f.CurrentDisplayName, "OpenDirectStream keeps clean virtual display title");
+                Eq("Inception (2010)", f.TopForTest.Title, "TopBar shows clean movie title for direct stream");
+                Eq("yes", fp.Get("cache"), "libmpv cache=yes enabled for direct HTTP stream");
+
                 // CloseVideo clears stream state and restores local mpv defaults
                 f.CloseVideo();
                 Pump(60);
@@ -561,11 +740,11 @@ namespace Blend
                 Eq(5120, sSet.StreamCacheMb, "picking 5 GB in dropdown updates StreamCacheMb to 5120");
                 sf.Press("streaming:remove");
                 Ok(!ready, "Remove engine button invokes removal callback");
-                foreach (var kw in new[] { "torrent", "stream", "rss", "magnet", "stremio", "cache" })
+                foreach (var kw in new[] { "torrent", "stream", "rss", "magnet", "stremio", "cache", "addon", "torrentio", "movies", "series", "debrid" })
                 {
                     sf.SearchQuery = kw;
                     Pump(20);
-                    Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("nyaaurl") || sf.Hits.ContainsKey("streamcache"),
+                    Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("nyaaurl") || sf.Hits.ContainsKey("streamcache") || sf.Hits.ContainsKey("stremio:url") || sf.Hits.ContainsKey("stremio:add"),
                         "Settings search finds streaming setting for keyword: " + kw);
                 }
 

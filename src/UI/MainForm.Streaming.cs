@@ -99,7 +99,26 @@ namespace Blend
             OpenInternal(streamUrl, isStreamLoad: true);
         }
 
-        public async Task OpenTorrentAsync(string magnetOrPath, int? preferredFileId = null)
+        public void OpenDirectStream(string url, string displayName)
+        {
+            if (closing || string.IsNullOrWhiteSpace(url)) return;
+            if (!st.Streaming)
+            {
+                ShowToast("Enable torrent streaming in Settings > Streaming first");
+                return;
+            }
+            if (player == null) { pendingFile = url; return; }
+
+            ResetStreamState(dropTorrent: true);
+            IsStream = true;
+            CurrentDisplayName = string.IsNullOrWhiteSpace(displayName) ? url : displayName.Trim();
+            CurrentStreamHash = null;
+            CurrentStreamFileId = 0;
+            ApplyMpvStreamOptions(true);
+            OpenInternal(url.Trim(), isStreamLoad: true);
+        }
+
+        public async Task OpenTorrentAsync(string magnetOrPath, int? preferredFileId = null, string displayTitleOverride = null)
         {
             if (closing || string.IsNullOrWhiteSpace(magnetOrPath)) return;
             if (!st.Streaming)
@@ -160,7 +179,8 @@ namespace Blend
 
                 var pack = info.VideoFiles.Select(f => (torrEngine.GetStreamUrl(info.Hash, f.Id, f.FileName), f.FileName, f.Id)).ToList();
                 string url = torrEngine.GetStreamUrl(info.Hash, pick.Id, pick.FileName);
-                StartStreamEpisode(url, pick.FileName, info.Hash, pick.Id, pack);
+                string displayName = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : pick.FileName;
+                StartStreamEpisode(url, displayName, info.Hash, pick.Id, pack);
 
                 _ = PollStreamBufferingAsync(info.Hash, cts);
             }
@@ -239,6 +259,12 @@ namespace Blend
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;
                 f.StreamSelected += link => _ = OpenTorrentAsync(link);
+                f.StreamPickSelected += pick =>
+                {
+                    if (pick == null || string.IsNullOrWhiteSpace(pick.Url)) return;
+                    if (pick.IsDirectHttp) OpenDirectStream(pick.Url, pick.DisplayTitle);
+                    else _ = OpenTorrentAsync(pick.Url, pick.PreferredFileId, pick.DisplayTitle);
+                };
                 WithDialog(() => f.ShowDialog(this));
             }
         }
