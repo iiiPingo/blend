@@ -17,6 +17,7 @@ namespace Blend
         Action action;
         int actionW;
         bool hot, sticky;
+        float actionHoverT;
         DateTime shownAt;
         const double ActionHoldMs = 5000, FadeMs = 350;
         public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
@@ -45,6 +46,7 @@ namespace Blend
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80 | 0x08000000;                 // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
                 if (!clickable) cp.ExStyle |= 0x20;              // WS_EX_TRANSPARENT (clicks pass through)
+                cp.ClassStyle |= 0x20000;                        // CS_DROPSHADOW
                 return cp;
             }
         }
@@ -52,7 +54,14 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (IsHandleCreated && !Theme.IsWin11)
+                Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
         public string Message => text;
@@ -88,7 +97,7 @@ namespace Blend
             Opacity = 0.97;
             shownAt = DateTime.UtcNow;
             if (!Visible) { Owner = owner; Show(owner); }
-            if (IsHandleCreated) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
             Invalidate();
             timer.Start();
         }
@@ -103,7 +112,7 @@ namespace Blend
             Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
             Opacity = 0.97;
             if (!Visible) { Owner = owner; Show(owner); }
-            if (IsHandleCreated) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
             Invalidate();
         }
 
@@ -143,10 +152,18 @@ namespace Blend
             if (now == hot) return;
             hot = now;
             Cursor = hot ? Cursors.Hand : Cursors.Default;
-            Invalidate();
+            Motion.To(this, "act", actionHoverT, hot ? 1f : 0f, Motion.HoverMs, v => { actionHoverT = v; Invalidate(); }, Motion.EaseOut);
         }
 
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hot) { hot = false; Invalidate(); } }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hot)
+            {
+                hot = false;
+                Motion.To(this, "act", actionHoverT, 0f, Motion.HoverMs, v => { actionHoverT = v; Invalidate(); }, Motion.EaseOut);
+            }
+        }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
@@ -177,20 +194,27 @@ namespace Blend
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Card);
+            var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float rad = S(10);
+            Theme.Fill(g, surface, Theme.Card, rad);
+            Theme.DrawTopHighlight(g, surface, rad);
+            Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, rad, Math.Max(1, s));
+
             var dot = new PointF(S(20), Height / 2f);
+            Theme.Disc(g, dot, S(6), Color.FromArgb(40, Theme.Accent));
             Theme.Disc(g, dot, S(4), Theme.Accent);
             int right = action != null ? actionW + S(12) : 0;
             using (var f = Theme.UiSemi(10f, s))
                 TextRenderer.DrawText(g, text, f, new Rectangle(S(32), 0, Width - S(40) - right, Height), Theme.Text, Ux.L);
             if (action == null) return;
             var r = ActionRect;
-            Theme.Fill(g, r, hot ? Theme.AccentHover : Theme.Accent, r.Height / 2f);
+            Theme.FillAccent(g, r, r.Height / 2f, actionHoverT, 0f, topHighlight: true);
             using (var f = Theme.UiSemi(9f, s)) TextRenderer.DrawText(g, actionText ?? "", f, r, Theme.Ink, Ux.C);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) timer.Dispose();
+            if (disposing) { Motion.Cancel(this); timer.Dispose(); }
             base.Dispose(disposing);
         }
     }

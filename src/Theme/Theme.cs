@@ -153,6 +153,26 @@ namespace Blend
             catch { }
         }
 
+        // Floating surface chrome: Windows 11 DWM rounded corners + soft native shadow,
+        // with a clean rounded Region fallback on Windows 10.
+        public static void ApplyFloatingSurface(Form form, Color border, float radiusPx)
+        {
+            if (form == null || form.IsDisposed || !form.IsHandleCreated) return;
+            RoundCorners(form.Handle, border);
+            if (!IsWin11)
+            {
+                try
+                {
+                    if (form.Width > 0 && form.Height > 0)
+                    {
+                        using (var p = Round(new RectangleF(0, 0, form.Width, form.Height), radiusPx))
+                            form.Region = new Region(p);
+                    }
+                }
+                catch { }
+            }
+        }
+
         // the main window's edge: square with no border in fullscreen, Windows 11 rounding otherwise
         public static void WindowEdge(IntPtr h, bool fullscreen)
         {

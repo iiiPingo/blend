@@ -44,6 +44,7 @@ namespace Blend
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80 | 0x08000000 | 0x20;   // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+                cp.ClassStyle |= 0x20000;                  // CS_DROPSHADOW
                 return cp;
             }
         }
@@ -51,7 +52,14 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8));
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (IsHandleCreated && !Theme.IsWin11)
+                Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8));
         }
 
         public void ShowAt(Control bar, Rectangle seekRect, int mouseX, double seconds, Image image)
@@ -82,7 +90,7 @@ namespace Blend
             Location = new Point(x, y);
             BackColor = Theme.MenuBack;
             if (!Visible) Show();
-            if (IsHandleCreated) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8));
             Invalidate();
         }
 
@@ -98,6 +106,11 @@ namespace Blend
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.MenuBack);
 
+            var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float rad = S(8);
+            Theme.Fill(g, surface, Theme.MenuBack, rad);
+            Theme.DrawTopHighlight(g, surface, rad);
+
             if (thumb != null)
             {
                 var ir = new Rectangle(S(4), S(4), Width - S(8), S(90));
@@ -109,12 +122,15 @@ namespace Blend
                     g.DrawImage(thumb, ir);
                     g.Clip = prev;
                 }
+                Theme.Stroke(g, new RectangleF(ir.X + 0.5f, ir.Y + 0.5f, ir.Width - 1f, ir.Height - 1f), Theme.TopHighlight, S(5), 1f);
                 TextRenderer.DrawText(g, timeText, fTime, new Rectangle(0, ir.Bottom + S(2), Width, Height - ir.Bottom - S(4)), Theme.Text, Ux.C);
             }
             else
             {
                 TextRenderer.DrawText(g, timeText, fTime, ClientRectangle, Theme.Text, Ux.C);
             }
+
+            Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, rad, Math.Max(1, s));
         }
 
         protected override void Dispose(bool disposing)

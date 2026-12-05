@@ -43,6 +43,7 @@ namespace Blend
 
         Control ownerCtrl;
         string triggerId, hover, pressedKey, pressedPath;
+        float autoPlayT = -1f;
         Rectangle anchor;
         bool closing, allowDeactivateClose = true;
         PopupMenu subMenu;                      // the Order dropdown or the "Mark as unwatched" menu, while up
@@ -291,7 +292,14 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (IsHandleCreated && !Theme.IsWin11)
+                Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
         public void OpenAt(Control owner, Rectangle anchorClient, string trigger = "queue")
@@ -590,6 +598,7 @@ namespace Blend
 
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, S(10));
+            Theme.DrawTopHighlight(g, surface, S(10));
 
             // Header (dynamically measured so title, count, and controls never overlap)
             var hdr = ComputeHeaderLayout();
@@ -604,11 +613,20 @@ namespace Blend
             if (hdr.AutoLabel.Width > 0)
                 TextRenderer.DrawText(g, "Auto-play", fSmall, hdr.AutoLabel, Theme.Sub, Ux.R);
             var pill = hdr.AutoPill;
-            if (autoOn) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
-            else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
-            float d = autoOn ? S(12) : S(10);
-            float kx = autoOn ? pill.Right - S(3) - d : pill.X + S(4);
-            using (var b = new SolidBrush(autoOn ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+            float targetAuto = autoOn ? 1f : 0f;
+            if (autoPlayT < 0f) autoPlayT = targetAuto;
+            else if (Math.Abs(autoPlayT - targetAuto) > 0.001f)
+                Motion.To(this, "auto", autoPlayT, targetAuto, Motion.PopupMs, v => { autoPlayT = v; Invalidate(); }, Motion.EaseInOut);
+            float pillRad = pill.Height / 2f;
+            if (autoPlayT < 0.999f) Theme.Stroke(g, pill, Theme.Sub, pillRad, Math.Max(1, s));
+            if (autoPlayT > 0.001f)
+            {
+                if (autoPlayT >= 0.999f) Theme.FillAccent(g, pill, pillRad, topHighlight: true);
+                else Theme.FillGradient(g, pill, Color.FromArgb((int)Math.Round(255 * autoPlayT), Theme.AccentTop), Color.FromArgb((int)Math.Round(255 * autoPlayT), Theme.AccentBottom), pillRad);
+            }
+            float d = Motion.Lerp(S(10), S(12), autoPlayT);
+            float kx = Motion.Lerp(pill.X + S(4), pill.Right - S(3) - d, autoPlayT);
+            g.FillEllipse(Theme.Brush(Motion.Lerp(Theme.Sub, Theme.Ink, autoPlayT)), kx, pill.Y + (pill.Height - d) / 2f, d, d);
 
             // Row 2: Order dropdown, Shuffle, Repeat, Clear
             var or = hdr.Order;
@@ -664,8 +682,14 @@ namespace Blend
                     Theme.Fill(g, row, it.IsCurrent ? Theme.MenuHi : hot ? Theme.CardHi : Theme.CardSoft, S(7));
                     if (it.IsCurrent)
                     {
-                        Theme.Fill(g, new RectangleF(row.X + S(3), row.Y + S(10), S(3), row.Height - S(20)), Theme.Accent, S(1.5f));
+                        Theme.FillGradient(g, row, Color.FromArgb(26, Theme.Accent), Color.FromArgb(10, Theme.Accent), S(7));
+                        Theme.DrawTopHighlight(g, row, S(7));
+                        Theme.FillAccent(g, new RectangleF(row.X + S(3), row.Y + S(10), S(3), row.Height - S(20)), S(1.5f), topHighlight: false);
                         Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1, s));
+                    }
+                    else if (hot)
+                    {
+                        Theme.DrawTopHighlight(g, row, S(7));
                     }
 
                     // 16:9 thumbnail box
@@ -848,7 +872,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
+            if (disposing) { Motion.Cancel(this); fade.Dispose(); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBadge.Dispose(); fIcon.Dispose(); }
             base.Dispose(disposing);
         }
     }

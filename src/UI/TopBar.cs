@@ -201,11 +201,11 @@ namespace Blend
             if (!downloadPillRect.IsEmpty)
                 DrawDownloadPill(g, downloadPillRect);
 
-            // Pin: Pour / Pulp's button. Off = dim icon, on = accent fill with a dark icon
+            // Pin: Pour / Pulp's button. Off = dim icon, on = accent gradient fill with a dark icon
             var pr = hits["pin"];
             var box = Rectangle.Inflate(pr, -S(3), -S(3));
-            if (Pinned) Theme.Fill(g, box, hover == "pin" ? Theme.AccentHover : Theme.Accent, S(8));
-            else if (hover == "pin" || pressed == "pin") Theme.Fill(g, box, pressed == "pin" ? Theme.CardHover : Theme.CardHi, S(8));
+            if (Pinned) Theme.FillAccent(g, box, S(8), hover == "pin" ? 1f : 0f, pressed == "pin" ? 1f : 0f, topHighlight: true);
+            else if (hover == "pin" || pressed == "pin") Theme.Fill(g, box, pressed == "pin" ? Theme.CardPress : Theme.CardHi, S(8));
             float ib = S(16);
             Theme.DrawOnTopIcon(g, new RectangleF(pr.X + (pr.Width - ib) / 2f, pr.Y + (pr.Height - ib) / 2f, ib, ib), Pinned ? Theme.Ink : hover == "pin" ? Theme.Text : Theme.Sub, s);
 
@@ -237,6 +237,7 @@ namespace Blend
             if (DownloadStatus == StreamDownloadStatus.Downloading)
             {
                 Theme.Fill(g, pill, Theme.Card, rad);
+                Theme.DrawTopHighlight(g, pill, rad);
                 Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
                 Theme.Stroke(g, edgeRect, border, rad, Math.Max(1, s));
 

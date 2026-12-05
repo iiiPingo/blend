@@ -91,6 +91,7 @@ namespace Blend
         int hover = -1, keyIdx = -1, dragRow = -1;
         string hotPart;                        // "minus" / "plus" / "reset" / "c3" inside the hovered row
         bool closing, allowDeactivateClose = true;
+        readonly Dictionary<PopupItem, float> toggleT = new Dictionary<PopupItem, float>();
 
         int S(float v) => (int)Math.Round(v * s);
         int Pad => S(5);
@@ -304,16 +305,14 @@ namespace Blend
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-            if (Environment.OSVersion.Version.Build < 22000)
-            {
-                try
-                {
-                    using (var p = Theme.Round(new RectangleF(0, 0, Width, Height), S(10)))
-                        Region = new Region(p);
-                }
-                catch { }
-            }
+            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (IsHandleCreated && !Theme.IsWin11)
+                Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
         public void OpenAt(Control owner, Rectangle anchorClient, string trigger = null)
@@ -497,6 +496,7 @@ namespace Blend
             float rad = S(10);
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, rad);
+            Theme.DrawTopHighlight(g, surface, rad);
 
             int active = hover >= 0 ? hover : keyIdx;
             if (Scrollable) g.SetClip(new Rectangle(0, Pad, Width, Height - Pad * 2));
@@ -544,7 +544,7 @@ namespace Blend
                 case PopupKind.Toggle:
                     if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));
                     TextRenderer.DrawText(g, it.Text ?? "", fItem, new Rectangle(rr.X + S(10), rr.Y, rr.Width - S(60), rr.Height), Theme.Text, Ux.L);
-                    Pill(g, new RectangleF(rr.Right - S(46), rr.Y + (rr.Height - S(18)) / 2f, S(36), S(18)), it.On());
+                    Pill(g, new RectangleF(rr.Right - S(46), rr.Y + (rr.Height - S(18)) / 2f, S(36), S(18)), it, it.On());
                     return;
                 case PopupKind.Stepper:
                     {
@@ -572,8 +572,10 @@ namespace Blend
                         var line = new RectangleF(t.X + S(6), t.Y + t.Height / 2f - S(2), t.Width - S(12), S(4));
                         float f = (float)Math.Max(0, Math.Min(1, (it.Number() - it.Min) / Math.Max(1e-9, it.Max - it.Min)));
                         Theme.Fill(g, line, Theme.Track, line.Height / 2);
-                        if (f > 0) Theme.Fill(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * f), line.Height), Theme.Accent, line.Height / 2);
-                        Theme.Disc(g, new PointF(line.X + line.Width * f, line.Y + line.Height / 2), S(6), Theme.Text);
+                        if (f > 0) Theme.FillAccent(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * f), line.Height), line.Height / 2, topHighlight: false);
+                        var knobCenter = new PointF(line.X + line.Width * f, line.Y + line.Height / 2);
+                        if (active) Theme.Disc(g, knobCenter, S(8.5f), Color.FromArgb(52, Theme.Accent));
+                        Theme.Disc(g, knobCenter, S(6), Theme.Text);
                         return;
                     }
                 case PopupKind.Swatches:
@@ -593,8 +595,16 @@ namespace Blend
                         return;
                     }
             }
-            if (active) Theme.Fill(g, rr, Theme.MenuHi, S(6));
-            else if (it.Selected) Theme.Fill(g, rr, Color.FromArgb(20, Theme.Accent), S(6));
+            if (active)
+            {
+                Theme.Fill(g, rr, Theme.MenuHi, S(6));
+                Theme.DrawTopHighlight(g, rr, S(6));
+            }
+            else if (it.Selected)
+            {
+                Theme.FillGradient(g, rr, Color.FromArgb(28, Theme.Accent), Color.FromArgb(14, Theme.Accent), S(6));
+                Theme.DrawTopHighlight(g, rr, S(6));
+            }
             if (it.Selected)
             {
                 float cx = rr.X + S(12), cy = rr.Y + rr.Height / 2f;
@@ -618,17 +628,38 @@ namespace Blend
         void StepButton(Graphics g, Rectangle r, string text, bool hot)
         {
             Theme.Fill(g, r, hot ? Theme.CardHover : Theme.Card, S(8));
+            Theme.DrawTopHighlight(g, r, S(8));
             if (Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, S(8), Math.Max(1, s));
             TextRenderer.DrawText(g, text ?? "", fSel, r, Theme.Text, Ux.C);
         }
 
-        void Pill(Graphics g, RectangleF pill, bool on)
+        void Pill(Graphics g, RectangleF pill, PopupItem item, bool on)
         {
-            if (on) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
-            else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
-            float d = on ? S(12) : S(10);
-            float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
-            using (var b = new SolidBrush(on ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+            float target = on ? 1f : 0f;
+            if (!toggleT.TryGetValue(item, out float t))
+            {
+                t = target;
+                toggleT[item] = t;
+            }
+            else if (Math.Abs(t - target) > 0.001f)
+            {
+                Motion.To(this, "tog:" + item.GetHashCode(), t, target, Motion.PopupMs, v => { toggleT[item] = v; Invalidate(); }, Motion.EaseInOut);
+                t = toggleT[item];
+            }
+
+            float rad = pill.Height / 2f;
+            if (t < 0.999f) Theme.Stroke(g, pill, Theme.Sub, rad, Math.Max(1, s));
+            if (t > 0.001f)
+            {
+                if (t >= 0.999f) Theme.FillAccent(g, pill, rad, topHighlight: true);
+                else
+                {
+                    Theme.FillGradient(g, pill, Color.FromArgb((int)Math.Round(255 * t), Theme.AccentTop), Color.FromArgb((int)Math.Round(255 * t), Theme.AccentBottom), rad);
+                }
+            }
+            float d = Motion.Lerp(S(10), S(12), t);
+            float kx = Motion.Lerp(pill.X + S(4), pill.Right - S(3) - d, t);
+            g.FillEllipse(Theme.Brush(Motion.Lerp(Theme.Sub, Theme.Ink, t)), kx, pill.Y + (pill.Height - d) / 2f, d, d);
         }
 
         // ---------------------------------------------------------------- input
@@ -732,6 +763,7 @@ namespace Blend
         {
             if (disposing)
             {
+                Motion.Cancel(this);
                 if (current == this) current = null;
                 if (currentAny == this) currentAny = null;
                 fade.Dispose();

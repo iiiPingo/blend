@@ -539,6 +539,7 @@ namespace Blend
             readonly List<Group> shown = new List<Group>();
             Font fTitle, fHead, fBody, fSmall, fBold, fGlyph, fNav;
             string hover, pressed, drag, listening, warning, searchQuery = "";
+            readonly Dictionary<string, float> toggleT = new Dictionary<string, float>();
             Rectangle searchRect, clearRect;
             Keys pending;
             int contentHeight;
@@ -882,6 +883,7 @@ namespace Blend
                     var c = cards[i];
                     if (c.Bottom < ca.Y || c.Top > Height) continue;
                     Theme.Fill(g, c, Theme.Card, S(10));
+                    Theme.DrawTopHighlight(g, c, S(10));
                     Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1), Theme.Hairline, S(10), Math.Max(1, s));
                     if (shown[i].Title == null) continue;
                     TextRenderer.DrawText(g, shown[i].Title, fHead, new Rectangle(c.X + S(16), c.Y + S(8), c.Width - S(150), S(24)), Theme.Text, Ux.L);
@@ -921,9 +923,13 @@ namespace Blend
                 {
                     var r = hits["nav:" + page.Key];
                     bool sel = !searching && Page == page.Key;
-                    if (sel) Theme.Fill(g, r, Theme.AccentSoft, S(8));
+                    if (sel)
+                    {
+                        Theme.Fill(g, r, Theme.AccentSoft, S(8));
+                        Theme.DrawTopHighlight(g, r, S(8));
+                        Theme.FillAccent(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), S(1.5f), topHighlight: false);
+                    }
                     else if (hover == "nav:" + page.Key) Theme.Fill(g, r, Theme.CardHi, S(8));
-                    if (sel) Theme.Fill(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), Theme.Accent, S(1.5f));
                     TextRenderer.DrawText(g, page.Value, fNav, new Rectangle(r.X + S(14), r.Y, r.Width - S(18), r.Height), sel ? Theme.Text : Theme.Sub, Ux.L);
                 }
                 TextRenderer.DrawText(g, "Blend " + DisplayVersion, fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
@@ -990,7 +996,7 @@ namespace Blend
                         }
                         else
                         {
-                            Pill(g, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get() && !off, off);
+                            Pill(g, r.Key, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get() && !off, off);
                         }
                         break;
                     }
@@ -1004,7 +1010,7 @@ namespace Blend
                             string key = r.Key + ":" + o.Key;
                             var box = hits[key];
                             bool on = r.Value() == o.Key;
-                            if (on) Theme.Fill(g, box, Theme.Accent, S(8));
+                            if (on) Theme.FillAccent(g, box, S(8), topHighlight: true);
                             else if (hover == key) Theme.Fill(g, box, Theme.CardHi, S(8));
                             TextRenderer.DrawText(g, o.Value, fBold, box, on ? Theme.Ink : Theme.Sub, Ux.C);
                         }
@@ -1077,10 +1083,13 @@ namespace Blend
                         {
                             float mid = line.X + line.Width / 2f, at0 = line.X + line.Width * v;
                             Theme.Fill(g, new RectangleF(mid - Math.Max(1, s), line.Y - S(3), Math.Max(1, s) * 2, line.Height + S(6)), Theme.Dim, Math.Max(1, s));
-                            if (Math.Abs(at0 - mid) >= 1) Theme.Fill(g, new RectangleF(Math.Min(mid, at0), line.Y, Math.Abs(at0 - mid), line.Height), Theme.Accent, line.Height / 2);
+                            if (Math.Abs(at0 - mid) >= 1) Theme.FillAccent(g, new RectangleF(Math.Min(mid, at0), line.Y, Math.Abs(at0 - mid), line.Height), line.Height / 2, topHighlight: false);
                         }
-                        else if (v > 0) Theme.Fill(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * v), line.Height), Theme.Accent, line.Height / 2);
-                        Theme.Disc(g, new PointF(line.X + line.Width * v, line.Y + line.Height / 2), S(hover == r.Key || drag == r.Key ? 7 : 6), Theme.Text);
+                        else if (v > 0) Theme.FillAccent(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * v), line.Height), line.Height / 2, topHighlight: false);
+                        var knobPt = new PointF(line.X + line.Width * v, line.Y + line.Height / 2);
+                        bool slHot = hover == r.Key || drag == r.Key;
+                        if (slHot) Theme.Disc(g, knobPt, S(9.5f), Color.FromArgb(56, Theme.Accent));
+                        Theme.Disc(g, knobPt, S(slHot ? 7 : 6), Theme.Text);
                         break;
                     }
                     case RowKind.Swatches:
@@ -1115,8 +1124,14 @@ namespace Blend
                         {
                             var box = hits[b.Key];
                             bool off = b.Enabled != null && !b.Enabled();
-                            Color bg = off ? Theme.CardSoft : b.Primary ? (hover == b.Key ? Theme.AccentHover : Theme.Accent) : hover == b.Key || pressed == b.Key ? Theme.CardHover : Theme.CardHi;
-                            if (b.Primary && !off) Theme.Fill(g, box, bg, S(7)); else Box(g, box, bg, S(7));
+                            if (b.Primary && !off)
+                                Theme.FillAccent(g, box, S(7), hover == b.Key ? 1f : 0f, pressed == b.Key ? 1f : 0f, topHighlight: true);
+                            else
+                            {
+                                Color bg = off ? Theme.CardSoft : pressed == b.Key ? Theme.CardPress : hover == b.Key ? Theme.CardHover : Theme.CardHi;
+                                Box(g, box, bg, S(7));
+                                if (!off) Theme.DrawTopHighlight(g, box, S(7));
+                            }
                             TextRenderer.DrawText(g, b.Text, fBold, box, off ? Theme.Dim : b.Primary ? Theme.Ink : Theme.Text, Ux.C);
                         }
                         break;
@@ -1156,13 +1171,32 @@ namespace Blend
                 Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, radius, Math.Max(1, s));
             }
 
-            void Pill(Graphics g, RectangleF pill, bool on, bool off = false)
+            void Pill(Graphics g, string key, RectangleF pill, bool on, bool off = false)
             {
-                if (on) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
-                else Theme.Stroke(g, pill, off ? Theme.Dim : Theme.Sub, pill.Height / 2, Math.Max(1, s));
-                float d = on ? S(14) : S(12);
-                float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
-                using (var b = new SolidBrush(on ? Theme.Ink : off ? Theme.Dim : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+                float target = on ? 1f : 0f;
+                if (!toggleT.TryGetValue(key, out float t))
+                {
+                    t = target;
+                    toggleT[key] = t;
+                }
+                else if (Math.Abs(t - target) > 0.001f)
+                {
+                    Motion.To(this, "tog:" + key, t, target, Motion.PopupMs, v => { toggleT[key] = v; Invalidate(); }, Motion.EaseInOut);
+                    t = toggleT[key];
+                }
+
+                float rad = pill.Height / 2f;
+                if (t < 0.999f) Theme.Stroke(g, pill, off ? Theme.Dim : Theme.Sub, rad, Math.Max(1, s));
+                if (t > 0.001f)
+                {
+                    if (off) Theme.Fill(g, pill, Color.FromArgb((int)Math.Round(255 * t), Theme.Dim), rad);
+                    else if (t >= 0.999f) Theme.FillAccent(g, pill, rad, topHighlight: true);
+                    else Theme.FillGradient(g, pill, Color.FromArgb((int)Math.Round(255 * t), Theme.AccentTop), Color.FromArgb((int)Math.Round(255 * t), Theme.AccentBottom), rad);
+                }
+                float d = Motion.Lerp(S(12), S(14), t);
+                float kx = Motion.Lerp(pill.X + S(4), pill.Right - S(3) - d, t);
+                Color knob = off ? Theme.Dim : Motion.Lerp(Theme.Sub, Theme.Ink, t);
+                g.FillEllipse(Theme.Brush(knob), kx, pill.Y + (pill.Height - d) / 2f, d, d);
             }
 
             // ------------------------------------------------------------ picking a shortcut
@@ -1297,7 +1331,7 @@ namespace Blend
 
             protected override void Dispose(bool disposing)
             {
-                if (disposing) { sc.Dispose(); fTitle.Dispose(); fHead.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBold.Dispose(); fGlyph.Dispose(); fNav.Dispose(); }
+                if (disposing) { Motion.Cancel(this); sc.Dispose(); fTitle.Dispose(); fHead.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBold.Dispose(); fGlyph.Dispose(); fNav.Dispose(); }
                 base.Dispose(disposing);
             }
         }

@@ -1377,7 +1377,7 @@ namespace Blend
 
             void DrawTabPill(Graphics g, Rectangle r, string text, bool active, bool hover)
             {
-                if (active) Theme.Fill(g, r, Theme.Accent, S(7));
+                if (active) Theme.FillAccent(g, r, S(7), topHighlight: true);
                 else if (hover) Theme.Fill(g, r, Theme.CardHi, S(7));
                 TextRenderer.DrawText(g, text, fBold, r, active ? Theme.Ink : Theme.Sub, Ux.C);
             }
@@ -1975,13 +1975,18 @@ namespace Blend
 
             void DrawButton(Graphics g, Rectangle r, string text, bool primary, bool hover, bool pressed, bool enabled)
             {
-                Color bg = !enabled ? Theme.CardSoft
-                    : primary ? (hover ? Theme.AccentHover : Theme.Accent)
-                    : pressed ? Theme.CardHover : hover ? Theme.CardHi : Theme.CardSoft;
-                Theme.Fill(g, r, bg, S(8));
-                if (!primary || !enabled)
+                if (primary && enabled)
+                {
+                    Theme.FillAccent(g, r, S(8), hover ? 1f : 0f, pressed ? 1f : 0f, topHighlight: true);
+                }
+                else
+                {
+                    Color bg = !enabled ? Theme.CardSoft : pressed ? Theme.CardPress : hover ? Theme.CardHi : Theme.CardSoft;
+                    Theme.Fill(g, r, bg, S(8));
+                    if (enabled) Theme.DrawTopHighlight(g, r, S(8));
                     Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1),
                         Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
+                }
                 TextRenderer.DrawText(g, text, fBold, r, !enabled ? Theme.Dim : primary ? Theme.Ink : Theme.Text, Ux.C);
             }
 
