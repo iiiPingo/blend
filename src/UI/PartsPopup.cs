@@ -26,7 +26,9 @@ namespace Blend
         Rectangle anchor;
         Point restLoc;
         bool opensAbove;
-        const int SlidePx = 5;
+        const int SlidePx = 11;
+        readonly PopupChrome chrome = new PopupChrome();
+        float hoverRowY, hoverRowAlpha;
         bool closing, allowDeactivateClose = true;
         int dragPart = -1, dragStartY;
         bool dragMoved;
@@ -113,7 +115,6 @@ namespace Blend
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80;
-                cp.ClassStyle |= 0x20000;
                 return cp;
             }
         }
@@ -124,10 +125,14 @@ namespace Blend
             Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
+        void SyncChrome() => chrome.Sync(this, s, S(10));
+        protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); SyncChrome(); }
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) SyncChrome(); else chrome.Hide(); }
+
         protected override void OnSizeChanged(EventArgs e)
         {
             base.OnSizeChanged(e);
-            if (IsHandleCreated && !Theme.IsWin11)
+            SyncChrome();            if (IsHandleCreated && !Theme.IsWin11)
                 Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
@@ -182,7 +187,7 @@ namespace Blend
             {
                 int dy = opensAbove ? SlidePx : -SlidePx;
                 float startOp = (float)Opacity;
-                Motion.To(this, "close", 0f, 1f, 110, v =>
+                Motion.To(this, "close", 0f, 1f, 130, v =>
                 {
                     if (IsDisposed) return;
                     Opacity = Math.Max(0.01, startOp * (1f - v));
@@ -274,7 +279,7 @@ namespace Blend
 
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, S(10));
-            Theme.DrawTopHighlight(g, surface, S(10));
+            Theme.FillGradient(g, surface, Color.FromArgb(236, Theme.GlassTop), Color.FromArgb(236, Theme.GlassBottom), S(10));
 
             // header: Parts, and what the export will hold
             int pad = S(14);
@@ -285,6 +290,12 @@ namespace Blend
             var lr = ListRect();
             g.SetClip(lr);
             int barPad = ListContentH > lr.Height ? S(10) : 0;
+            if (hoverRowAlpha > 0.01f)
+            {
+                var hr = new RectangleF(lr.X, lr.Y + hoverRowY - sc.Value, lr.Width - barPad, RowH - S(4));
+                Theme.Fill(g, hr, Color.FromArgb((int)Math.Round(255 * hoverRowAlpha), Theme.CardHi), S(7));
+                Surface.DrawSpecularRim(g, hr, S(7), Color.FromArgb((int)Math.Round(46 * hoverRowAlpha), 255, 255, 255), Color.FromArgb((int)Math.Round(10 * hoverRowAlpha), 255, 255, 255), Math.Max(1f, 0.9f * s));
+            }
             int py = lr.Y - sc.Value;
             for (int i = 0; i < timeline.Segments.Count; i++)
             {
@@ -294,14 +305,14 @@ namespace Blend
                 {
                     bool sel = i == timeline.Selected;
                     bool hot = hover == "part:" + i || dragPart == i;
-                    Theme.Fill(g, row, sel ? Theme.MenuHi : hot ? Theme.CardHi : Theme.CardSoft, S(7));
+                    Theme.Fill(g, row, sel ? Theme.MenuHi : Color.FromArgb(hot ? 70 : 150, Theme.CardSoft), S(7));
                     if (sel)
                     {
                         Theme.FillGradient(g, row, Color.FromArgb(24, Theme.Accent), Color.FromArgb(10, Theme.Accent), S(7));
                         Theme.DrawTopHighlight(g, row, S(7));
                         Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1, s));
                     }
-                    else if (hot) Theme.DrawTopHighlight(g, row, S(7));
+    
 
                     // the order the export plays them in
                     var badgeR = new Rectangle(row.X + S(8), row.Y + (row.Height - S(20)) / 2, S(28), S(20));
@@ -326,7 +337,7 @@ namespace Blend
             sc.DrawBar(g);
             g.ResetClip();
 
-            Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
+            Surface.DrawSpecularRim(g, surface, S(10), Theme.GlassRimTop, Theme.GlassRimBottom, Math.Max(1f, s));
         }
 
         void DrawMiniGlyph(string key, string glyph, Graphics g, bool enabled, bool warn = false)
@@ -346,6 +357,21 @@ namespace Blend
             Color fg = !enabled ? Theme.Track : warn ? Theme.Red : active ? Theme.Accent : hot ? Theme.Text : Theme.Sub;
             if (bg != Color.Transparent) Theme.Fill(g, r, bg, S(5));
             TextRenderer.DrawText(g, text, fSmall, r, fg, Ux.C);
+        }
+
+        // one translucent pill glides to the hovered row (its buttons count as the row) and fades in and out
+        void AnimateRowHover(string key)
+        {
+            int idx = -1;
+            if (key != null) int.TryParse(key.Substring(key.IndexOf(':') + 1), out idx);
+            if (idx >= 0 && idx < timeline.Segments.Count)
+            {
+                float targetY = idx * RowH;
+                if (hoverRowAlpha < 0.05f) { Motion.Cancel(this, "hry"); hoverRowY = targetY; }
+                else Motion.SpringTo(this, "hry", hoverRowY, targetY, v => { hoverRowY = v; Invalidate(); }, naturalFreq: 34f, dampingRatio: 0.82f, epsilon: 0.2f, allowHidden: true);
+                Motion.To(this, "hra", hoverRowAlpha, 1f, Motion.HoverMs, v => { hoverRowAlpha = v; Invalidate(); }, Motion.EaseOut, allowHidden: true);
+            }
+            else Motion.To(this, "hra", hoverRowAlpha, 0f, Motion.HoverMs, v => { hoverRowAlpha = v; Invalidate(); }, Motion.EaseOut, allowHidden: true);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(48)); }
@@ -394,6 +420,7 @@ namespace Blend
             if (h != hover)
             {
                 hover = h;
+                AnimateRowHover(h);
                 Cursor = h != null ? Cursors.Hand : Cursors.Default;
                 Invalidate();
                 if (h != null && hits.TryGetValue(h, out var hr)) hint.Point(this, hr, Tip(h), true); else hint.Cancel();
@@ -423,11 +450,11 @@ namespace Blend
             Invalidate();
         }
 
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); hint.Cancel(); if (hover != null) { hover = null; Invalidate(); } }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); hint.Cancel(); if (hover != null) { hover = null; AnimateRowHover(null); Invalidate(); } }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { Motion.Cancel(this); sc.Dispose(); hint.Dispose(); fTitle.Dispose(); fBold.Dispose(); fBody.Dispose(); fSmall.Dispose(); fGlyph.Dispose(); }
+            if (disposing) { Motion.Cancel(this); sc.Dispose(); chrome.Dispose(); hint.Dispose(); fTitle.Dispose(); fBold.Dispose(); fBody.Dispose(); fSmall.Dispose(); fGlyph.Dispose(); }
             base.Dispose(disposing);
         }
     }

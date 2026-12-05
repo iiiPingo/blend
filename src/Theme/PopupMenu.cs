@@ -83,7 +83,8 @@ namespace Blend
         Rectangle anchor;                      // screen rect the popup hangs from
         Point restLoc;
         bool opensAbove;
-        const int SlidePx = 5;
+        const int SlidePx = 11;
+        readonly PopupChrome chrome = new PopupChrome();
 
         /// <summary>Open upward whenever there is room, as the player's bottom bar needs.</summary>
         public bool PreferAbove;
@@ -165,6 +166,8 @@ namespace Blend
             items = entries != null ? entries.Where(x => x != null).ToList() : new List<PopupItem>();
             hover = dragRow = -1;
             hotPart = null;
+            Motion.Cancel(this, "ha");
+            hoverAlpha = 0f;
             int widest = S(64);
             foreach (var it in items)
             {
@@ -300,6 +303,11 @@ namespace Blend
             }
         }
         public int KeyIndexForTest => keyIdx;
+        public void HoverRowForTest(int idx) { hover = idx; if (idx >= 0) keyIdx = idx; AnimateHoverPill(idx); Invalidate(); }
+        public float HoverPillYForTest => hoverPillY;
+        public float HoverPillAlphaForTest => hoverAlpha;
+        public int RowTopForTest(int idx) => RowTop(idx);
+        public SmoothScroller ScrollerForTest => sc;
         public int ScrollValueForTest => sc.Value;
         public Rectangle RowRectForTest(int idx) => RowRect(idx);
 
@@ -311,7 +319,6 @@ namespace Blend
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x80;        // WS_EX_TOOLWINDOW
-                cp.ClassStyle |= 0x20000;  // CS_DROPSHADOW
                 return cp;
             }
         }
@@ -322,10 +329,14 @@ namespace Blend
             Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
+        void SyncChrome() => chrome.Sync(this, s, S(10));
+        protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); SyncChrome(); }
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) SyncChrome(); else chrome.Hide(); }
+
         protected override void OnSizeChanged(EventArgs e)
         {
             base.OnSizeChanged(e);
-            if (IsHandleCreated && !Theme.IsWin11)
+            SyncChrome();            if (IsHandleCreated && !Theme.IsWin11)
                 Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
@@ -401,7 +412,7 @@ namespace Blend
             {
                 int dy = opensAbove ? SlidePx : -SlidePx;
                 float startOp = (float)Opacity;
-                Motion.To(this, "close", 0f, 1f, 110, v =>
+                Motion.To(this, "close", 0f, 1f, 130, v =>
                 {
                     if (IsDisposed) return;
                     Opacity = Math.Max(0.01, startOp * (1f - v));
@@ -531,7 +542,7 @@ namespace Blend
             float rad = S(10);
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Theme.Fill(g, surface, Theme.MenuBack, rad);
-            Theme.DrawTopHighlight(g, surface, rad);
+            Theme.FillGradient(g, surface, Color.FromArgb(236, Theme.GlassTop), Color.FromArgb(236, Theme.GlassBottom), rad);
 
             int active = hover >= 0 ? hover : keyIdx;
             if (Scrollable) g.SetClip(new Rectangle(0, Pad, Width, Height - Pad * 2));
@@ -540,8 +551,8 @@ namespace Blend
             {
                 var pillR = new RectangleF(Pad, hoverPillY - sc.Value, Width - Pad * 2 - (Scrollable ? S(8) : 0), hoverPillH);
                 int a = (int)Math.Round(255 * hoverAlpha);
-                Theme.Fill(g, pillR, Color.FromArgb(a, Theme.MenuHi), S(6));
-                Theme.DrawTopHighlight(g, pillR, S(6), Color.FromArgb((int)Math.Round(Theme.TopHighlight.A * hoverAlpha), 255, 255, 255));
+                Theme.Fill(g, pillR, Color.FromArgb((int)Math.Round(a * 0.88), Theme.MenuHi), S(6));
+                Surface.DrawSpecularRim(g, pillR, S(6), Color.FromArgb((int)Math.Round(48 * hoverAlpha), 255, 255, 255), Color.FromArgb((int)Math.Round(10 * hoverAlpha), 255, 255, 255), Math.Max(1f, 0.9f * s));
             }
             for (int i = 0; i < items.Count; i++)
             {
@@ -556,8 +567,7 @@ namespace Blend
                 g.ResetClip();
             }
 
-            Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-            Theme.Stroke(g, surface, border, rad, Math.Max(1, s));
+            Surface.DrawSpecularRim(g, surface, rad, Theme.GlassRimTop, Theme.GlassRimBottom, Math.Max(1f, s));
         }
 
         void DrawRow(Graphics g, PopupItem it, Rectangle rr, bool active, bool hovered)
@@ -733,14 +743,14 @@ namespace Blend
                 }
                 else
                 {
-                    Motion.To(this, "hy", hoverPillY, targetY, Motion.HoverMs, v => { hoverPillY = v; Invalidate(); }, Motion.EaseOut);
-                    Motion.To(this, "hh", hoverPillH, targetH, Motion.HoverMs, v => { hoverPillH = v; Invalidate(); }, Motion.EaseOut);
+                    Motion.SpringTo(this, "hy", hoverPillY, targetY, v => { hoverPillY = v; Invalidate(); }, naturalFreq: 34f, dampingRatio: 0.82f, epsilon: 0.2f, allowHidden: true);
+                    Motion.SpringTo(this, "hh", hoverPillH, targetH, v => { hoverPillH = v; Invalidate(); }, naturalFreq: 34f, dampingRatio: 0.9f, epsilon: 0.2f, allowHidden: true);
                 }
-                Motion.To(this, "ha", hoverAlpha, 1f, Motion.HoverMs, v => { hoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+                Motion.To(this, "ha", hoverAlpha, 1f, Motion.HoverMs, v => { hoverAlpha = v; Invalidate(); }, Motion.EaseOut, allowHidden: true);
             }
             else
             {
-                Motion.To(this, "ha", hoverAlpha, 0f, Motion.HoverMs, v => { hoverAlpha = v; Invalidate(); }, Motion.EaseOut);
+                Motion.To(this, "ha", hoverAlpha, 0f, Motion.HoverMs, v => { hoverAlpha = v; Invalidate(); }, Motion.EaseOut, allowHidden: true);
             }
         }
 
@@ -798,7 +808,7 @@ namespace Blend
         void MoveKey(int from, int dir)
         {
             for (int i = from; i >= 0 && i < items.Count; i += dir)
-                if (items[i].Focusable) { hover = -1; keyIdx = i; EnsureVisible(i); Invalidate(); return; }
+                if (items[i].Focusable) { hover = -1; keyIdx = i; EnsureVisible(i); AnimateHoverPill(i); Invalidate(); return; }
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -835,6 +845,7 @@ namespace Blend
                 if (current == this) current = null;
                 if (currentAny == this) currentAny = null;
                 sc.Dispose();
+                chrome.Dispose();
                 fItem.Dispose();
                 fSel.Dispose();
                 fSmall.Dispose();

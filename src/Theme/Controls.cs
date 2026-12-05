@@ -236,44 +236,55 @@ namespace Blend
             base.Dispose(disposing);
         }
     }
-    // Smooth scrolling for the owner-drawn lists: the wheel moves a target, the view eases toward it at ~60 fps.
-    // Uses the real wheel delta, so touchpads scroll by the pixel instead of a whole step.
+    // Momentum scrolling for the owner-drawn lists: the wheel moves a target and a critically damped spring carries
+    // the view there, keeping its speed when another notch arrives (no restarts or jolts). Touchpad pixel deltas
+    // follow 1:1. The scroll bar is a slim rounded overlay: it fades in on scroll or hover and fades away after a
+    // short rest. Its only idle cost is one one-shot timer that stops as soon as the bar has faded out.
     sealed class SmoothScroller : IDisposable
     {
         readonly Control owner;
-        readonly Timer timer = new Timer { Interval = 10 };
+        readonly Timer fadeTimer = new Timer { Interval = 900 };
         readonly Func<int> max;
-        readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
-        const double Ms = 220;   // each notch glides for this long, easing out (time-based, so slow frames never jump)
-        float pos, target, from;
+        float pos, target;
+        float barAlpha;
 
         public SmoothScroller(Control c, Func<int> maxScroll)
         {
             owner = c;
             max = maxScroll;
-            timer.Tick += (o, e) => Step();
+            fadeTimer.Tick += (o, e) => FadeTick();
         }
 
         public int Value => (int)Math.Round(pos);
+        public float BarAlpha => barAlpha;
+        public bool FadeTimerRunning => fadeTimer.Enabled;
+        public int IdleDelayMs { get { return fadeTimer.Interval; } set { fadeTimer.Interval = Math.Max(10, value); } }
+        public void RevealBar() => Reveal();
 
         float Clamp(float v) => Math.Max(0, Math.Min(Math.Max(0, max()), v));
 
+        void Repaint() { if (!owner.IsDisposed) owner.Invalidate(); }
+
         public void Wheel(int delta, float pixelsPerNotch)
         {
+            float step = delta * pixelsPerNotch / 120f;
             if (Math.Abs(delta) < 120 || !Motion.AnimationsEnabled)
             {
                 // touchpad or reduced motion: follow 1:1 with no glide
-                timer.Stop();
-                target = pos = from = Clamp(pos - delta * pixelsPerNotch / 120f);
+                Motion.Cancel(this, "scroll");
+                target = pos = Clamp(pos - step);
+                Reveal();
                 owner.Invalidate();
                 owner.Update();
                 return;
             }
-            from = pos;
-            target = Clamp(target - delta * pixelsPerNotch / 120f);
-            clock.Restart();
-            if (!timer.Enabled) timer.Start();
-            Step();
+            target = Clamp(target - step);
+            Reveal();
+            Motion.SpringTo(this, "scroll", pos, target, v =>
+            {
+                pos = v;
+                if (!owner.IsDisposed) { owner.Invalidate(); owner.Update(); }
+            }, naturalFreq: 22f, dampingRatio: 1f, epsilon: 0.25f, allowHidden: true);
         }
 
         // ---- scroll bar: drawn by the owner via DrawBar, dragged or clicked through the Mouse* calls
@@ -294,8 +305,25 @@ namespace Blend
             Motion.To(this, "bar", barHoverT, big ? 1f : 0f, Motion.HoverMs, v =>
             {
                 barHoverT = v;
-                if (!owner.IsDisposed) owner.Invalidate();
-            }, Motion.EaseOut);
+                Repaint();
+            }, Motion.EaseOut, allowHidden: true);
+        }
+
+        // show the bar and (re)start the rest timer
+        void Reveal()
+        {
+            if (!HasBar) return;
+            fadeTimer.Stop();
+            fadeTimer.Start();
+            if (barAlpha >= 0.999f) return;
+            Motion.To(this, "alpha", barAlpha, 1f, 110, v => { barAlpha = v; Repaint(); }, Motion.EaseOut, allowHidden: true);
+        }
+
+        void FadeTick()
+        {
+            fadeTimer.Stop();
+            if (drag || barHover) { fadeTimer.Start(); return; }
+            Motion.To(this, "alpha", barAlpha, 0f, 320, v => { barAlpha = v; Repaint(); }, Motion.EaseOut, allowHidden: true);
         }
 
         Rectangle Thumb()
@@ -307,20 +335,22 @@ namespace Blend
 
         public void DrawBar(Graphics g)
         {
-            if (!HasBar) return;
+            if (!HasBar || barAlpha < 0.01f) return;
             var t = Thumb();
             float k = drag ? 1f : barHoverT;
             float w = Motion.Lerp(S(3), S(6), k);
-            Color c = Motion.Lerp(Theme.Border, Theme.Sub, k);
-            Theme.Fill(g, new RectangleF(owner.Width - S(2) - w, t.Y, w, t.Height), c, w / 2f);
+            Color c = Motion.Lerp(Theme.Dim, Theme.Sub, k);
+            int a = (int)Math.Round(Math.Min(255f, 210f * barAlpha));
+            Theme.Fill(g, new RectangleF(owner.Width - S(2) - w, t.Y, w, t.Height), Color.FromArgb(a, c.R, c.G, c.B), w / 2f);
         }
 
         void DragTo(int y)
         {
             var t = Thumb();
             float f = Math.Max(0, Math.Min(1, (y - BarTop - grab) / (float)Math.Max(1, BarH - t.Height)));
-            timer.Stop();
-            target = pos = from = Clamp(f * max());
+            Motion.Cancel(this, "scroll");
+            target = pos = Clamp(f * max());
+            Reveal();
             owner.Invalidate();
             owner.Update();
         }
@@ -343,6 +373,7 @@ namespace Blend
             if (drag) { DragTo(e.Y); return true; }
             bool on = HasBar && Zone.Contains(e.Location);
             if (on != barHover) { barHover = on; AnimateBarHover(on); }
+            if (on) Reveal();
             return on;
         }
 
@@ -353,6 +384,7 @@ namespace Blend
             owner.Capture = false;
             barHover = HasBar && Zone.Contains(e.Location);
             AnimateBarHover(barHover);
+            Reveal();
             return true;
         }
 
@@ -363,21 +395,12 @@ namespace Blend
         public void Fit()
         {
             float t = Clamp(target), p = Clamp(pos);
-            if (t != target || p != pos) { target = t; pos = p; owner.Invalidate(); }
+            if (t != target || p != pos) { Motion.Cancel(this, "scroll"); target = t; pos = p; owner.Invalidate(); }
         }
 
-        public void JumpTo(int v) { target = pos = Clamp(v); timer.Stop(); owner.Invalidate(); }
+        public void JumpTo(int v) { Motion.Cancel(this, "scroll"); target = pos = Clamp(v); owner.Invalidate(); }
 
-        void Step()
-        {
-            double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / Ms);
-            pos = (float)(from + (target - from) * (1 - Math.Pow(1 - t, 3)));
-            if (t >= 1) { pos = target; timer.Stop(); }
-            owner.Invalidate();
-            owner.Update();
-        }
-
-        public void Dispose() { Motion.Cancel(this); timer.Dispose(); }
+        public void Dispose() { Motion.Cancel(this); fadeTimer.Dispose(); }
     }
 
     // Custom-drawn dropdown button that opens Blend's dark/OLED PopupMenu (replaces native white ComboBox).
