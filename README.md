@@ -3,11 +3,6 @@
 <p align="center">A fast, minimal video player for Windows 11 with a built-in editor. Beta.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
-## New in 1.4.0 BETA
-- Visual polish and smooth eased motion across the player, floating bars, popups, and settings, with zero timer activity at rest during playback and full support for Windows Animation effects.
-- Added subtle surface depth derived from your accent colour: soft accent gradients, 1px top inner highlights on cards and pills, rounded floating surfaces with drop shadows, and fading accent focus rings on text boxes and search bars.
-- Upgraded the seekbar and volume slider so the track and glowing knob grow smoothly on hover with zero added scrubbing lag, plus sliding toggle knobs, sliding tab and section indicators, and smooth hover highlights in lists.
-
 ## Features
 - Plays local videos with hardware decoding, HDR tone mapping and volume up to 150%. The controls hide while you watch.
 - Anime4K upscaling, smooth motion, dialogue boost, skip intro and outro (chapters first, optional AniSkip lookup), Sub or Dub track picking and auto-sync for subtitles.
@@ -16,6 +11,7 @@
 - Pin as a mini-player, configurable zoom steps, hold for 2x speed, copy a frame, remove black bars, Per-Monitor v2 DPI scaling and optional multi-window mode.
 - Anime tools: pick the anime for a folder by hand, rename a folder's episodes to an AniSkip-friendly format (with Undo, from Settings or the folder right-click menu), the anime's poster on Discord, and AniList / MAL progress sync.
 - Up next queue, customizable seek steps and shortcuts, Windows media keys, optional Discord status, Dark and OLED themes with custom accent colour picker.
+- Experimental torrent streaming (magnet links and .torrent files, held in RAM), off unless you turn it on.
 - No tray icon and nothing left running.
 
 ## Install
@@ -31,7 +27,7 @@ dotnet build src -c Release
 Tests: build `tests/DeskRun` and `tests/BlendTests`, then run `DeskRun.exe BlendTests.exe`.
 
 ## Third-party
-Downloaded on your PC, not bundled: [mpv](https://mpv.io) (libmpv, [Windows builds](https://github.com/shinchiro/mpv-winbuild-cmake)), [FFmpeg](https://ffmpeg.org) ([yt-dlp builds](https://github.com/yt-dlp/FFmpeg-Builds)) and [Anime4K](https://github.com/bloc97/Anime4K), each under its own license. The Lexend font is bundled under the SIL Open Font License (`src/fonts/OFL.txt`).
+Downloaded on your PC, not bundled: [mpv](https://mpv.io) (libmpv, [Windows builds](https://github.com/shinchiro/mpv-winbuild-cmake)), [TorrServer](https://github.com/YouROK/TorrServer) (only if you turn streaming on), [FFmpeg](https://ffmpeg.org) ([yt-dlp builds](https://github.com/yt-dlp/FFmpeg-Builds)) and [Anime4K](https://github.com/bloc97/Anime4K), each under its own license. The Lexend font is bundled under the SIL Open Font License (`src/fonts/OFL.txt`).
 
 ## License
 PolyForm Noncommercial 1.0.0: free for non-commercial use. See `LICENSE`.

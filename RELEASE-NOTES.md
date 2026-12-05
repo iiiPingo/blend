@@ -1,83 +1,21 @@
-# Blend 1.2.0 BETA (1.2.0-beta)
+# Blend 1.4.0 BETA (1.4.0-beta)
 
 **BETA:** This is a test version and may have bugs.
 
-All changes and fixes were made by ISdook, a collaborator on this Blend project.
-Adds AniList and MAL sync, episode renaming, Discord covers and taskbar buttons.
+A new look with floating controls and smooth motion, plus the first public version of the 1.3.0 work.
 
 ## New
 
-- Sync what you watch to AniList and MyAnimeList, with Undo on every update
-- Choose when an episode counts: a percentage, the outro, the end of the file, or only by hand
-- Rename all episodes in a folder to a clean name so skip times can be found
-- Pick from five name styles and 2- or 3-digit episode numbers before anything is renamed
-- Undo the last rename from the rename window
-- Optional pop-up that asks which anime it is when Blend can't tell
-- Optional "Identify and rename episodes with Blend" entry in the folder right-click menu
-- Anime cover on your Discord status, with the Blend logo in the corner
-- Discord status shows the episode's own title, a season and episode line and a progress bar
-- Discord buttons: "Get Minibar" and a link to the anime on MAL or AniList (you choose, or none)
-- Previous, Play/Pause and Next buttons in the taskbar preview (can be turned off)
-- Fix matches page in Settings to change, reset or add the anime for any folder
-- Right-click > Anime > "Wrong anime?" to fix a match while watching
-- Step-by-step guides for linking MyAnimeList and AniList inside the Connect window, with Copy buttons
-
-## Improved
-
-- Blend now remembers which anime each folder is, so every episode follows one choice
-- Messy file names work better: digits-only names, short codes, "Part 2", "Cour 2" and _08_ style numbers
-- When a name says too little, Blend uses the folder name instead of guessing
-- A hand-picked anime always wins over Blend's own guess
-- Renaming keeps each file's format, moves matching subtitles and keeps your resume spots and watched ticks
-- Renaming the playing file lets it go and reopens it at the same spot
-- Files Blend can't rename, or two files with the same episode number, are flagged and left alone
-- Before the first list update for an anime, Blend shows the match so you can confirm or change it
-- List updates only move forward and mark Completed on the last episode
-- Updates made while offline wait and are sent later
-- The Discord progress bar stops when you pause and shows "Paused at" the right time
-- The Discord status updates sooner after pause, seek, speed change or a new episode
-- Sharper anime cover on Discord: the full-size poster is sent
-- The "Get Minibar" button is always shown; the anime page button keeps its own setting
-- Connecting AniList or MAL no longer freezes the window, and an expired sign-in tells you to reconnect
-- Blend's log now says why a list sync waited, was skipped or failed, so problems are easy to report
-- Modern Windows "Select Folder" window everywhere Blend asks for a folder
-- Drag a folder or a file onto the rename window to work on that folder
-- Blend remembers the last folder you picked
+- Floating smoked-glass playback bar and top bar, with a redesigned seek preview and empty screen
+- Smooth motion across menus, popups, Up next, Settings and the export, anime and tracker windows
+- Seekbar and volume slider grow under the mouse; slim scroll bars fade away when not used
+- Check for updates and one-click updating in Settings > General (only when you click it)
+- RAM cache size choice for streaming, from 64 MB to 5 GB
+- Experimental torrent streaming for magnet links and .torrent files, off by default in Settings > Streaming
+- Movies & Series tab for Stremio add-ons you add yourself, and Download & Stream to keep a copy
 
 ## Fixed
 
-- The "which anime is it" pop-up never appeared for files on the Desktop
-- The Desktop folder was mistaken for the anime "Desktop Cinderella"
-- Some buttons on the "which anime is it" pop-up were cut off
-- Picking an anime for one Desktop or Downloads video no longer labels every video there as that anime
-- In folders with different shows, a pick only covers files with the same name
-- The rename tool no longer pre-ticks every file in mixed folders, and never on the Desktop or in Downloads
-- A list update could go to the wrong anime after you fixed a match in a mixed folder
-- Episode numbers past a season's end (like ep 25 of a 23-episode season) no longer mark it Completed
-- One-word folder names like "Clips" no longer match a random anime
-- An episode number higher than the anime's episode count no longer gives a wrong match
-- Fixing a match now takes the wrong anime off your list instead of leaving it as Planning
-- Two Blend windows no longer erase each other's folder matches
-- Renaming in one Blend window no longer erases resume spots saved by another
-- Messages in the anime pop-up and the confirm window are no longer cut off
-- A wrong AniList token is refused when you connect, instead of failing every sync later
-- Undo keeps the files it couldn't put back, so pressing it again finishes the job
-- Undo now lets go of a playing file in another folder before renaming it back
-- An episode that was due to sync while another sync was running is no longer skipped
-- An offline update could be lost if it was added while the queue was being sent
-- Settings no longer freezes while moving progress between anime
+- Ctrl+Backspace, Ctrl+Delete and Ctrl+A work in every text box
 
-## Known limits
-
-- MAL syncing was checked with a real account; AniList was only tested against copies of its answers
-- Connecting a list needs your own free AniList or MAL app ID
-- The linking guides follow Blend's sign-in steps but were not tried with a new MAL or AniList account
-- Discord accepts both buttons, but only other people see them; not yet checked from a second account
-- Discord shows the anime cover as a square, so the top and bottom of the poster are cut off
-- The season and episode line (S1E1) has not been seen on a real profile yet
-- The Discord progress bar can keep moving for a few seconds after you pause
-- The taskbar buttons were added by Windows, but have not been pressed by hand yet
-- A folder holds one hand-picked anime, so picking a second show on the Desktop replaces the first
-- On Windows 11 the folder menu entry is under "Show more options"
-- Turn the folder menu entry off before deleting Blend, or it stays in the menu
-- Kitsu and Simkl are not supported
+Download Blend-1.4.0.zip, unzip it and run Blend.exe. Your history and settings are kept.

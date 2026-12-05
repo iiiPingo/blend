@@ -71,8 +71,9 @@ namespace Blend
                 if (latNums[i] != curNums[i]) return latNums[i] > curNums[i];
             }
 
-            // Same numeric version: stable release (no prerelease tag) is newer than a prerelease (e.g. 1.2.0-beta -> 1.2.0)
-            if (curPre && !latPre) return true;
+            // Blend's releases are tagged with the plain number (v1.4.0) while the exe says 1.4.0-beta: that is the same build.
+            // Any other prerelease (rc and so on) is older than the plain release of the same number.
+            if (curPre && !latPre) return !curPreTag.Equals("beta", StringComparison.OrdinalIgnoreCase);
             if (!curPre && latPre) return false;
             if (curPre && latPre) return string.Compare(latPreTag, curPreTag, StringComparison.OrdinalIgnoreCase) > 0;
             return false;

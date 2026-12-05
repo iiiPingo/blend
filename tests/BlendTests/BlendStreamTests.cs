@@ -385,7 +385,9 @@ namespace Blend
             Ok(!AppUpdater.IsNewer("v1.2.0", "1.2.0.0"), "1.2.0.0 is equal to v1.2.0");
             Ok(AppUpdater.IsNewer("1.2.0", "v1.2.1"), "v1.2.1 is newer than 1.2.0");
             Ok(!AppUpdater.IsNewer("1.2.1", "v1.2.0"), "v1.2.0 is not newer than 1.2.1");
-            Ok(AppUpdater.IsNewer("1.2.0-beta", "v1.2.0"), "stable v1.2.0 is newer than 1.2.0-beta");
+            Ok(!AppUpdater.IsNewer("1.4.0-beta", "v1.4.0"), "the published v1.4.0 is the same build as 1.4.0-beta");
+            Ok(AppUpdater.IsNewer("1.4.0-beta", "v1.4.1"), "v1.4.1 is newer than 1.4.0-beta");
+            Ok(AppUpdater.IsNewer("1.2.0-rc1", "v1.2.0"), "stable v1.2.0 is newer than 1.2.0-rc1");
             Ok(!AppUpdater.IsNewer("1.2.0-beta", "v1.2.0-beta"), "same beta version is not newer");
             Ok(!AppUpdater.IsNewer("1.2.0", "v1.2.0-beta"), "beta is not newer than stable");
             Ok(AppUpdater.IsNewer("1.2.9", "v1.10.0"), "v1.10.0 is newer than 1.2.9");

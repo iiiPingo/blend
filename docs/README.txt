@@ -17,6 +17,8 @@ NEW IN 1.4.0:
 - Export, anime picker and tracker windows now use the same buttons, cards and inputs as the rest of Blend.
 
 NEW IN 1.3.0:
+- Added a Movies & Series tab to the stream window that works with Stremio add-ons you add yourself, with search by Cinemeta.
+- Added Download & Stream: save a copy to a folder you choose while it plays, with progress in the top bar.
 - Added experimental RAM-only torrent streaming (off by default in Settings > Streaming) with a built-in RSS search window (Ctrl+Shift+O), episode and downloads badges, group filter, magnet links, and .torrent support. Cache stays in RAM and is freed immediately when you close the video.
 - Added a RAM cache size dropdown in Settings > Streaming (64 MB to 5 GB, default 256 MB) with 64-bit byte math, instant startup on large caches, and live apply.
 - Added manual Check for updates and one-click self-updating in Settings > General, with automatic rollback if relaunching fails.
