@@ -121,6 +121,9 @@ namespace Blend
         public bool IsDirectHttp;
         public int? PreferredFileId;
         public string DisplayTitle;
+        public bool DownloadAndSave;
+        public long KnownSizeBytes;
+        public string SuggestedFileName;
     }
 
     // Zero-dependency Stremio Addon + Cinemeta client.

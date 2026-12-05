@@ -429,7 +429,7 @@ namespace Blend
 
         int S(float v) => (int)Math.Round(v * s);
 
-        BlendDialog(float scale, string text, string title, MessageBoxButtons buttons)
+        BlendDialog(float scale, string text, string title, MessageBoxButtons buttons, string customConfirm = null, string customCancel = null, bool confirmPrimary = true)
         {
             s = scale > 0.25f ? scale : Dpi.Primary;
             bodyText = text ?? "";
@@ -457,24 +457,32 @@ namespace Blend
                 Controls.Add(b);
             }
 
-            switch (buttons)
+            if (!string.IsNullOrWhiteSpace(customConfirm) && !string.IsNullOrWhiteSpace(customCancel))
             {
-                case MessageBoxButtons.OKCancel:
-                    AddBtn("OK", DialogResult.OK, true);
-                    AddBtn("Cancel", DialogResult.Cancel, false);
-                    break;
-                case MessageBoxButtons.YesNo:
-                    AddBtn("Yes", DialogResult.Yes, true);
-                    AddBtn("No", DialogResult.No, false);
-                    break;
-                case MessageBoxButtons.YesNoCancel:
-                    AddBtn("Yes", DialogResult.Yes, true);
-                    AddBtn("No", DialogResult.No, false);
-                    AddBtn("Cancel", DialogResult.Cancel, false);
-                    break;
-                default:
-                    AddBtn("OK", DialogResult.OK, true);
-                    break;
+                AddBtn(customCancel, DialogResult.Cancel, !confirmPrimary);
+                AddBtn(customConfirm, DialogResult.OK, confirmPrimary);
+            }
+            else
+            {
+                switch (buttons)
+                {
+                    case MessageBoxButtons.OKCancel:
+                        AddBtn("OK", DialogResult.OK, true);
+                        AddBtn("Cancel", DialogResult.Cancel, false);
+                        break;
+                    case MessageBoxButtons.YesNo:
+                        AddBtn("Yes", DialogResult.Yes, true);
+                        AddBtn("No", DialogResult.No, false);
+                        break;
+                    case MessageBoxButtons.YesNoCancel:
+                        AddBtn("Yes", DialogResult.Yes, true);
+                        AddBtn("No", DialogResult.No, false);
+                        AddBtn("Cancel", DialogResult.Cancel, false);
+                        break;
+                    default:
+                        AddBtn("OK", DialogResult.OK, true);
+                        break;
+                }
             }
             Layout_();
         }
@@ -571,6 +579,18 @@ namespace Blend
             if (TestHandler != null) return TestHandler(text, title, buttons);
             float sc = scale > 0.25f ? scale : owner is Control oc && oc.IsHandleCreated ? Dpi.ForWindow(oc.Handle) : Dpi.Primary;
             using (var d = new BlendDialog(sc, text, title, buttons))
+            {
+                if (owner is Form f) d.TopMost = f.TopMost;
+                if (owner == null) d.StartPosition = FormStartPosition.CenterScreen;
+                return owner != null ? d.ShowDialog(owner) : d.ShowDialog();
+            }
+        }
+
+        public static DialogResult ShowConfirm(IWin32Window owner, string text, string title, string confirmLabel, string cancelLabel, bool confirmIsPrimary = false, float scale = 0)
+        {
+            if (TestHandler != null) return TestHandler(text, title, MessageBoxButtons.OKCancel);
+            float sc = scale > 0.25f ? scale : owner is Control oc && oc.IsHandleCreated ? Dpi.ForWindow(oc.Handle) : Dpi.Primary;
+            using (var d = new BlendDialog(sc, text, title, MessageBoxButtons.OKCancel, confirmLabel, cancelLabel, confirmIsPrimary))
             {
                 if (owner is Form f) d.TopMost = f.TopMost;
                 if (owner == null) d.StartPosition = FormStartPosition.CenterScreen;

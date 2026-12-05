@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -16,12 +18,19 @@ namespace Blend
         CancellationTokenSource streamCts;
         Toast streamToast;
         TorrInfo activeTorrent;
+        StreamDownloader streamDownloader;
+        TopProgressStrip topProgressWin;
+        bool forceExitFromCommand;
 
         public bool IsStream { get; private set; }
         public string CurrentDisplayName { get; private set; }
         public string CurrentStreamHash { get; private set; }
         public int CurrentStreamFileId { get; private set; }
         public Toast StreamToastForTest => streamToast;
+        public StreamDownloader StreamDownloaderForTest => streamDownloader;
+        public bool IsStreamDownloadActive => streamDownloader != null && streamDownloader.IsActive;
+        public Func<StreamDownloader> StreamDownloaderFactory { get; set; }
+        public Action<string> OpenSavedFolderOverride { get; set; }
 
         string EffectiveNamePath => IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? CurrentDisplayName : player?.State.Path;
         string EffectiveResumeKey => IsStream ? ResumeStore.StreamKey(CurrentStreamHash, CurrentStreamFileId) : player?.State.Path;
@@ -76,6 +85,7 @@ namespace Blend
         {
             CancelAndDispose(ref streamCts);
             HideStreamStatus();
+            CancelAndClearStreamDownload();
             string oldHash = CurrentStreamHash;
             IsStream = false;
             CurrentDisplayName = null;
@@ -99,7 +109,7 @@ namespace Blend
             OpenInternal(streamUrl, isStreamLoad: true);
         }
 
-        public void OpenDirectStream(string url, string displayName)
+        public void OpenDirectStream(string url, string displayName, bool downloadAndSave = false, long knownSizeBytes = 0, string suggestedFileName = null)
         {
             if (closing || string.IsNullOrWhiteSpace(url)) return;
             if (!st.Streaming)
@@ -116,9 +126,15 @@ namespace Blend
             CurrentStreamFileId = 0;
             ApplyMpvStreamOptions(true);
             OpenInternal(url.Trim(), isStreamLoad: true);
+            if (downloadAndSave)
+            {
+                string saveName = !string.IsNullOrWhiteSpace(suggestedFileName) ? suggestedFileName : CurrentDisplayName;
+                StartStreamDownload(url.Trim(), saveName, knownSizeBytes);
+            }
         }
 
-        public async Task OpenTorrentAsync(string magnetOrPath, int? preferredFileId = null, string displayTitleOverride = null)
+        public async Task OpenTorrentAsync(string magnetOrPath, int? preferredFileId = null, string displayTitleOverride = null,
+            bool downloadAndSave = false, string suggestedFileName = null)
         {
             if (closing || string.IsNullOrWhiteSpace(magnetOrPath)) return;
             if (!st.Streaming)
@@ -181,6 +197,14 @@ namespace Blend
                 string url = torrEngine.GetStreamUrl(info.Hash, pick.Id, pick.FileName);
                 string displayName = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : pick.FileName;
                 StartStreamEpisode(url, displayName, info.Hash, pick.Id, pack);
+                if (downloadAndSave)
+                {
+                    string ext = Path.GetExtension(pick.FileName ?? "");
+                    string saveName = !string.IsNullOrWhiteSpace(displayTitleOverride)
+                        ? displayTitleOverride.Trim() + (string.IsNullOrWhiteSpace(ext) ? ".mkv" : ext)
+                        : (!string.IsNullOrWhiteSpace(pick.FileName) ? pick.FileName : suggestedFileName);
+                    StartStreamDownload(url, saveName, pick.Length);
+                }
 
                 _ = PollStreamBufferingAsync(info.Hash, cts);
             }
@@ -262,11 +286,152 @@ namespace Blend
                 f.StreamPickSelected += pick =>
                 {
                     if (pick == null || string.IsNullOrWhiteSpace(pick.Url)) return;
-                    if (pick.IsDirectHttp) OpenDirectStream(pick.Url, pick.DisplayTitle);
-                    else _ = OpenTorrentAsync(pick.Url, pick.PreferredFileId, pick.DisplayTitle);
+                    if (pick.IsDirectHttp)
+                        OpenDirectStream(pick.Url, pick.DisplayTitle, pick.DownloadAndSave, pick.KnownSizeBytes, pick.SuggestedFileName);
+                    else
+                        _ = OpenTorrentAsync(pick.Url, pick.PreferredFileId, pick.DisplayTitle, pick.DownloadAndSave, pick.SuggestedFileName);
                 };
                 WithDialog(() => f.ShowDialog(this));
             }
+        }
+
+        public void StartStreamDownload(string url, string suggestedFileName, long knownTotalBytes = 0)
+        {
+            if (closing || string.IsNullOrWhiteSpace(url)) return;
+            CancelAndClearStreamDownload();
+
+            var dl = StreamDownloaderFactory != null ? StreamDownloaderFactory() : new StreamDownloader();
+            streamDownloader = dl;
+            top?.SetDownloadState(StreamDownloadStatus.Downloading, 0, 0, null);
+            SyncTopProgressStrip();
+
+            dl.ProgressChanged += p =>
+            {
+                if (closing || IsDisposed) return;
+                void Apply()
+                {
+                    if (closing || IsDisposed || streamDownloader != dl) return;
+                    if (p.Status == StreamDownloadStatus.Downloading)
+                    {
+                        top?.SetDownloadState(StreamDownloadStatus.Downloading, p.Percent, p.BytesPerSec, null);
+                        topProgressWin?.SetProgress(p.Percent);
+                        SyncTopProgressStrip();
+                    }
+                    else if (p.Status == StreamDownloadStatus.Completed)
+                    {
+                        top?.SetDownloadState(StreamDownloadStatus.Completed, 100, 0, p.SavedFilePath);
+                        SyncTopProgressStrip();
+                    }
+                    else if (p.Status == StreamDownloadStatus.Cancelled)
+                    {
+                        top?.ClearDownloadState();
+                        SyncTopProgressStrip();
+                    }
+                    else if (p.Status == StreamDownloadStatus.Failed)
+                    {
+                        top?.ClearDownloadState();
+                        SyncTopProgressStrip();
+                        if (!string.IsNullOrWhiteSpace(p.ErrorMessage))
+                            ShowToast("Download stopped: " + Short(new Exception(p.ErrorMessage)));
+                    }
+                }
+
+                if (IsHandleCreated && InvokeRequired)
+                {
+                    try { BeginInvoke((Action)Apply); } catch { }
+                }
+                else
+                {
+                    Apply();
+                }
+            };
+
+            _ = dl.StartAsync(url, st.EffectiveStreamDownloadDir, suggestedFileName, knownTotalBytes);
+        }
+
+        public void CancelStreamDownloadOnly()
+        {
+            if (streamDownloader == null) return;
+            var dl = streamDownloader;
+            streamDownloader = null;
+            Log.Safe(() => dl.Cancel());
+            top?.ClearDownloadState();
+            SyncTopProgressStrip();
+            ShowToast("Download cancelled (keeps playing)");
+        }
+
+        void CancelAndClearStreamDownload(bool waitForCleanup = false)
+        {
+            var dl = streamDownloader;
+            streamDownloader = null;
+            if (dl != null)
+            {
+                if (waitForCleanup) Log.Safe(() => dl.Dispose());
+                else Log.Safe(() => dl.Cancel());
+            }
+            top?.ClearDownloadState();
+            SyncTopProgressStrip();
+        }
+
+        void OpenSavedStreamInExplorer()
+        {
+            string saved = top?.DownloadSavedPath ?? streamDownloader?.SavedFilePath;
+            if (string.IsNullOrWhiteSpace(saved)) return;
+            if (OpenSavedFolderOverride != null)
+            {
+                OpenSavedFolderOverride(saved);
+                return;
+            }
+            Log.Safe(() =>
+            {
+                if (File.Exists(saved))
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + saved + "\"") { UseShellExecute = true });
+                }
+                else
+                {
+                    string dir = Path.GetDirectoryName(saved);
+                    if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
+                }
+            });
+        }
+
+        void SyncTopProgressStrip()
+        {
+            if (closing || !overlaysReady || !IsHandleCreated) return;
+            bool showStrip = IsStreamDownloadActive && !topWin.Wanted && !modal && !setupShowing && WindowState != FormWindowState.Minimized;
+            if (showStrip)
+            {
+                if (topProgressWin == null || topProgressWin.IsDisposed)
+                    topProgressWin = new TopProgressStrip();
+                var screenClient = RectangleToScreen(ClientRectangle);
+                var stripRect = new Rectangle(screenClient.X, screenClient.Y, screenClient.Width, Math.Max(2, S(2)));
+                if (topProgressWin.Bounds != stripRect) topProgressWin.Bounds = stripRect;
+                topProgressWin.SetProgress(streamDownloader?.Percent ?? 0);
+                topProgressWin.SetShown(this, true);
+            }
+            else if (topProgressWin != null && !topProgressWin.IsDisposed)
+            {
+                topProgressWin.SetShown(this, false);
+            }
+        }
+
+        bool ConfirmCloseWithActiveDownload()
+        {
+            if (forceExitFromCommand || !IsStreamDownloadActive) return true;
+            int pct = (int)Math.Round(Math.Max(0, Math.Min(100, streamDownloader?.Percent ?? 0)));
+            string msg = "Download still in progress (" + pct.ToString(CultureInfo.InvariantCulture) + "%). Close Blend and cancel it?";
+            DialogResult res = WithDialog(() =>
+                BlendDialog.ShowConfirm(this, msg, "Blend", "Close & Cancel", "Cancel", confirmIsPrimary: false, scale: s));
+            // If it finished while the dialog was open, allow closing cleanly
+            return !IsStreamDownloadActive || res == DialogResult.OK;
+        }
+
+        public void TriggerExitCommandForTest()
+        {
+            forceExitFromCommand = true;
+            Close();
         }
 
         void StopTorrEngineForSettings()
@@ -281,6 +446,9 @@ namespace Blend
         {
             CancelAndDispose(ref streamCts);
             streamToast?.Dismiss();
+            CancelAndClearStreamDownload(waitForCleanup: true);
+            Log.Safe(() => topProgressWin?.Dispose());
+            topProgressWin = null;
             Log.Safe(() => torrEngine?.Dispose());
             torrEngine = null;
         }

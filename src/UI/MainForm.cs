@@ -711,6 +711,7 @@ namespace Blend
             pendingSpeed = null;
             autoSkip.Disarm();
             CancelSubSync();                 // a sync for the old video is no use now
+            CancelAndClearStreamDownload();
             skipToast.Dismiss();
             // per-video tweaks start fresh, track picks included
             player.Set("aid", "auto");
@@ -1149,6 +1150,8 @@ namespace Blend
         {
             top.PinToggle += () => { if (PopupMenu.ShouldSwallowTrigger(top, "pin")) return; SetPin(!st.KeepOnTop, !st.KeepOnTop); };
             top.PinMenu += OpenPinMenu;
+            top.DownloadCancel += CancelStreamDownloadOnly;
+            top.DownloadOpenFolder += OpenSavedStreamInExplorer;
             top.CastScreen += OpenCastFlyout;
             top.OpenSettings += ShowSettings;
             top.EditVideo += ToggleEditMode;
@@ -2033,6 +2036,11 @@ namespace Blend
         {
             base.OnFormClosing(e);
             if (e.Cancel) return;
+            if (e.CloseReason == CloseReason.UserClosing && !ConfirmCloseWithActiveDownload())
+            {
+                e.Cancel = true;
+                return;
+            }
             SaveResumeProgress();
             StopShapeAnim();
             shapeAnimTimer?.Dispose();

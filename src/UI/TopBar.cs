@@ -11,18 +11,24 @@ namespace Blend
     sealed class TopBar : Control
     {
         float s;
-        Font fTitle, fIcon, fChrome;
+        Font fTitle, fIcon, fChrome, fPill;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
         readonly HintWindow hint;
         string hover, pressed;
         bool captionDown;
         Point captionOrigin;
+        Rectangle downloadPillRect;
 
         public string Title;                        // null = no video
         public bool Pinned, Mini, Maximized, Fullscreen, StopAfterCurrent;
         public bool ShowEdit = true;                // the film button beside Settings
+        public StreamDownloadStatus DownloadStatus = StreamDownloadStatus.Idle;
+        public double DownloadPercent;
+        public double DownloadBytesPerSec;
+        public string DownloadSavedPath;
 
         public event Action PinToggle, CastScreen, EditVideo, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
+        public event Action DownloadCancel, DownloadOpenFolder;
         public event Action<Rectangle> PinMenu;
         public event Action<int> SizeMove;          // a WM_NCHITTEST code: caption drag or a top resize edge
         public event Action<Point> SystemMenu;      // right-click on empty space: screen coords
@@ -39,10 +45,32 @@ namespace Blend
 
         void BuildFonts()
         {
-            fTitle?.Dispose(); fIcon?.Dispose(); fChrome?.Dispose();
+            fTitle?.Dispose(); fIcon?.Dispose(); fChrome?.Dispose(); fPill?.Dispose();
             fTitle = Theme.UiSemi(9.5f, s);
             fIcon = Theme.Icons(12f, s);
             fChrome = Theme.Icons(7.5f, s);
+            fPill = Theme.UiSemi(8.25f, s);
+        }
+
+        public void SetDownloadState(StreamDownloadStatus status, double percent, double bytesPerSec, string savedPath = null)
+        {
+            DownloadStatus = status;
+            DownloadPercent = Math.Max(0, Math.Min(100, percent));
+            DownloadBytesPerSec = Math.Max(0, bytesPerSec);
+            DownloadSavedPath = savedPath;
+            Invalidate();
+        }
+
+        public void ClearDownloadState()
+        {
+            if (DownloadStatus == StreamDownloadStatus.Idle && DownloadSavedPath == null) return;
+            DownloadStatus = StreamDownloadStatus.Idle;
+            DownloadPercent = 0;
+            DownloadBytesPerSec = 0;
+            DownloadSavedPath = null;
+            if (hover == "dl:cancel" || hover == "dl:open") { hover = null; hint.Cancel(); }
+            if (pressed == "dl:cancel" || pressed == "dl:open") pressed = null;
+            Invalidate();
         }
 
         public void SetScale(float scale)
@@ -63,6 +91,7 @@ namespace Blend
         void DoLayout()
         {
             hits.Clear();
+            downloadPillRect = Rectangle.Empty;
             int w = S(46), r = Width;
             r -= w; hits["close"] = new Rectangle(r, 0, w, Height);
             if (!Mini) { r -= w; hits["max"] = new Rectangle(r, 0, w, Height); }
@@ -72,9 +101,58 @@ namespace Blend
             if (ShowEdit) { r -= S(2) + b; hits["edit"] = new Rectangle(r, y, b, b); }
             r -= S(2) + b; hits["cast"] = new Rectangle(r, y, b, b);
             r -= S(2) + b; hits["pin"] = new Rectangle(r, y, b, b);
+
+            int pillRightLimit = hits["pin"].X - S(8);
+            int minTitleRight = S(44) + S(44);
+            int availW = pillRightLimit - minTitleRight;
+            int pillH = S(24);
+            int pillY = (Height - pillH) / 2;
+            const TextFormatFlags MeasureFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+
+            if (DownloadStatus == StreamDownloadStatus.Downloading && availW >= S(84))
+            {
+                string txt = StreamDownloader.FormatPillText(DownloadPercent, DownloadBytesPerSec);
+                int textW = TextRenderer.MeasureText(txt, fPill, Size.Empty, MeasureFlags).Width;
+                int iconW = S(12), cancelSz = S(18);
+                int pillW = S(9) + iconW + S(6) + textW + S(5) + cancelSz + S(4);
+                if (pillW > availW)
+                {
+                    txt = ((int)Math.Round(Math.Max(0, Math.Min(100, DownloadPercent)))).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%";
+                    textW = TextRenderer.MeasureText(txt, fPill, Size.Empty, MeasureFlags).Width;
+                    pillW = S(9) + iconW + S(6) + textW + S(5) + cancelSz + S(4);
+                }
+                if (pillW <= availW)
+                {
+                    downloadPillRect = new Rectangle(pillRightLimit - pillW, pillY, pillW, pillH);
+                    hits["dl:cancel"] = new Rectangle(downloadPillRect.Right - S(4) - cancelSz, pillY + (pillH - cancelSz) / 2, cancelSz, cancelSz);
+                }
+            }
+            else if (DownloadStatus == StreamDownloadStatus.Completed && availW >= S(84))
+            {
+                string txt = "Saved · Open";
+                int textW = TextRenderer.MeasureText(txt, fPill, Size.Empty, MeasureFlags).Width;
+                int iconW = S(12);
+                int pillW = S(10) + iconW + S(6) + textW + S(10);
+                if (pillW <= availW)
+                {
+                    downloadPillRect = new Rectangle(pillRightLimit - pillW, pillY, pillW, pillH);
+                    hits["dl:open"] = downloadPillRect;
+                }
+            }
         }
 
-        public Rectangle TitleRect { get { DoLayout(); int x = S(44); return new Rectangle(x, 0, Math.Max(0, hits["pin"].X - S(8) - x), Height); } }
+        public Rectangle DownloadPillRect { get { DoLayout(); return downloadPillRect; } }
+
+        public Rectangle TitleRect
+        {
+            get
+            {
+                DoLayout();
+                int x = S(44);
+                int rightBound = !downloadPillRect.IsEmpty ? downloadPillRect.X - S(8) : hits["pin"].X - S(8);
+                return new Rectangle(x, 0, Math.Max(0, rightBound - x), Height);
+            }
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -88,22 +166,40 @@ namespace Blend
                 using (var p = new Pen(Theme.Hairline)) g.DrawLine(p, 0, Height - 1, Width, Height - 1);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
             }
+            if (DownloadStatus == StreamDownloadStatus.Downloading && Width > 0)
+            {
+                int stripH = Math.Max(2, S(2));
+                g.SmoothingMode = SmoothingMode.None;
+                using (var track = new SolidBrush(Color.FromArgb(36, Theme.Accent)))
+                    g.FillRectangle(track, 0, 0, Width, stripH);
+                double frac = Math.Max(0, Math.Min(100, DownloadPercent)) / 100.0;
+                int fillW = frac > 0 ? Math.Max(Math.Max(2, S(3)), (int)Math.Round(Width * frac)) : 0;
+                if (fillW > 0)
+                {
+                    using (var fill = new SolidBrush(Theme.Accent))
+                        g.FillRectangle(fill, 0, 0, Math.Min(Width, fillW), stripH);
+                }
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+            }
             int logo = S(22);
             Logo.Draw(g, new RectangleF(S(12), (Height - logo) / 2f, logo, logo));
             var tr = TitleRect;
             if (StopAfterCurrent && tr.Width > S(110))
             {
-                using (var fPill = Theme.UiSemi(8f, s))
+                using (var fPillStop = Theme.UiSemi(8f, s))
                 {
                     string pillText = "Stop after";
-                    int pw = TextRenderer.MeasureText(pillText, fPill, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(16);
+                    int pw = TextRenderer.MeasureText(pillText, fPillStop, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(16);
                     var pill = new Rectangle(tr.Right - pw, (Height - S(22)) / 2, pw, S(22));
                     Theme.Fill(g, pill, Theme.AccentSoft, pill.Height / 2f);
-                    TextRenderer.DrawText(g, pillText, fPill, pill, Theme.Accent, Ux.C);
+                    TextRenderer.DrawText(g, pillText, fPillStop, pill, Theme.Accent, Ux.C);
                     tr = new Rectangle(tr.X, tr.Y, Math.Max(0, tr.Width - pw - S(8)), tr.Height);
                 }
             }
             TextRenderer.DrawText(g, Title ?? "Blend", fTitle, tr, Title == null ? Theme.Sub : Theme.Text, Ux.L);
+
+            if (!downloadPillRect.IsEmpty)
+                DrawDownloadPill(g, downloadPillRect);
 
             // Pin: Pour / Pulp's button. Off = dim icon, on = accent fill with a dark icon
             var pr = hits["pin"];
@@ -131,6 +227,111 @@ namespace Blend
             Chrome(g, "min", Theme.GMinimize);
             if (hits.ContainsKey("max")) Chrome(g, "max", Fullscreen ? Theme.GExitFull : Maximized ? Theme.GRestore : Theme.GMaximize);
             Chrome(g, "close", Theme.GClose);
+        }
+
+        void DrawDownloadPill(Graphics g, Rectangle pill)
+        {
+            float rad = pill.Height / 2f;
+            var edgeRect = new RectangleF(pill.X + 0.5f, pill.Y + 0.5f, pill.Width - 1f, pill.Height - 1f);
+
+            if (DownloadStatus == StreamDownloadStatus.Downloading)
+            {
+                Theme.Fill(g, pill, Theme.Card, rad);
+                Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                Theme.Stroke(g, edgeRect, border, rad, Math.Max(1, s));
+
+                int iconSz = S(12);
+                var iconBox = new Rectangle(pill.X + S(9), pill.Y + (pill.Height - iconSz) / 2, iconSz, iconSz);
+                DrawTinyDownloadIcon(g, iconBox, Theme.Accent);
+
+                Rectangle cancelRect = hits.TryGetValue("dl:cancel", out var cr) ? cr : Rectangle.Empty;
+                int textX = iconBox.Right + S(6);
+                int textW = Math.Max(0, (cancelRect.IsEmpty ? pill.Right - S(8) : cancelRect.X - S(4)) - textX);
+                string fullTxt = StreamDownloader.FormatPillText(DownloadPercent, DownloadBytesPerSec);
+                int fullW = TextRenderer.MeasureText(fullTxt, fPill, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+                string shownTxt = fullW <= textW + S(2)
+                    ? fullTxt
+                    : ((int)Math.Round(Math.Max(0, Math.Min(100, DownloadPercent)))).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%";
+                TextRenderer.DrawText(g, shownTxt, fPill, new Rectangle(textX, pill.Y, textW, pill.Height), Theme.Text, Ux.L);
+
+                if (!cancelRect.IsEmpty)
+                {
+                    bool hot = hover == "dl:cancel" || pressed == "dl:cancel";
+                    if (hot)
+                        Theme.Fill(g, cancelRect, pressed == "dl:cancel" ? Theme.CardHover : Theme.CardHi, cancelRect.Height / 2f);
+                    float cx = cancelRect.X + cancelRect.Width / 2f, cy = cancelRect.Y + cancelRect.Height / 2f, d = 3.1f * s;
+                    var stState = g.Save();
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    using (var pen = new Pen(hot ? Theme.Text : Theme.Sub, Math.Max(1.2f, 1.35f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
+                        g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
+                    }
+                    g.Restore(stState);
+                }
+            }
+            else if (DownloadStatus == StreamDownloadStatus.Completed)
+            {
+                bool hot = hover == "dl:open" || pressed == "dl:open";
+                Color bg = pressed == "dl:open" ? Color.FromArgb(74, Theme.Accent)
+                    : hot ? Color.FromArgb(56, Theme.Accent) : Theme.AccentSoft;
+                Theme.Fill(g, pill, bg, rad);
+                Theme.Stroke(g, edgeRect, Theme.Accent, rad, Math.Max(1, s));
+
+                int iconSz = S(12);
+                var iconBox = new Rectangle(pill.X + S(10), pill.Y + (pill.Height - iconSz) / 2, iconSz, iconSz);
+                DrawTinyFolderCheckIcon(g, iconBox, Theme.Accent);
+
+                int textX = iconBox.Right + S(6);
+                int textW = Math.Max(0, pill.Right - S(8) - textX);
+                TextRenderer.DrawText(g, "Saved · Open", fPill, new Rectangle(textX, pill.Y, textW, pill.Height), Theme.Accent, Ux.L);
+            }
+        }
+
+        void DrawTinyDownloadIcon(Graphics g, Rectangle box, Color c)
+        {
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using (var pen = new Pen(c, Math.Max(1.2f, 1.3f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                g.DrawLine(pen, cx, cy - 4.4f * s, cx, cy + 1.5f * s);
+                g.DrawLine(pen, cx - 2.6f * s, cy - 0.9f * s, cx, cy + 1.7f * s);
+                g.DrawLine(pen, cx + 2.6f * s, cy - 0.9f * s, cx, cy + 1.7f * s);
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(cx - 4.6f * s, cy + 1.8f * s),
+                    new PointF(cx - 4.6f * s, cy + 4.3f * s),
+                    new PointF(cx + 4.6f * s, cy + 4.3f * s),
+                    new PointF(cx + 4.6f * s, cy + 1.8f * s),
+                });
+            }
+            g.Restore(state);
+        }
+
+        void DrawTinyFolderCheckIcon(Graphics g, Rectangle box, Color c)
+        {
+            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+            float l = cx - 5.2f * s, r = cx + 5.2f * s, t = cy - 4.2f * s, b = cy + 4.2f * s;
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using (var pen = new Pen(c, Math.Max(1.2f, 1.3f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(l, b),
+                    new PointF(l, t),
+                    new PointF(l + 3.8f * s, t),
+                    new PointF(l + 5.0f * s, t + 1.6f * s),
+                    new PointF(r, t + 1.6f * s),
+                    new PointF(r, b),
+                    new PointF(l, b),
+                });
+            }
+            g.Restore(state);
         }
 
         // crisp cast screen icon: open rounded screen frame with broadcast arcs in the bottom-left corner
@@ -212,6 +413,8 @@ namespace Blend
             switch (key)
             {
                 case "pin": return Pinned ? (Mini ? "Leave the mini-player" : "Stop keeping on top") : "Mini-player, stays on top (right-click for more)";
+                case "dl:cancel": return "Cancel download (keeps playing)";
+                case "dl:open": return "Show saved file in Explorer";
                 case "cast": return "Cast screen (Win+K)";
                 case "edit": return "Edit video";
                 case "settings": return "Settings";
@@ -304,6 +507,8 @@ namespace Blend
             switch (was)
             {
                 case "pin": PinToggle?.Invoke(); break;
+                case "dl:cancel": DownloadCancel?.Invoke(); break;
+                case "dl:open": DownloadOpenFolder?.Invoke(); break;
                 case "cast": CastScreen?.Invoke(); break;
                 case "edit": EditVideo?.Invoke(); break;
                 case "settings": OpenSettings?.Invoke(); break;
@@ -329,6 +534,8 @@ namespace Blend
             switch (key)
             {
                 case "pin": PinToggle?.Invoke(); break;
+                case "dl:cancel": DownloadCancel?.Invoke(); break;
+                case "dl:open": DownloadOpenFolder?.Invoke(); break;
                 case "cast": CastScreen?.Invoke(); break;
                 case "edit": EditVideo?.Invoke(); break;
                 case "settings": OpenSettings?.Invoke(); break;
@@ -340,7 +547,7 @@ namespace Blend
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { hint.Dispose(); fTitle.Dispose(); fIcon.Dispose(); fChrome.Dispose(); }
+            if (disposing) { hint.Dispose(); fTitle.Dispose(); fIcon.Dispose(); fChrome.Dispose(); fPill.Dispose(); }
             base.Dispose(disposing);
         }
     }

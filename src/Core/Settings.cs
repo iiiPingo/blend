@@ -92,6 +92,11 @@ namespace Blend
         public const int MinStreamCacheMb = 64, MaxStreamCacheMb = 5120, DefaultStreamCacheMb = 256;
         public static readonly int[] StreamCachePresets = { 64, 128, 256, 512, 1024, 2048, 5120 };
         public int StreamCacheMb = DefaultStreamCacheMb; // streamcache=64..5120 (MB): TorrServer RAM cache size
+        public string StreamDownloadDir = "";            // streamdownloaddir: empty = %USERPROFILE%\Downloads\Blend
+        public static string DefaultStreamDownloadDir =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Blend");
+        public string EffectiveStreamDownloadDir =>
+            !string.IsNullOrWhiteSpace(StreamDownloadDir) ? StreamDownloadDir.Trim() : DefaultStreamDownloadDir;
 
         public static int ClampStreamCacheMb(int mb) => Math.Max(MinStreamCacheMb, Math.Min(MaxStreamCacheMb, mb));
 
@@ -229,6 +234,7 @@ namespace Blend
                         case "nyaaurl": s.NyaaUrl = v; break;
                         case "stremioaddons": s.StremioAddons = ParseStremioAddons(v); break;
                         case "streamcache": if (int.TryParse(v, out int sc)) s.StreamCacheMb = sc; break;
+                        case "streamdownloaddir": s.StreamDownloadDir = v; break;
                         case "streamwindow": s.StreamWindow = Rect(v); break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
                         case "mini": s.Mini = v == "1"; break;
@@ -385,6 +391,7 @@ namespace Blend
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
             if (!StreamWindow.IsEmpty) m["streamwindow"] = Rect(StreamWindow);
             if (!string.IsNullOrWhiteSpace(NyaaUrl)) m["nyaaurl"] = NyaaUrl.Trim();
+            if (!string.IsNullOrWhiteSpace(StreamDownloadDir)) m["streamdownloaddir"] = StreamDownloadDir.Trim();
             string addonsJoined = SerializeStremioAddons(StremioAddons);
             if (!string.IsNullOrEmpty(addonsJoined)) m["stremioaddons"] = addonsJoined;
             if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) m["barhide"] = HideDelay.ToString("0.###", CultureInfo.InvariantCulture);
@@ -407,7 +414,7 @@ namespace Blend
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "stremioaddons", "streamcache", "streamwindow", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

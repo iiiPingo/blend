@@ -1,11 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 
 namespace Blend
 {
@@ -640,6 +645,145 @@ namespace Blend
             Eq(0, StremioClient.ParseCatalog("{broken").Count, "malformed catalog JSON returns empty safely");
             Ok(StremioClient.ParseSeriesMeta("{broken") == null, "malformed meta JSON returns null safely");
             Eq(0, StremioClient.ParseStreams("{broken").Count, "malformed streams JSON returns empty safely");
+
+            // 12. StreamDownloader pure helpers: SanitizeFileName, InferExtension, ResolveUniquePath, FormatSpeed, Percent
+            Eq("Inception (2010).mkv", StreamDownloader.SanitizeFileName("Inception: (2010)?*.mkv", ".mp4"),
+                "SanitizeFileName strips invalid Windows chars and preserves valid .mkv extension");
+            Eq("Breaking Bad - S01E01.mp4", StreamDownloader.SanitizeFileName("Breaking Bad - S01E01", ".mp4"),
+                "SanitizeFileName appends fallback extension when missing");
+            Eq("CON_.mkv", StreamDownloader.SanitizeFileName("CON", ".mkv"),
+                "SanitizeFileName escapes reserved Windows device names");
+            Eq("Blend Stream.mkv", StreamDownloader.SanitizeFileName("   :::...   ", ".mkv"),
+                "SanitizeFileName falls back cleanly when input has only invalid chars");
+            Eq("Episode 01.mkv", StreamDownloader.SanitizeFileName("Season 1/Episode 01.mkv", ".mp4"),
+                "SanitizeFileName strips directory separators");
+            Eq(".mp4", StreamDownloader.InferExtension("https://debrid.example.com/dl/movie.mp4?token=abc"),
+                "InferExtension reads extension before query string");
+            Eq(".mkv", StreamDownloader.InferExtension("https://debrid.example.com/stream/1234", "video/x-matroska"),
+                "InferExtension falls back to Content-Type");
+
+            string uniqDir = Path.Combine(sandbox, "dl-unique");
+            Directory.CreateDirectory(uniqDir);
+            string pFirst = StreamDownloader.ResolveUniquePath(uniqDir, "Movie.mkv");
+            Eq(Path.Combine(uniqDir, "Movie.mkv"), pFirst, "ResolveUniquePath returns base path when unused");
+            File.WriteAllBytes(pFirst, new byte[] { 1 });
+            string pSecond = StreamDownloader.ResolveUniquePath(uniqDir, "Movie.mkv");
+            Eq(Path.Combine(uniqDir, "Movie (2).mkv"), pSecond, "ResolveUniquePath appends (2) on collision");
+            File.WriteAllBytes(pSecond + ".part", new byte[] { 2 });
+            string pThird = StreamDownloader.ResolveUniquePath(uniqDir, "Movie.mkv");
+            Eq(Path.Combine(uniqDir, "Movie (3).mkv"), pThird, "ResolveUniquePath avoids in-progress .part collision too");
+
+            Eq("6.2 MB/s", StreamDownloader.FormatSpeed(6.2 * 1024 * 1024), "StreamDownloader.FormatSpeed formats MB/s");
+            Eq("512 KB/s", StreamDownloader.FormatSpeed(512 * 1024), "StreamDownloader.FormatSpeed formats KB/s");
+            Eq(0.0, StreamDownloader.ComputePercent(100, 0), "ComputePercent returns 0 when total unknown");
+            Eq(50.0, StreamDownloader.ComputePercent(500, 1000), "ComputePercent calculates 50%");
+            Eq(100.0, StreamDownloader.ComputePercent(1200, 1000), "ComputePercent clamps at 100%");
+            Eq("42% · 6.2 MB/s", StreamDownloader.FormatPillText(42.1, 6.2 * 1024 * 1024), "FormatPillText formats percent and speed");
+            Eq("42%", StreamDownloader.FormatPillText(42.1, 0), "FormatPillText omits speed when zero");
+
+            // StreamDownloadDir setting default & round-trip
+            Ok(defSt.EffectiveStreamDownloadDir.EndsWith(Path.Combine("Downloads", "Blend"), StringComparison.OrdinalIgnoreCase),
+                "EffectiveStreamDownloadDir defaults to %USERPROFILE%\\Downloads\\Blend");
+            string sfDl = Path.Combine(sandbox, "stream-dl-dir.ini");
+            var stDl1 = new Settings { StreamDownloadDir = Path.Combine(sandbox, "CustomStreamSaves") };
+            stDl1.Save(sfDl);
+            var stDl2 = Settings.Load(sfDl);
+            Eq(Path.Combine(sandbox, "CustomStreamSaves"), stDl2.StreamDownloadDir, "streamdownloaddir round-trips in settings.ini");
+
+            // 13. StreamDownloader end-to-end: progress, completion, atomic .part rename, unique naming & cancellation cleanup
+            string dlOutDir = Path.Combine(sandbox, "stream-dl-out", "nested");
+            byte[] payload = new byte[192 * 1024];
+            for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 31 + 7);
+
+            var progressEvents = new List<StreamDownloadProgress>();
+            var handlerOk = new FakeStreamHttpHandler(payload, chunkSize: 16 * 1024, chunkDelayMs: 35, includeContentLength: true);
+            using (var dl = new StreamDownloader(handlerOk))
+            {
+                dl.ProgressChanged += p => { lock (progressEvents) progressEvents.Add(p); };
+                string saved = dl.StartAsync("http://127.0.0.1:8090/stream/Frieren.mkv?link=h&index=1&play",
+                    dlOutDir, "Frieren - 01 (1080p)", knownTotalBytes: payload.Length).GetAwaiter().GetResult();
+
+                Ok(Directory.Exists(dlOutDir), "StreamDownloader auto-creates missing download folder");
+                Eq(Path.Combine(dlOutDir, "Frieren - 01 (1080p).mkv"), saved, "StreamDownloader saves sanitized .mkv path");
+                Eq(saved, dl.SavedFilePath, "SavedFilePath exposed on completion");
+                Ok(dl.IsCompleted && !dl.IsActive, "status is Completed and not active");
+                Eq(100.0, dl.Percent, "percent reaches 100 on completion");
+                Ok(File.Exists(saved), "final saved file exists on disk");
+                Ok(!File.Exists(saved + ".part"), "no leftover .part file after atomic rename");
+                Ok(File.ReadAllBytes(saved).SequenceEqual(payload), "saved file matches streamed bytes exactly");
+                Ok(progressEvents.Any(p => p.Status == StreamDownloadStatus.Downloading) &&
+                   progressEvents.Last().Status == StreamDownloadStatus.Completed,
+                   "emits Downloading progress followed by Completed");
+
+                // Downloading same title again avoids overwrite with (2)
+                string saved2 = dl.StartAsync("http://127.0.0.1:8090/stream/Frieren.mkv?link=h&index=1&play",
+                    dlOutDir, "Frieren - 01 (1080p)", knownTotalBytes: payload.Length).GetAwaiter().GetResult();
+                Eq(Path.Combine(dlOutDir, "Frieren - 01 (1080p) (2).mkv"), saved2, "second save creates (2) without overwriting");
+                Ok(File.Exists(saved) && File.Exists(saved2), "both saved files exist cleanly");
+            }
+
+            // Cancellation cleanup: .part file is created mid-download and deleted cleanly on Cancel()
+            string cancelDir = Path.Combine(sandbox, "stream-dl-cancel");
+            var firstChunkWritten = new ManualResetEventSlim(false);
+            var handlerSlow = new FakeStreamHttpHandler(payload, chunkSize: 16 * 1024, chunkDelayMs: 60, includeContentLength: true,
+                onChunkSent: n => { if (n >= 1) firstChunkWritten.Set(); });
+            using (var dlCancel = new StreamDownloader(handlerSlow))
+            {
+                var task = dlCancel.StartAsync("http://127.0.0.1:8090/stream/CancelMe.mkv", cancelDir, "CancelMe.mkv", payload.Length);
+                Ok(firstChunkWritten.Wait(3000), "slow download streams initial chunks");
+                Thread.Sleep(50);
+                string partPath = dlCancel.PartFilePath;
+                Ok(!string.IsNullOrEmpty(partPath) && File.Exists(partPath), ".part file exists while downloading");
+                dlCancel.Cancel();
+                Ok(!dlCancel.IsActive, "IsActive turns false immediately on Cancel()");
+                string result = task.GetAwaiter().GetResult();
+                Ok(result == null, "cancelled download returns null");
+                Eq(StreamDownloadStatus.Cancelled, dlCancel.Status, "status is Cancelled");
+                Ok(!File.Exists(partPath), "incomplete .part file is deleted cleanly on cancel");
+                Ok(!File.Exists(Path.Combine(cancelDir, "CancelMe.mkv")), "no partial final file created on cancel");
+            }
+
+            // 14. TopBar download pill layout & hit-test bounds at 100% and 150% DPI
+            foreach (float dpi in new[] { 1.0f, 1.5f })
+            {
+                using (var tb = new TopBar(dpi) { Width = (int)Math.Round(900 * dpi), Title = "[SubsPlease] Frieren - 28 (1080p).mkv" })
+                {
+                    Ok(tb.DownloadPillRect.IsEmpty && !tb.Hits.ContainsKey("dl:cancel") && !tb.Hits.ContainsKey("dl:open"),
+                        "TopBar hides download pill when Idle at " + (int)(dpi * 100) + "% DPI");
+
+                    bool cancelFired = false, openFired = false;
+                    tb.DownloadCancel += () => cancelFired = true;
+                    tb.DownloadOpenFolder += () => openFired = true;
+
+                    tb.SetDownloadState(StreamDownloadStatus.Downloading, 42.3, 6.2 * 1024 * 1024, null);
+                    var pill = tb.DownloadPillRect;
+                    var titleR = tb.TitleRect;
+                    var pinR = tb.Hits["pin"];
+                    Ok(!pill.IsEmpty, "TopBar shows downloading pill at " + (int)(dpi * 100) + "% DPI");
+                    Ok(titleR.Right <= pill.Left, "TitleRect shrinks left of download pill with zero overlap at " + (int)(dpi * 100) + "% DPI");
+                    Ok(pill.Right <= pinR.Left, "download pill sits left of Pin button with zero overlap at " + (int)(dpi * 100) + "% DPI");
+                    Ok(tb.Hits.TryGetValue("dl:cancel", out var cancelR) && pill.Contains(cancelR),
+                        "cancel X hit rect sits inside downloading pill at " + (int)(dpi * 100) + "% DPI");
+                    Eq("Cancel download (keeps playing)", tb.Tip("dl:cancel"), "cancel tooltip text matches");
+                    tb.Press("dl:cancel");
+                    Ok(cancelFired, "pressing dl:cancel fires DownloadCancel");
+
+                    tb.SetDownloadState(StreamDownloadStatus.Completed, 100, 0, @"C:\Downloads\Blend\Frieren.mkv");
+                    var donePill = tb.DownloadPillRect;
+                    var doneTitle = tb.TitleRect;
+                    Ok(!donePill.IsEmpty && doneTitle.Right <= donePill.Left && donePill.Right <= tb.Hits["pin"].Left,
+                        "Saved · Open pill lays out cleanly without overlap at " + (int)(dpi * 100) + "% DPI");
+                    Ok(tb.Hits.TryGetValue("dl:open", out var openR) && openR == donePill,
+                        "dl:open hit rect matches Saved · Open pill at " + (int)(dpi * 100) + "% DPI");
+                    Eq("Show saved file in Explorer", tb.Tip("dl:open"), "Saved · Open tooltip text matches");
+                    tb.Press("dl:open");
+                    Ok(openFired, "pressing dl:open fires DownloadOpenFolder");
+
+                    tb.ClearDownloadState();
+                    Ok(tb.DownloadPillRect.IsEmpty && !tb.Hits.ContainsKey("dl:open"),
+                        "ClearDownloadState hides pill cleanly at " + (int)(dpi * 100) + "% DPI");
+                }
+            }
         }
 
         static void BlendStreamWindow_()
@@ -727,8 +871,32 @@ namespace Blend
                 Pump(60);
                 sf.Page = "streaming";
                 Pump(30);
-                Ok(sf.Hits.ContainsKey("streaming") && sf.Hits.ContainsKey("streamcache"),
-                    "Streaming page has toggle and RAM cache dropdown pill");
+                Ok(sf.Hits.ContainsKey("streaming") && sf.Hits.ContainsKey("streamcache") &&
+                   sf.Hits.ContainsKey("streamdownloaddir:change") && sf.Hits.ContainsKey("streamdownloaddir:open"),
+                    "Streaming page has toggle, RAM cache pill, and Stream download folder Change/Open buttons");
+                string pickedFolder = Path.Combine(sandbox, "PickedStreamDir");
+                string openedFolder = null;
+                var prevPicker = FolderPicker.TestPick;
+                try
+                {
+                    FolderPicker.TestPick = (_, __) => pickedFolder;
+                    sf.OpenFolderOverride = dir => openedFolder = dir;
+                    sf.Press("streamdownloaddir:change");
+                    Eq(pickedFolder, sSet.StreamDownloadDir, "Change button saves picked StreamDownloadDir");
+                    sf.Press("streamdownloaddir:open");
+                    Eq(pickedFolder, openedFolder, "Open button opens effective StreamDownloadDir");
+                }
+                finally { FolderPicker.TestPick = prevPicker; }
+                foreach (var dlKw in new[] { "download", "save", "folder", "stream", "torrent" })
+                {
+                    sf.SearchQuery = dlKw;
+                    Pump(20);
+                    Ok(sf.Hits.ContainsKey("streamdownloaddir:change"),
+                        "Settings search finds Stream download folder for keyword: " + dlKw);
+                }
+                sf.ClearSearch();
+                sf.Page = "streaming";
+                Pump(20);
                 var cacheItems = sf.StreamCachePage();
                 Eq(7, cacheItems.Count, "RAM cache dropdown has all 7 options (64 MB to 5 GB)");
                 Eq("64 MB", cacheItems[0].Text, "first option is 64 MB");
@@ -770,7 +938,172 @@ namespace Blend
                 Ok(sf.Hits.ContainsKey("update:download") && sf.Hits.ContainsKey("update:notes"),
                     "Update available state shows Download & update button and Release notes button");
             }
+
+            // StreamForm Download & Stream row icon buttons + Magnet tab button at 100% and 150% DPI
+            var dlSampleNyaa = new List<NyaaItem>
+            {
+                new NyaaItem { Title = "[SubsPlease] Frieren - 01 (1080p).mkv", Resolution = "1080p", SizeText = "1.4 GiB", Seeders = 180, InfoHash = "0123456789abcdef0123456789abcdef01234567" },
+            };
+            foreach (float dpi in new[] { 1.0f, 1.5f })
+            {
+                using (var sfWin = new StreamForm(dpi, new Settings { Streaming = true, StremioAddons = new List<string> { "https://addon.example.com" } }) { ShowInTaskbar = false, Opacity = 0 })
+                {
+                    sfWin.SetSampleItemsForTest(dlSampleNyaa, "Frieren");
+                    sfWin.Show();
+                    Pump(30);
+                    var dlBtn = sfWin.DownloadButtonRectForTest(0);
+                    Ok(!dlBtn.IsEmpty && dlBtn.Width >= (int)Math.Round(28 * dpi), "Nyaa row has DPI-scaled Download & Stream icon button at " + (int)(dpi * 100) + "% DPI");
+
+                    sfWin.SetTabForTest(StreamTab.Magnet);
+                    Pump(20);
+                    var mHits = sfWin.HitsForTest;
+                    Ok(mHits.ContainsKey("magnet:play") && mHits.ContainsKey("magnet:download") && mHits.ContainsKey("magnet:browse"),
+                        "Magnet tab has Play, Download & Stream, and Browse buttons");
+                    Ok(!mHits["magnet:play"].IntersectsWith(mHits["magnet:download"]) &&
+                       !mHits["magnet:download"].IntersectsWith(mHits["magnet:browse"]),
+                        "Magnet tab buttons do not overlap at " + (int)(dpi * 100) + "% DPI");
+                }
+            }
+
+            // MainForm Download & Stream lifecycle: cancel keeps playing, Saved · Open opens Explorer, close dialog & --exit bypass
+            string mfDir = Path.Combine(sandbox, "mf-stream-dl");
+            byte[] smallPayload = new byte[64 * 1024];
+            for (int i = 0; i < smallPayload.Length; i++) smallPayload[i] = (byte)(i & 0xFF);
+
+            var stMf = new Settings { Streaming = true, StreamCacheMb = 128, StreamDownloadDir = mfDir };
+            var fpMf = new FakePlayer();
+            string explorerOpened = null;
+            using (var mf = new MainForm(stMf, null)
+            {
+                PlayerFactory = _ => fpMf,
+                OpenSavedFolderOverride = p => explorerOpened = p,
+            })
+            {
+                mf.Show();
+                Pump(50);
+
+                // A. Complete download -> Saved · Open pill -> click opens Explorer -> CloseVideo clears pill
+                mf.StreamDownloaderFactory = () => new StreamDownloader(new FakeStreamHttpHandler(smallPayload, 16 * 1024, 15, true));
+                mf.OpenDirectStream("https://debrid.example.com/dl/inception.mkv", "Inception (2010)", downloadAndSave: true, knownSizeBytes: smallPayload.Length);
+                for (int w = 0; w < 40 && mf.TopForTest.DownloadStatus != StreamDownloadStatus.Completed; w++) Pump(40);
+                Eq(StreamDownloadStatus.Completed, mf.TopForTest.DownloadStatus, "MainForm transitions TopBar pill to Completed at 100%");
+                Ok(!string.IsNullOrEmpty(mf.TopForTest.DownloadSavedPath) && File.Exists(mf.TopForTest.DownloadSavedPath),
+                    "Saved file exists on disk when Completed pill shows");
+                mf.TopForTest.Press("dl:open");
+                Eq(mf.TopForTest.DownloadSavedPath, explorerOpened, "clicking Saved · Open triggers Explorer selection for saved file");
+                mf.CloseVideo();
+                Pump(30);
+                Eq(StreamDownloadStatus.Idle, mf.TopForTest.DownloadStatus, "CloseVideo clears Completed pill cleanly");
+
+                // B. Cancel download from TopBar pill -> deletes .part and keeps playback running!
+                var slowReady = new ManualResetEventSlim(false);
+                mf.StreamDownloaderFactory = () => new StreamDownloader(new FakeStreamHttpHandler(smallPayload, 8 * 1024, 120, true, n => { if (n >= 1) slowReady.Set(); }));
+                mf.OpenDirectStream("https://debrid.example.com/dl/keepplaying.mkv", "Keep Playing", downloadAndSave: true, knownSizeBytes: smallPayload.Length);
+                Ok(slowReady.Wait(3000), "active download starts streaming chunks");
+                Pump(40);
+                Ok(mf.IsStreamDownloadActive, "MainForm reports active download");
+                mf.TopForTest.Press("dl:cancel");
+                Pump(60);
+                Ok(!mf.IsStreamDownloadActive && mf.TopForTest.DownloadStatus == StreamDownloadStatus.Idle,
+                    "TopBar cancel X stops download and clears pill");
+                Ok(mf.IsStream && fpMf.State.HasFile, "cancelling download from TopBar pill keeps video playback running");
+
+                // C. User close while downloading prompts confirmation; Cancel keeps Blend open
+                slowReady.Reset();
+                mf.StreamDownloaderFactory = () => new StreamDownloader(new FakeStreamHttpHandler(smallPayload, 4 * 1024, 150, true, n => { if (n >= 1) slowReady.Set(); }));
+                mf.OpenDirectStream("https://debrid.example.com/dl/closeguard.mkv", "Close Guard", downloadAndSave: true, knownSizeBytes: smallPayload.Length);
+                Ok(slowReady.Wait(3000), "close-guard download starts");
+                Pump(40);
+                string dlgText = null;
+                var prevDlg = BlendDialog.TestHandler;
+                try
+                {
+                    BlendDialog.TestHandler = (txt, title, btns) => { dlgText = txt; return DialogResult.Cancel; };
+                    mf.Close();
+                    Pump(40);
+                    Ok(!mf.IsDisposed && mf.Visible, "picking Cancel on active download dialog keeps Blend open");
+                    Ok(dlgText != null && dlgText.Contains("Download still in progress"), "close confirmation shows progress message");
+
+                    // D. --exit command (WM_EXIT) closes cleanly without showing any dialog!
+                    dlgText = null;
+                    BlendDialog.TestHandler = (txt, title, btns) => { dlgText = txt; return DialogResult.Cancel; };
+                    mf.TriggerExitCommandForTest();
+                    Pump(50);
+                    Ok(dlgText == null, "--exit closes Blend cleanly without blocking on confirmation dialog");
+                }
+                finally { BlendDialog.TestHandler = prevDlg; }
+            }
             rpc.Dispose();
+        }
+
+        sealed class FakeStreamHttpHandler : HttpMessageHandler
+        {
+            readonly byte[] data;
+            readonly int chunkSize;
+            readonly int chunkDelayMs;
+            readonly bool includeContentLength;
+            readonly Action<int> onChunkSent;
+
+            public FakeStreamHttpHandler(byte[] data, int chunkSize, int chunkDelayMs, bool includeContentLength, Action<int> onChunkSent = null)
+            {
+                this.data = data;
+                this.chunkSize = Math.Max(1, chunkSize);
+                this.chunkDelayMs = Math.Max(0, chunkDelayMs);
+                this.includeContentLength = includeContentLength;
+                this.onChunkSent = onChunkSent;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new ThrottledMemoryStream(data, chunkSize, chunkDelayMs, onChunkSent)),
+                };
+                resp.Content.Headers.ContentType = new MediaTypeHeaderValue("video/x-matroska");
+                if (includeContentLength) resp.Content.Headers.ContentLength = data.Length;
+                return Task.FromResult(resp);
+            }
+        }
+
+        sealed class ThrottledMemoryStream : Stream
+        {
+            readonly byte[] data;
+            readonly int chunkSize;
+            readonly int delayMs;
+            readonly Action<int> onChunk;
+            int pos;
+            int chunkNum;
+
+            public ThrottledMemoryStream(byte[] data, int chunkSize, int delayMs, Action<int> onChunk)
+            {
+                this.data = data;
+                this.chunkSize = chunkSize;
+                this.delayMs = delayMs;
+                this.onChunk = onChunk;
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => data.Length;
+            public override long Position { get => pos; set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+
+            public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                if (pos >= data.Length) return 0;
+                if (delayMs > 0) await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
+                int n = Math.Min(Math.Min(count, chunkSize), data.Length - pos);
+                Buffer.BlockCopy(data, pos, buffer, offset, n);
+                pos += n;
+                chunkNum++;
+                onChunk?.Invoke(chunkNum);
+                return n;
+            }
         }
     }
 }

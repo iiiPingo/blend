@@ -262,6 +262,7 @@ namespace Blend
             }
             else if (m.Msg == Native.WM_EXIT && Native.WM_EXIT != 0)
             {
+                forceExitFromCommand = true;
                 BeginInvoke((Action)Close);
                 return;
             }
@@ -627,6 +628,11 @@ namespace Blend
             var screenClient = RectangleToScreen(ClientRectangle);
             OverlayLayout(screenClient, s, out var t, out var b);
             if (topWin.Bounds != t) topWin.Bounds = t;
+            if (topProgressWin != null && !topProgressWin.IsDisposed)
+            {
+                var stripRect = new Rectangle(t.X, t.Y, t.Width, Math.Max(2, S(2)));
+                if (topProgressWin.Bounds != stripRect) topProgressWin.Bounds = stripRect;
+            }
             if (!barDocked)
             {
                 if (barWin.Bounds != b) { barWin.Bounds = b; FollowQueueButton(); }
@@ -679,6 +685,7 @@ namespace Blend
         {
             if (!topOn && topWin.Wanted) top.Calm();
             topWin.SetShown(this, topOn, instant);
+            SyncTopProgressStrip();
             if (barDocked)
             {
                 if (barWin.Wanted) barWin.SetShown(this, false, true);

@@ -246,4 +246,79 @@ namespace Blend
             base.Dispose(disposing);
         }
     }
+
+    // Ultra-slim click-through 2px accent progress strip flush along the top edge of Blend while
+    // downloading a stream and TopBar is auto-hidden. Never activates and never blocks resize/drag.
+    sealed class TopProgressStrip : Form
+    {
+        double percent;
+
+        public TopProgressStrip()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Theme.Bar;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80 | 0x08000000 | 0x20;   // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+                return cp;
+            }
+        }
+
+        public void SetProgress(double pct)
+        {
+            double clamped = Math.Max(0, Math.Min(100, pct));
+            if (Math.Abs(clamped - percent) < 0.05) return;
+            percent = clamped;
+            if (Visible) Invalidate();
+        }
+
+        public void SetShown(Form owner, bool show)
+        {
+            if (show)
+            {
+                if (!Visible)
+                {
+                    if (Owner == null && owner != null) Show(owner);
+                    else Visible = true;
+                }
+                Invalidate();
+            }
+            else if (Visible)
+            {
+                Hide();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.Bar);
+            using (var track = new SolidBrush(Color.FromArgb(40, Theme.Accent)))
+                g.FillRectangle(track, 0, 0, Width, Height);
+            double frac = Math.Max(0, Math.Min(100, percent)) / 100.0;
+            int fillW = frac > 0 ? Math.Max(2, (int)Math.Round(Width * frac)) : 0;
+            if (fillW > 0)
+            {
+                using (var fill = new SolidBrush(Theme.Accent))
+                    g.FillRectangle(fill, 0, 0, Math.Min(Width, fillW), Height);
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+            base.OnFormClosing(e);
+        }
+    }
 }

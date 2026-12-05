@@ -81,6 +81,9 @@ namespace Blend
             view.SetSeriesDetailSample(show, meta, seasonIdx);
         public void SetStreamsSampleForTest(StremioCatalogItem item, StremioEpisode ep, IList<StremioStream> streams) =>
             view.SetStreamsSample(item, ep, streams);
+        public void HoverDownloadRowForTest(int rowIndex) => view.HoverDownloadRowForTest(rowIndex);
+        public Rectangle DownloadButtonRectForTest(int rowIndex) => view.DownloadButtonRectForTest(rowIndex);
+        public IReadOnlyDictionary<string, Rectangle> HitsForTest => view.HitsForTest;
 
         public void SetScale(float newScale)
         {
@@ -194,7 +197,7 @@ namespace Blend
             readonly TextBox searchBox, mediaSearchBox, addonBox, magnetBox;
             readonly System.Windows.Forms.Timer debounce = new System.Windows.Forms.Timer { Interval = 250 };
             readonly System.Windows.Forms.Timer mediaDebounce = new System.Windows.Forms.Timer { Interval = 320 };
-            readonly ToolTip tip = new ToolTip { InitialDelay = 450, ReshowDelay = 200 };
+            readonly HintWindow hint;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
 
             Font fHeading, fTitle, fBody, fBold, fSmall, fBadge;
@@ -243,6 +246,8 @@ namespace Blend
 
             string hoverKey, pressedKey, lastTipKey;
             int hoveredRow = -1;
+            int hoveredDlRow = -1;
+            int pressedDlRow = -1;
             Rectangle listArea, summaryRect, searchRect, clearRect, magnetInputRect, addonCardRect, addonInputRect, mediaHeaderRect;
             int contentHeight;
             int titleLineH;
@@ -256,6 +261,7 @@ namespace Blend
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
                 BackColor = Theme.Bg;
                 BuildFonts();
+                hint = new HintWindow(s);
                 sc = new SmoothScroller(this, () => contentHeight - listArea.Height) { S = v => S(v), TopInset = () => listArea.Y };
 
                 searchBox = MakeInput(Theme.Card);
@@ -313,6 +319,7 @@ namespace Blend
 
                 magnetBox = MakeInput(Theme.CardSoft);
                 magnetBox.Visible = false;
+                magnetBox.TextChanged += (o, e) => Invalidate();
                 magnetBox.KeyDown += (o, e) =>
                 {
                     if (e.KeyCode == Keys.Enter)
@@ -362,6 +369,7 @@ namespace Blend
             {
                 s = newScale;
                 BuildFonts();
+                hint.SetScale(newScale);
                 searchBox.Font = fBody;
                 mediaSearchBox.Font = fBody;
                 addonBox.Font = fBody;
@@ -369,6 +377,22 @@ namespace Blend
                 DoLayout();
                 sc.Fit();
                 Invalidate();
+            }
+
+            public IReadOnlyDictionary<string, Rectangle> HitsForTest { get { DoLayout(); return hits; } }
+
+            public void HoverDownloadRowForTest(int rowIndex)
+            {
+                hoveredRow = rowIndex;
+                hoveredDlRow = rowIndex;
+                Invalidate();
+            }
+
+            public Rectangle DownloadButtonRectForTest(int rowIndex)
+            {
+                DoLayout();
+                if (!IsDownloadableList || rowIndex < 0 || rowIndex >= rowTops.Count) return Rectangle.Empty;
+                return RowDownloadRect(RowRectAt(rowIndex));
             }
 
             public void FocusInitial()
@@ -403,7 +427,10 @@ namespace Blend
                 if (activeTab == tab) return;
                 activeTab = tab;
                 PopupMenu.CloseCurrent();
+                hint.Cancel();
                 hoveredRow = -1;
+                hoveredDlRow = -1;
+                pressedDlRow = -1;
                 rowsDirty = true;
                 sc.JumpTo(0);
                 DoLayout();
@@ -835,8 +862,11 @@ namespace Blend
             void NavigateBack()
             {
                 CancelCts(ref mediaCts);
+                hint.Cancel();
                 mediaLoading = false;
                 hoveredRow = -1;
+                hoveredDlRow = -1;
+                pressedDlRow = -1;
                 if (mediaScreen == MediaScreen.Streams && selectedEpisode != null && seriesMeta != null)
                 {
                     mediaScreen = MediaScreen.SeriesDetail;
@@ -858,11 +888,93 @@ namespace Blend
             }
 
             // ---------------------------------------------------------------- Magnet & RSS menus
-            void SubmitMagnet()
+            void SubmitMagnet(bool downloadAndSave = false)
             {
                 string link = (magnetBox.Text ?? "").Trim();
                 if (link.Length == 0) return;
-                f.PickAndClose(link);
+                if (!downloadAndSave)
+                {
+                    f.PickAndClose(link);
+                    return;
+                }
+                bool isDirectHttp = (link.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                     link.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
+                                    !TorrEngine.IsTorrentUrl(link);
+                f.PickStreamAndClose(new StreamPick
+                {
+                    Url = link,
+                    IsDirectHttp = isDirectHttp,
+                    DownloadAndSave = true,
+                });
+            }
+
+            bool IsDownloadableList =>
+                activeTab == StreamTab.Nyaa ||
+                (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Streams);
+
+            Rectangle RowRectAt(int index)
+            {
+                int rowW = listArea.Width - (contentHeight > listArea.Height ? S(10) : 0);
+                int y = listArea.Y + rowTops[index] - sc.Value;
+                return new Rectangle(listArea.X, y, rowW, rowHeights[index]);
+            }
+
+            Rectangle RowDownloadRect(Rectangle row)
+            {
+                int sz = S(30);
+                return new Rectangle(row.Right - S(10) - sz, row.Y + (row.Height - sz) / 2, sz, sz);
+            }
+
+            void PickDownloadableRow(int row, bool downloadAndSave)
+            {
+                if (activeTab == StreamTab.Nyaa && row >= 0 && row < shownItems.Count)
+                {
+                    var item = shownItems[row];
+                    string link = !string.IsNullOrEmpty(item.MagnetUri) ? item.MagnetUri : item.TorrentUrl;
+                    if (string.IsNullOrWhiteSpace(link)) return;
+                    if (!downloadAndSave)
+                    {
+                        f.PickAndClose(link);
+                    }
+                    else
+                    {
+                        f.PickStreamAndClose(new StreamPick
+                        {
+                            Url = link,
+                            IsDirectHttp = false,
+                            DisplayTitle = null,
+                            SuggestedFileName = item.Title,
+                            KnownSizeBytes = item.SizeBytes,
+                            DownloadAndSave = true,
+                        });
+                    }
+                }
+                else if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Streams && row >= 0 && row < streamItems.Count)
+                {
+                    var strm = streamItems[row];
+                    string display = StremioClient.FormatDisplayTitle(selectedMedia, selectedEpisode);
+                    f.PickStreamAndClose(new StreamPick
+                    {
+                        IsDirectHttp = strm.IsDirect,
+                        Url = strm.IsDirect ? strm.Url : strm.MagnetUri,
+                        PreferredFileId = strm.IsDirect ? (int?)null : strm.PreferredTorrFileId,
+                        DisplayTitle = display,
+                        SuggestedFileName = !string.IsNullOrWhiteSpace(display) ? display : strm.CleanTitle,
+                        KnownSizeBytes = strm.SizeBytes,
+                        DownloadAndSave = downloadAndSave,
+                    });
+                }
+            }
+
+            void OpenRowContextMenu(int row, Point clientLoc)
+            {
+                hint.Cancel();
+                var rows = new List<PopupItem>
+                {
+                    new PopupItem { Text = "Stream", Click = () => PickDownloadableRow(row, downloadAndSave: false) },
+                    new PopupItem { Text = "Download & stream", Click = () => PickDownloadableRow(row, downloadAndSave: true) },
+                };
+                new PopupMenu(s, rows, 4, S(186)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "rowctx");
             }
 
             void BrowseTorrent()
@@ -962,7 +1074,7 @@ namespace Blend
 
                 if (activeTab == StreamTab.Nyaa)
                 {
-                    int titleW = Math.Max(S(120), cardW - S(24));
+                    int titleW = Math.Max(S(120), cardW - S(62));
                     for (int i = 0; i < shownItems.Count; i++)
                     {
                         string title = shownItems[i].Title ?? "";
@@ -1009,7 +1121,7 @@ namespace Blend
                     }
                     else if (mediaScreen == MediaScreen.Streams)
                     {
-                        int titleW = Math.Max(S(120), cardW - S(24));
+                        int titleW = Math.Max(S(120), cardW - S(62));
                         for (int i = 0; i < streamItems.Count; i++)
                         {
                             string title = streamItems[i].CleanTitle ?? "";
@@ -1217,8 +1329,9 @@ namespace Blend
                     PlaceInput(magnetBox, magnetInputRect, S(10), S(10), true);
 
                     int btnY = magnetInputRect.Bottom + S(14);
-                    hits["magnet:play"] = new Rectangle(pad + S(16), btnY, S(116), S(34));
-                    hits["magnet:browse"] = new Rectangle(pad + S(142), btnY, S(168), S(34));
+                    hits["magnet:play"] = new Rectangle(pad + S(16), btnY, S(114), S(34));
+                    hits["magnet:download"] = new Rectangle(pad + S(140), btnY, S(168), S(34));
+                    hits["magnet:browse"] = new Rectangle(pad + S(318), btnY, S(166), S(34));
                     listArea = Rectangle.Empty;
                     contentHeight = 0;
                 }
@@ -1370,21 +1483,24 @@ namespace Blend
                         int h = rowHeights[i];
                         var row = new Rectangle(listArea.X, y, rowW, h);
                         if (row.Bottom >= listArea.Y && row.Top <= listArea.Bottom)
-                            DrawNyaaRow(g, shownItems[i], row, rowTitleHeights[i], i == hoveredRow);
+                            DrawNyaaRow(g, shownItems[i], row, rowTitleHeights[i], i == hoveredRow, i == hoveredDlRow, i == pressedDlRow);
                     }
                     if (contentHeight > listArea.Height) sc.DrawBar(g);
                 }
                 g.ResetClip();
             }
 
-            void DrawNyaaRow(Graphics g, NyaaItem item, Rectangle r, int titleH, bool hover)
+            void DrawNyaaRow(Graphics g, NyaaItem item, Rectangle r, int titleH, bool hover, bool dlHover, bool dlPressed)
             {
                 Theme.Fill(g, r, hover ? Theme.CardHover : Theme.Card, S(9));
                 Color edge = hover ? Theme.Border : Theme.Hairline;
                 if (edge != Color.Empty)
                     Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), edge, S(9), Math.Max(1, s));
 
-                var titleRect = new Rectangle(r.X + S(12), r.Y + S(10), Math.Max(S(60), r.Width - S(24)), titleH);
+                var dlRect = RowDownloadRect(r);
+                int contentRight = dlRect.X - S(10);
+
+                var titleRect = new Rectangle(r.X + S(12), r.Y + S(10), Math.Max(S(60), contentRight - (r.X + S(12))), titleH);
                 TextRenderer.DrawText(g, item.Title ?? "", fTitle, titleRect, Theme.Text, TitleWrapFlags);
 
                 int bx = r.X + S(12);
@@ -1393,7 +1509,7 @@ namespace Blend
 
                 string age = NyaaClient.FormatAge(item.PubDateUtc);
                 int ageW = string.IsNullOrEmpty(age) ? 0 : MeasureSingleWidth(age, fSmall) + S(10);
-                int maxBadgeRight = r.Right - S(12) - ageW;
+                int maxBadgeRight = contentRight - ageW;
 
                 string epBadge = !string.IsNullOrEmpty(item.EpisodeBadge) ? item.EpisodeBadge : (item.IsBatch ? "Batch" : null);
                 if (!string.IsNullOrEmpty(epBadge))
@@ -1412,7 +1528,9 @@ namespace Blend
                     bx = DrawBadge(g, bx, by, bh, maxBadgeRight, "✓ Trusted", Theme.AccentSoft, Theme.Accent);
 
                 if (!string.IsNullOrEmpty(age))
-                    TextRenderer.DrawText(g, age, fSmall, new Rectangle(bx, by, Math.Max(0, r.Right - S(12) - bx), bh), Theme.Dim, SingleClipR);
+                    TextRenderer.DrawText(g, age, fSmall, new Rectangle(bx, by, Math.Max(0, contentRight - bx), bh), Theme.Dim, SingleClipR);
+
+                DrawDownloadIconButton(g, dlRect, hover, dlHover, dlPressed);
             }
 
             // --- Movies & Series Tab Painting ---
@@ -1703,19 +1821,22 @@ namespace Blend
                         int h = rowHeights[i];
                         var row = new Rectangle(listArea.X, y, rowW, h);
                         if (row.Bottom >= listArea.Y && row.Top <= listArea.Bottom)
-                            DrawStreamRow(g, streamItems[i], row, rowTitleHeights[i], i == hoveredRow);
+                            DrawStreamRow(g, streamItems[i], row, rowTitleHeights[i], i == hoveredRow, i == hoveredDlRow, i == pressedDlRow);
                     }
                     if (contentHeight > listArea.Height) sc.DrawBar(g);
                 }
                 g.ResetClip();
             }
 
-            void DrawStreamRow(Graphics g, StremioStream strm, Rectangle r, int titleH, bool hover)
+            void DrawStreamRow(Graphics g, StremioStream strm, Rectangle r, int titleH, bool hover, bool dlHover, bool dlPressed)
             {
                 Theme.Fill(g, r, hover ? Theme.CardHover : Theme.Card, S(9));
                 Color edge = hover ? Theme.Border : Theme.Hairline;
                 if (edge != Color.Empty)
                     Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), edge, S(9), Math.Max(1, s));
+
+                var dlRect = RowDownloadRect(r);
+                int contentRight = dlRect.X - S(10);
 
                 int bx = r.X + S(12);
                 int by = r.Y + S(10);
@@ -1723,7 +1844,7 @@ namespace Blend
 
                 string addonTag = !string.IsNullOrWhiteSpace(strm.AddonName) ? strm.AddonName : "";
                 int addonW = addonTag.Length > 0 ? MeasureSingleWidth(addonTag, fSmall) + S(10) : 0;
-                int maxRight = r.Right - S(12) - addonW;
+                int maxRight = contentRight - addonW;
 
                 if (!string.IsNullOrEmpty(strm.Resolution))
                 {
@@ -1750,10 +1871,62 @@ namespace Blend
                 }
 
                 if (addonW > 0)
-                    TextRenderer.DrawText(g, addonTag, fSmall, new Rectangle(bx, by, Math.Max(0, r.Right - S(12) - bx), bh), Theme.Dim, SingleClipR);
+                    TextRenderer.DrawText(g, addonTag, fSmall, new Rectangle(bx, by, Math.Max(0, contentRight - bx), bh), Theme.Dim, SingleClipR);
 
-                var titleRect = new Rectangle(r.X + S(12), by + bh + S(8), Math.Max(S(60), r.Width - S(24)), titleH);
+                var titleRect = new Rectangle(r.X + S(12), by + bh + S(8), Math.Max(S(60), contentRight - (r.X + S(12))), titleH);
                 TextRenderer.DrawText(g, strm.CleanTitle ?? "", fBody, titleRect, Theme.Sub, TitleWrapFlags);
+
+                DrawDownloadIconButton(g, dlRect, hover, dlHover, dlPressed);
+            }
+
+            void DrawDownloadIconButton(Graphics g, Rectangle r, bool rowHover, bool dlHover, bool dlPressed)
+            {
+                if (dlPressed)
+                {
+                    Theme.Fill(g, r, Color.FromArgb(64, Theme.Accent), S(7));
+                    Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Accent, S(7), Math.Max(1, s));
+                }
+                else if (dlHover)
+                {
+                    Theme.Fill(g, r, Theme.AccentSoft, S(7));
+                    Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Accent, S(7), Math.Max(1, s));
+                }
+                else if (rowHover)
+                {
+                    Theme.Fill(g, r, Theme.CardSoft, S(7));
+                    Color subtleEdge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                    Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), subtleEdge, S(7), Math.Max(1, s));
+                }
+
+                Color iconColor = (dlHover || dlPressed) ? Theme.Accent : (rowHover ? Theme.Sub : Theme.Dim);
+                DrawDownloadTrayIcon(g, r, iconColor, 1.0f);
+            }
+
+            void DrawDownloadTrayIcon(Graphics g, Rectangle box, Color c, float iconScale)
+            {
+                float u = s * iconScale;
+                float cx = box.X + box.Width / 2f;
+                float cy = box.Y + box.Height / 2f;
+                var state = g.Save();
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                using (var pen = new Pen(c, Math.Max(1.3f, 1.45f * u)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    // Vertical shaft down
+                    g.DrawLine(pen, cx, cy - 5.4f * u, cx, cy + 1.8f * u);
+                    // Arrowhead chevron
+                    g.DrawLine(pen, cx - 3.2f * u, cy - 1.1f * u, cx, cy + 2.1f * u);
+                    g.DrawLine(pen, cx + 3.2f * u, cy - 1.1f * u, cx, cy + 2.1f * u);
+                    // Open bottom tray
+                    g.DrawLines(pen, new[]
+                    {
+                        new PointF(cx - 5.6f * u, cy + 2.2f * u),
+                        new PointF(cx - 5.6f * u, cy + 5.2f * u),
+                        new PointF(cx + 5.6f * u, cy + 5.2f * u),
+                        new PointF(cx + 5.6f * u, cy + 2.2f * u),
+                    });
+                }
+                g.Restore(state);
             }
 
             int DrawBadge(Graphics g, int x, int y, int h, int maxRight, string text, Color bg, Color fg)
@@ -1788,7 +1961,9 @@ namespace Blend
                     TextRenderer.DrawText(g, "magnet:?xt=urn:btih:...", fBody,
                         new Rectangle(magnetInputRect.X + S(10), magnetInputRect.Y, magnetInputRect.Width - S(20), magnetInputRect.Height), Theme.Dim, SingleClipL);
 
-                DrawButton(g, hits["magnet:play"], "Play stream", true, hoverKey == "magnet:play", pressedKey == "magnet:play", !string.IsNullOrWhiteSpace(magnetBox.Text));
+                bool hasLink = !string.IsNullOrWhiteSpace(magnetBox.Text);
+                DrawButton(g, hits["magnet:play"], "Play stream", true, hoverKey == "magnet:play", pressedKey == "magnet:play", hasLink);
+                DrawButton(g, hits["magnet:download"], "Download & Stream", false, hoverKey == "magnet:download", pressedKey == "magnet:download", hasLink);
                 DrawButton(g, hits["magnet:browse"], "Browse .torrent file...", false, hoverKey == "magnet:browse", pressedKey == "magnet:browse", true);
             }
 
@@ -1831,6 +2006,7 @@ namespace Blend
             protected override void OnMouseWheel(MouseEventArgs e)
             {
                 base.OnMouseWheel(e);
+                hint.Cancel();
                 if (ListActive && contentHeight > listArea.Height)
                     sc.Wheel(e.Delta, S(72));
             }
@@ -1841,24 +2017,45 @@ namespace Blend
                 if (ListActive && sc.MouseMove(e)) { Cursor = Cursors.Default; return; }
                 string hk = HitAt(e.Location);
                 int row = RowAt(e.Location);
+                int dlRow = -1;
+                Rectangle dlAnchor = Rectangle.Empty;
+                if (row >= 0 && IsDownloadableList)
+                {
+                    var dlRect = RowDownloadRect(RowRectAt(row));
+                    if (dlRect.Contains(e.Location))
+                    {
+                        dlRow = row;
+                        dlAnchor = dlRect;
+                    }
+                }
                 Cursor = hk != null || row >= 0 ? Cursors.Hand : Cursors.Default;
-                if (hk != hoverKey || row != hoveredRow)
+                if (hk != hoverKey || row != hoveredRow || dlRow != hoveredDlRow)
                 {
                     hoverKey = hk;
                     hoveredRow = row;
+                    hoveredDlRow = dlRow;
                     Invalidate();
                 }
 
                 string wantTip = null;
-                if (row >= 0 && row < rowTruncated.Count && rowTruncated[row])
+                Rectangle tipAnchor = Rectangle.Empty;
+                if (dlRow >= 0)
+                {
+                    wantTip = "Download & stream to folder";
+                    tipAnchor = dlAnchor;
+                }
+                else if (row >= 0 && row < rowTruncated.Count && rowTruncated[row])
                 {
                     if (activeTab == StreamTab.Nyaa && row < shownItems.Count) wantTip = shownItems[row].Title;
                     else if (activeTab == StreamTab.MoviesSeries && mediaScreen == MediaScreen.Streams && row < streamItems.Count) wantTip = streamItems[row].CleanTitle;
+                    tipAnchor = RowRectAt(row);
                 }
-                if (wantTip != lastTipKey)
+                string tipKey = (dlRow >= 0 ? "dl:" + dlRow : "row:" + row) + ":" + (wantTip ?? "");
+                if (tipKey != lastTipKey)
                 {
-                    lastTipKey = wantTip;
-                    tip.SetToolTip(this, wantTip ?? "");
+                    lastTipKey = tipKey;
+                    if (!string.IsNullOrEmpty(wantTip)) hint.Point(this, tipAnchor, wantTip, true);
+                    else hint.Cancel();
                 }
             }
 
@@ -1866,7 +2063,15 @@ namespace Blend
             {
                 base.OnMouseLeave(e);
                 sc.Leave();
-                if (hoverKey != null || hoveredRow >= 0) { hoverKey = null; hoveredRow = -1; Invalidate(); }
+                hint.Cancel();
+                lastTipKey = null;
+                if (hoverKey != null || hoveredRow >= 0 || hoveredDlRow >= 0)
+                {
+                    hoverKey = null;
+                    hoveredRow = -1;
+                    hoveredDlRow = -1;
+                    Invalidate();
+                }
             }
 
             protected override void OnMouseCaptureChanged(EventArgs e)
@@ -1878,6 +2083,16 @@ namespace Blend
             protected override void OnMouseDown(MouseEventArgs e)
             {
                 base.OnMouseDown(e);
+                hint.Cancel();
+                if (e.Button == MouseButtons.Right)
+                {
+                    if (IsDownloadableList)
+                    {
+                        int rRow = RowAt(e.Location);
+                        if (rRow >= 0) OpenRowContextMenu(rRow, e.Location);
+                    }
+                    return;
+                }
                 if (e.Button != MouseButtons.Left) return;
                 if (ListActive && sc.MouseDown(e)) return;
                 pressedKey = HitAt(e.Location);
@@ -1896,11 +2111,16 @@ namespace Blend
                 int row = RowAt(e.Location);
                 if (row < 0) return;
 
+                if (IsDownloadableList && RowDownloadRect(RowRectAt(row)).Contains(e.Location))
+                {
+                    pressedDlRow = row;
+                    Invalidate();
+                    return;
+                }
+
                 if (activeTab == StreamTab.Nyaa && row < shownItems.Count)
                 {
-                    var item = shownItems[row];
-                    string link = !string.IsNullOrEmpty(item.MagnetUri) ? item.MagnetUri : item.TorrentUrl;
-                    f.PickAndClose(link);
+                    PickDownloadableRow(row, downloadAndSave: false);
                 }
                 else if (activeTab == StreamTab.MoviesSeries && HasAddons)
                 {
@@ -1918,15 +2138,7 @@ namespace Blend
                     }
                     else if (mediaScreen == MediaScreen.Streams && row < streamItems.Count)
                     {
-                        var strm = streamItems[row];
-                        var pick = new StreamPick
-                        {
-                            IsDirectHttp = strm.IsDirect,
-                            Url = strm.IsDirect ? strm.Url : strm.MagnetUri,
-                            PreferredFileId = strm.IsDirect ? (int?)null : strm.PreferredTorrFileId,
-                            DisplayTitle = StremioClient.FormatDisplayTitle(selectedMedia, selectedEpisode),
-                        };
-                        f.PickStreamAndClose(pick);
+                        PickDownloadableRow(row, downloadAndSave: false);
                     }
                 }
             }
@@ -1935,6 +2147,15 @@ namespace Blend
             {
                 base.OnMouseUp(e);
                 if (ListActive && sc.MouseUp(e)) return;
+                if (pressedDlRow >= 0)
+                {
+                    int dlIdx = pressedDlRow;
+                    pressedDlRow = -1;
+                    Invalidate();
+                    if (e.Button == MouseButtons.Left && IsDownloadableList && dlIdx < rowTops.Count && RowDownloadRect(RowRectAt(dlIdx)).Contains(e.Location))
+                        PickDownloadableRow(dlIdx, downloadAndSave: true);
+                    return;
+                }
                 string pk = pressedKey;
                 pressedKey = null;
                 if (pk == null) return;
@@ -1966,7 +2187,8 @@ namespace Blend
                     case "filter:trusted": trustedOnly = !trustedOnly; _ = RunSearchAsync(); break;
                     case "group": OpenGroupMenu(); break;
                     case "sort": OpenSortMenu(); break;
-                    case "magnet:play": SubmitMagnet(); break;
+                    case "magnet:play": SubmitMagnet(false); break;
+                    case "magnet:download": SubmitMagnet(true); break;
                     case "magnet:browse": BrowseTorrent(); break;
                     case "addon:add": _ = AddAddonFromCardAsync(); break;
                     case "mfilter:all": if (mediaFilter != MediaFilter.All) { mediaFilter = MediaFilter.All; ApplyMediaFilter(); DoLayout(); Invalidate(); } break;
@@ -1983,7 +2205,7 @@ namespace Blend
                     CancelPending();
                     debounce.Dispose();
                     mediaDebounce.Dispose();
-                    tip.Dispose();
+                    hint.Dispose();
                     sc.Dispose();
                     fHeading?.Dispose(); fTitle?.Dispose(); fBody?.Dispose(); fBold?.Dispose(); fSmall?.Dispose(); fBadge?.Dispose();
                 }

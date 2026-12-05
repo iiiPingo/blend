@@ -43,6 +43,7 @@ namespace Blend
         bool stremioBusy;
         CancellationTokenSource stremioCts;
         public Func<string, CancellationToken, Task<StremioManifest>> ValidateStremioOverride { get; set; }
+        public Action<string> OpenFolderOverride { get; set; }
 
         bool IsTorrReady()
         {
@@ -320,6 +321,28 @@ namespace Blend
             else if (key.StartsWith("streamcache:"))
             {
                 if (int.TryParse(key.Substring(12), out int mb)) { st.StreamCacheMb = Settings.ClampStreamCacheMb(mb); Applied(); }
+            }
+            else if (key == "streamdownloaddir:change")
+            {
+                string picked = FolderPicker.Pick(this, "Pick stream download folder", st.EffectiveStreamDownloadDir);
+                if (!string.IsNullOrWhiteSpace(picked))
+                {
+                    st.StreamDownloadDir = picked.Trim();
+                    Applied();
+                }
+            }
+            else if (key == "streamdownloaddir:open")
+            {
+                string dir = st.EffectiveStreamDownloadDir;
+                if (OpenFolderOverride != null) OpenFolderOverride(dir);
+                else
+                {
+                    Log.Safe(() =>
+                    {
+                        System.IO.Directory.CreateDirectory(dir);
+                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
+                    });
+                }
             }
             else if (key == "streaming:remove")
             {
@@ -743,6 +766,7 @@ namespace Blend
                         int pickHintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(Math.Max(S(80), width - S(224)), int.MaxValue), NoteFlags).Height;
                         return Math.Max(S(54), S(32) + pickHintH + S(6));
                     case RowKind.Input: return r.Hint != null ? S(82) : S(64);
+                    case RowKind.Folder: return r.Hint != null ? S(82) : S(64);
                     case RowKind.Slider: return S(52);
                     case RowKind.Swatches: return S(58);
                     case RowKind.Buttons: return S(44);
@@ -799,6 +823,17 @@ namespace Blend
                     }
                     case RowKind.Pick: hits[r.Key] = new Rectangle(at.Right - S(16) - S(180), at.Y + (at.Height - S(30)) / 2, S(180), S(30)); break;
                     case RowKind.Input: hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), at.Width - S(32), S(32)); break;
+                    case RowKind.Folder:
+                    {
+                        int openW = TextRenderer.MeasureText("Open", fBold, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(24);
+                        int changeW = TextRenderer.MeasureText("Change", fBold, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(24);
+                        int by = at.Y + S(26), bh = S(32);
+                        int openX = at.Right - S(16) - openW;
+                        int changeX = openX - S(6) - changeW;
+                        hits[r.Key + ":change"] = new Rectangle(changeX, by, changeW, bh);
+                        hits[r.Key + ":open"] = new Rectangle(openX, by, openW, bh);
+                        break;
+                    }
                     case RowKind.Slider: hits[r.Key] = new Rectangle(at.X + S(10), at.Y + S(28), at.Width - S(20), S(20)); break;
                     case RowKind.Swatches:
                     case RowKind.Accents:
@@ -1001,6 +1036,27 @@ namespace Blend
                             TextRenderer.DrawText(g, r.Value() ?? "", fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), Theme.Text, Ux.L);
                         if (r.Hint != null)
                             TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, box.Bottom + S(4), label.Width, S(18)), Theme.Dim, Ux.L);
+                        break;
+                    }
+                    case RowKind.Folder:
+                    {
+                        TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y + S(2), label.Width, S(22)), Theme.Text, Ux.L);
+                        string ck = r.Key + ":change", ok = r.Key + ":open";
+                        var cBox = hits[ck];
+                        var oBox = hits[ok];
+                        var pathBox = new Rectangle(at.X + S(16), cBox.Y, Math.Max(S(60), cBox.X - S(8) - (at.X + S(16))), cBox.Height);
+                        Theme.Fill(g, pathBox, Theme.CardSoft, S(8));
+                        Theme.Stroke(g, new RectangleF(pathBox.X + 0.5f, pathBox.Y + 0.5f, pathBox.Width - 1, pathBox.Height - 1),
+                            Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
+                        const TextFormatFlags PathFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                            TextFormatFlags.NoPrefix | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
+                        TextRenderer.DrawText(g, r.Value() ?? "", fSmall, new Rectangle(pathBox.X + S(10), pathBox.Y, Math.Max(0, pathBox.Width - S(20)), pathBox.Height), Theme.Sub, PathFlags);
+                        Box(g, cBox, hover == ck || pressed == ck ? Theme.CardHover : Theme.CardHi, S(7));
+                        TextRenderer.DrawText(g, "Change", fBold, cBox, Theme.Text, Ux.C);
+                        Box(g, oBox, hover == ok || pressed == ok ? Theme.CardHover : Theme.CardSoft, S(7));
+                        TextRenderer.DrawText(g, "Open", fBold, oBox, hover == ok ? Theme.Text : Theme.Sub, Ux.C);
+                        if (r.Hint != null)
+                            TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, cBox.Bottom + S(4), label.Width, S(18)), Theme.Dim, Ux.L);
                         break;
                     }
                     case RowKind.Slider:

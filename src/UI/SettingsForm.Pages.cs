@@ -24,7 +24,7 @@ namespace Blend
 
         static KeyValuePair<string, string> Pair(string k, string v) => new KeyValuePair<string, string>(k, v);
 
-        enum RowKind { Switch, Segments, Pick, Slider, Swatches, Accents, Buttons, Shortcut, Input, Note }
+        enum RowKind { Switch, Segments, Pick, Slider, Swatches, Accents, Buttons, Shortcut, Input, Folder, Note }
 
         sealed class Button_ { public string Key, Text; public bool Primary; public Func<bool> Enabled; }
 
@@ -142,6 +142,8 @@ namespace Blend
         static Row Pick(string key, string label, Func<string> value, string hint = null) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value, Hint = hint };
         static Row Input(string key, string label, Func<string> value, Action<string> set, string hint = null) =>
             new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint };
+        static Row Folder(string key, string label, Func<string> value, string hint = null) =>
+            new Row { Kind = RowKind.Folder, Key = key, Label = label, Value = value, Hint = hint };
         static Row Note(Func<string> text, string key = null, bool prominent = false) => new Row { Kind = RowKind.Note, Key = key, Value = text, Prominent = prominent };
         static Row Segments(string key, string label, int width, Func<string> chosen, params KeyValuePair<string, string>[] options) =>
             new Row { Kind = RowKind.Segments, Key = key, Label = label, SegmentWidth = width, Value = chosen, Options = options };
@@ -266,6 +268,8 @@ namespace Blend
                             "Streams .torrent files and magnet links locally in RAM with no leftover files. Direct P2P shares your IP with peers."),
                         Pick("streamcache", "RAM cache size", () => Settings.FormatStreamCache(st.StreamCacheMb),
                             "Held in RAM while streaming and freed immediately when you close the video."),
+                        Folder("streamdownloaddir", "Stream download folder", () => st.EffectiveStreamDownloadDir,
+                            "Where Download & Stream saves video files."),
                         Note(() => IsTorrReady()
                             ? "Streaming engine: Ready (downloaded in Blend's tools folder; runs locally in RAM only when streaming)."
                             : "Streaming engine: Not downloaded (downloaded automatically on first use when streaming is enabled).", "streamstatus"),
@@ -472,6 +476,7 @@ namespace Blend
             ["fm:add"] = "fix matches folder anime identify",
             ["streaming"] = "torrent stream streaming rss magnet stremio p2p experimental movies series debrid addon",
             ["streamcache"] = "torrent stream streaming cache ram memory buffer stremio",
+            ["streamdownloaddir"] = "download save folder directory path stream streaming torrent",
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
             ["nyaaurl"] = "torrent stream streaming nyaa rss url mirror search stremio magnet",
             ["streaming:reseturl"] = "torrent stream streaming rss rss url reset",
@@ -501,6 +506,7 @@ namespace Blend
             if (!string.IsNullOrEmpty(r.Hint)) parts.Add(r.Hint);
             if (!string.IsNullOrEmpty(r.Key) && SearchKeywords.TryGetValue(r.Key, out var kw)) parts.Add(kw);
             if (r.Kind == RowKind.Note && r.Value != null) parts.Add(r.Value());
+            if (r.Kind == RowKind.Folder) { parts.Add("change open folder"); }
             if (r.Kind == RowKind.Shortcut) { parts.Add("shortcut key keybind hotkey"); parts.Add(st.Shortcuts.Text(r.Key)); }
             if (r.Options != null) foreach (var o in r.Options) parts.Add(o.Value);
             if (r.Buttons != null)

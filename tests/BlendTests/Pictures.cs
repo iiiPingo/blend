@@ -45,6 +45,15 @@ namespace Blend
                     top.Pinned = true; top.Mini = true; bar.Paused = true;
                     Scene(dir, t + "-mini.png", new Size(480, 270), top, bar);
                     Scene(dir, t + "-mini-smallest.png", new Size(340, 200), top, bar);
+                    top.Pinned = false; top.Mini = false; bar.Paused = false;
+
+                    // TopBar Download & Stream states: active progress strip + pill, and Completed Saved · Open pill
+                    top.Title = "Breaking Bad · S01E01 · Pilot";
+                    top.SetDownloadState(StreamDownloadStatus.Downloading, 42, 6.2 * 1024 * 1024, null);
+                    Scene(dir, t + "-topbar-download-active.png", new Size(1100, 160), top, bar);
+                    top.SetDownloadState(StreamDownloadStatus.Completed, 100, 0, @"C:\Downloads\Blend\Breaking Bad - S01E01.mkv");
+                    Scene(dir, t + "-topbar-download-saved.png", new Size(1100, 160), top, bar);
+                    top.ClearDownloadState();
                 }
                 using (var bar = new BottomBar(Dpi))
                 using (var top = new TopBar(Dpi))
@@ -201,8 +210,15 @@ namespace Blend
             };
             var streamWin = new StreamForm(Dpi, new Settings { Streaming = true }) { ShowInTaskbar = false, Opacity = 0 };
             streamWin.SetSampleItemsForTest(streamSamples, "Frieren");
+            streamWin.HoverDownloadRowForTest(1);
             Handles(streamWin);
             Snap(streamWin, dir, t + "-stream.png");
+
+            // Magnet / File tab showing Download & Stream secondary button
+            var magnetWin = new StreamForm(Dpi, new Settings { Streaming = true }) { ShowInTaskbar = false, Opacity = 0 };
+            magnetWin.SetTabForTest(StreamTab.Magnet);
+            Handles(magnetWin);
+            Snap(magnetWin, dir, t + "-stream-magnet.png");
 
             // Movies & Series: 1) Empty addon setup card
             var mediaSetupWin = new StreamForm(Dpi, new Settings { Streaming = true }) { ShowInTaskbar = false, Opacity = 0 };
@@ -286,6 +302,7 @@ namespace Blend
             };
             var mediaStreamsWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
             mediaStreamsWin.SetStreamsSampleForTest(bbShow, bbMeta.Seasons[0].Episodes[0], streamListSamples);
+            mediaStreamsWin.HoverDownloadRowForTest(0);
             Handles(mediaStreamsWin);
             Snap(mediaStreamsWin, dir, t + "-stream-media-streams.png");
 
