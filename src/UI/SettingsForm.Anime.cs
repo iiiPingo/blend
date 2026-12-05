@@ -69,9 +69,8 @@ namespace Blend
             yield return fix;
         }
 
-        // the Discord anime page choice; until picked it follows the connected tracker (AniList if neither)
-        string DiscordLinkShown => st.DiscordLink.Length > 0 ? st.DiscordLink
-            : Trackers?.Get("mal")?.Connected == true && Trackers?.Get("anilist")?.Connected != true ? "mal" : "anilist";
+        // the Discord anime page choice: off ("none") unless the user explicitly picks MAL or AniList
+        string DiscordLinkShown => st.DiscordLink == "mal" || st.DiscordLink == "anilist" ? st.DiscordLink : "none";
 
         bool PressAnime(string key)
         {
@@ -123,18 +122,19 @@ namespace Blend
             return folder;
         }
 
-        public Action<string, PickerMode> PickerShownForTest;
+        public Action<string, PickerMode> PickerShownForTest { get; set; }
 
         async void OpenAnimePicker(string folder, PickerMode mode, JikanCandidate current = null)
         {
-            if (Anime == null) return;
-            if (EpisodeRename.Videos(folder).Count == 0) { MessageBox.Show(this, "There are no video files in " + folder + ".", "Blend"); return; }
+            if (Anime == null || IsDisposed || Disposing) return;
+            if (EpisodeRename.Videos(folder).Count == 0) { BlendDialog.Show(this, "There are no video files in " + folder + ".", "Blend", MessageBoxButtons.OK, s); return; }
             using (var f = new AnimePickerForm(s, Anime, st, folder, mode, mode == PickerMode.Pick ? "Which anime is " + FolderLabel(folder) + "? Seasons and parts are separate entries." : null, current))
             {
                 f.TopMost = TopMost;
                 HookPicker?.Invoke(f);
                 if (PickerShownForTest != null) { PickerShownForTest(folder, mode); return; }
                 f.ShowDialog(this);
+                if (IsDisposed || Disposing) return;
                 if (f.Choice == PickerChoice.Picked)
                 {
                     bool changed = current == null || f.Picked.AniListId != current.AniListId || f.Picked.MalId != current.MalId;
@@ -142,20 +142,23 @@ namespace Blend
                     // never change a list without asking: earlier updates went to the old anime
                     if (changed && marks.Count > 0 && Trackers != null)
                     {
-                        var answer = MessageBox.Show(this, "Blend already updated your list for this folder as " + (current?.Name ?? "another anime") + ".\n\n" +
+                        var answer = BlendDialog.Show(this, "Blend already updated your list for this folder as " + (current?.Name ?? "another anime") + ".\n\n" +
                             "Yes: fix it on your list (put the old anime back as it was, move the progress to " + f.Picked.Name + ").\nNo: leave the earlier progress alone.",
-                            "Change the match", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-                        if (answer == DialogResult.Cancel) return;
+                            "Change the match", MessageBoxButtons.YesNoCancel, s);
+                        if (answer == DialogResult.Cancel || IsDisposed || Disposing) return;
                         if (answer == DialogResult.Yes)
                         {
                             Cursor = Cursors.WaitCursor;
                             try { await Trackers.MoveProgressAsync(marks, f.Picked, CancellationToken.None); }   // network: off the UI thread
-                            finally { Cursor = Cursors.Default; }
+                            catch (Exception ex) { Log.Crash(ex); }
+                            finally { if (!IsDisposed && !Disposing) Cursor = Cursors.Default; }
+                            if (IsDisposed || Disposing) return;
                         }
                         Anime.Folders.ForgetSynced(folder);
                     }
                     Anime.Override(folder, f.Picked);
                 }
+                if (IsDisposed || Disposing) return;
                 if (f.Choice != PickerChoice.None) AnimeChanged?.Invoke();
                 Applied(false);
             }
@@ -199,7 +202,8 @@ namespace Blend
             "- The secret was pasted instead of the Client ID (the Client ID is the short number).\n" +
             "- The token was copied with spaces or only in part.";
 
-        public Action<Form> ConnectShownForTest;
+        public Action<Form> ConnectShownForTest { get; set; }
+        public Action<string> CopyTextForTest { get; set; }
         public void ConnectForTest(Tracker t) => ConnectTracker(t);
 
         void ConnectTracker(Tracker t)
@@ -238,7 +242,7 @@ namespace Blend
                     var box = Box(value, y + 20, 18, 392);
                     box.ReadOnly = true;
                     var copy = B("Copy", false, 420, y + 18, 82);
-                    copy.Click += (o, e) => Log.Safe(() => Clipboard.SetText(value));
+                    copy.Click += (o, e) => Log.Safe(() => { if (CopyTextForTest != null) CopyTextForTest(value); else Clipboard.SetText(value); });
                     extra.AddRange(new Control[] { L(label, y, 18), box, copy });
                     y += 54;
                 }
@@ -263,6 +267,7 @@ namespace Blend
                 };
                 ok.Click += async (o, e) =>
                 {
+                    if (dlg.IsDisposed || dlg.Disposing) return;
                     string cid = id.Text.Trim(), got = paste.Text.Trim();
                     if (cid.Length == 0 || got.Length == 0) return;
                     try
@@ -275,6 +280,7 @@ namespace Blend
                             if (at >= 0) { got = got.Substring(at + 13); int amp = got.IndexOf('&'); if (amp >= 0) got = got.Substring(0, amp); }
                             ok.Enabled = false;
                             await ((AniListTracker)t).SignInAsync(got);   // checked with AniList before it is saved
+                            if (dlg.IsDisposed || dlg.Disposing || IsDisposed || Disposing) return;
                             st.AniListClientId = cid;
                         }
                         else
@@ -282,15 +288,23 @@ namespace Blend
                             var mal = (MalTracker)t;
                             mal.ClientId = cid;
                             string code = MalTracker.CodeFrom(got);
-                            if (code == null) { MessageBox.Show(dlg, "That doesn't look like the address with ?code= in it.", "Connect MAL"); return; }
+                            if (code == null) { BlendDialog.Show(dlg, "That doesn't look like the address with ?code= in it.", "Connect MAL", MessageBoxButtons.OK, s); return; }
                             ok.Enabled = false;
                             await mal.SignInAsync(code, verifier);
+                            if (dlg.IsDisposed || dlg.Disposing || IsDisposed || Disposing) return;
                             st.MalClientId = cid;
                         }
                         dlg.DialogResult = DialogResult.OK;
                     }
-                    catch (Exception ex) { MessageBox.Show(dlg, "Couldn't connect: " + ex.Message, "Connect " + t.Name); }
-                    finally { dlg.Cursor = Cursors.Default; ok.Enabled = true; }
+                    catch (Exception ex)
+                    {
+                        if (!dlg.IsDisposed && !dlg.Disposing)
+                            BlendDialog.Show(dlg, "Couldn't connect: " + ex.Message, "Connect " + t.Name, MessageBoxButtons.OK, s);
+                    }
+                    finally
+                    {
+                        if (!dlg.IsDisposed && !dlg.Disposing) { dlg.Cursor = Cursors.Default; ok.Enabled = true; }
+                    }
                 };
                 dlg.Controls.AddRange(new Control[] { steps, link, idLabel, id, open, pasteLabel, paste, cancel, ok });
                 dlg.Controls.AddRange(extra.ToArray());

@@ -133,9 +133,13 @@ namespace Blend
                 foreach (var sub in files)
                 {
                     string name = Path.GetFileName(sub);
-                    if (!SubExts.Contains(Path.GetExtension(name).ToLowerInvariant())) continue;
-                    // "Show 01.srt" and "Show 01.en.srt": the stem, then the language tag and extension as they were
+                    string subExt = Path.GetExtension(name);
+                    if (!SubExts.Contains(subExt.ToLowerInvariant())) continue;
+                    // "Show 01.srt" and "Show 01.en.srt": the stem, then an optional letter language tag and extension;
+                    // never match "Show - 01.5.srt" (a .5 episode) when renaming "Show - 01.mkv"
                     if (!name.StartsWith(oldStem + ".", StringComparison.OrdinalIgnoreCase)) continue;
+                    string tag = name.Substring(oldStem.Length, name.Length - oldStem.Length - subExt.Length);
+                    if (tag.Length > 0 && (tag.Length < 2 || !char.IsLetter(tag[1]))) continue;
                     r.Subs.Add(new KeyValuePair<string, string>(sub, Path.Combine(dir, stem + name.Substring(oldStem.Length))));
                 }
             }

@@ -45,7 +45,7 @@ namespace Blend
                 while (w.ElapsedMilliseconds < 1000) { fp.RaiseState(); Pump(20); }
             }
             string log = File.Exists(Paths.CrashLog) ? ReadFrom(Paths.CrashLog, logStart) : "";
-            Ok(log.Contains("tracker sync: waiting") && log.Contains("needs 180"), "at 80% after a seek, the log says it waits for watch time");
+            Ok(!log.Contains("tracker sync:") && !log.Contains("Toradora"), "crash.log does not log watched titles or normal sync info");
             new TokenVault(Paths.Trackers).Set("mal", null);
         }
 

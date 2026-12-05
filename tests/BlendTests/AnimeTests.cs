@@ -480,7 +480,7 @@ namespace Blend
                 Eq(dir + "|" + PickerMode.Ask, asked, "Desktop\\7272_08_FHD.mp4: the pop-up is asked for through real playback");
                 Ok(f.AnimeFoldersForTest.Get(dir)?.Anime == null, "and Desktop is not mapped to a wrong anime");
                 string log = File.Exists(Paths.CrashLog) ? File.ReadAllText(Paths.CrashLog) : "";
-                Ok(log.Contains("identify popup: shown"), "the decision is in the log");
+                Ok(!log.Contains("identify popup:") && !log.Contains(file), "crash.log does not record normal identify info or file paths");
             }
         }
     }

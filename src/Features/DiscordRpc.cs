@@ -206,7 +206,7 @@ namespace Blend
         // the anime's page on the chosen site, else the other site; null for None or when the anime isn't known for sure
         public static string AnimePage(JikanCandidate anime, string site)
         {
-            if (anime == null || site == "none") return null;
+            if (anime == null || (site != "mal" && site != "anilist")) return null;
             string mal = anime.MalId > 0 ? "https://myanimelist.net/anime/" + anime.MalId.ToString(CultureInfo.InvariantCulture) : null;
             string al = anime.AniListId > 0 ? "https://anilist.co/anime/" + anime.AniListId.ToString(CultureInfo.InvariantCulture) : null;
             return site == "mal" ? mal ?? al : al ?? mal;
@@ -301,7 +301,6 @@ namespace Blend
             var sw = Stopwatch.StartNew();
             int pid = Process.GetCurrentProcess().Id;
             long nextConnectTryMs = 0;
-            bool connectFailLogged = false;
 
             try
             {
@@ -346,14 +345,11 @@ namespace Blend
                         pipe = TryConnect(curId);
                         if (pipe == null)
                         {
-                            if (!connectFailLogged) { Log.Note("discord status: Discord isn't running or refused the connection; retrying every 30 s"); connectFailLogged = true; }
                             nextConnectTryMs = sw.ElapsedMilliseconds + ReconnectDelayMs;
                             wake.WaitOne(1000);
                             continue;
                         }
                         connectedClientId = curId;
-                        connectFailLogged = false;
-                        Log.Note("discord status: connected to Discord");
                         lastSentSig = null;
                         lastSentActive = false;
                     }
@@ -370,10 +366,7 @@ namespace Blend
                             lastSentSig = sig;
                             lastSentActive = want.Active;
                             lastSendTickMs = tick;
-                            Log.Note("discord status: sent " + (want.Active ? (want.Paused ? "paused" : "playing with the bar") + ", " + want.Title + " / " + (want.EpisodeTitle ?? "-") + " / " +
-                                (SeasonEpisode(want.Season, want.Episode) ?? "-") + ", buttons: " + MinibarLabel + (want.AnimePage != null ? " + " + want.AnimePage : "") + "; payload = " + payload : "clear"));
-                            string reply = DrainIncoming(pipe);
-                            if (want.Active) Log.Note("discord reply: " + (reply != null ? ReplySummary(reply) : "none read"));
+                            DrainIncoming(pipe);
                         }
                         else
                         {

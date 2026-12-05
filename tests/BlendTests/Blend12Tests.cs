@@ -277,5 +277,88 @@ namespace Blend
                 Eq("display-resample", fake.Get("video-sync"), "Smooth motion is left alone");
             }
         }
+
+        static void Blend12Audit_()
+        {
+            // 1. Discord opt-in defaults: turning on Discord status alone never sends titles online
+            var def = new Settings();
+            Ok(!def.DiscordEpisodeTitle && def.DiscordLink == "none" && !def.DiscordPoster && !def.DiscordRpc,
+                "DiscordEpisodeTitle defaults false and DiscordLink defaults none");
+            string emptyIni = Path.Combine(sandbox, "blend12-empty.ini");
+            File.WriteAllText(emptyIni, "");
+            var loaded = Settings.Load(emptyIni);
+            Ok(!loaded.DiscordEpisodeTitle && loaded.DiscordLink == "none", "empty settings.ini keeps opt-in Discord defaults");
+            var sample = new JikanCandidate { AniListId = 4224, MalId = 4224, Title = "Toradora!" };
+            Ok(DiscordRpc.AnimePage(sample, "none") == null && DiscordRpc.AnimePage(sample, "") == null && DiscordRpc.AnimePage(sample, null) == null,
+                "DiscordRpc.AnimePage returns null for none, empty, or null");
+
+            string dDir = TempFolder("b12-discord-private");
+            string dEp = Path.Combine(dDir, "Toradora - 01.mkv");
+            Touch(dEp);
+            var dSt = new Settings { DiscordRpc = true };
+            int netCalls = 0;
+            FakePlayer dFp = null;
+            using (var f = new MainForm(dSt, null) { PlayerFactory = _ => dFp = new FakePlayer(), CursorSource = () => new Point(-4000, -4000) })
+            {
+                f.AniSkipForTest.PostOverride = (u, b, c) => { netCalls++; return ToradoraAniList; };
+                f.AniSkipForTest.FetchOverride = (u, c) => { netCalls++; return "{\"data\":{\"mal_id\":1,\"title\":\"Tiger\"}}"; };
+                f.Show();
+                Pump(80);
+                dFp.State.Duration = 1400; dFp.State.Position = 30; dFp.State.Paused = false;
+                f.Open(dEp);
+                Pump(160);
+            }
+            Eq(0, netCalls, "Discord status alone makes zero AniList or Jikan lookups");
+
+            // 2. EpisodeRename .5 subtitle edge case: Show - 01.mkv must never grab Show - 01.5.srt
+            string rDir = TempFolder("b12-sub-edge");
+            string v1 = Path.Combine(rDir, "Show - 01.mkv");
+            string s1 = Path.Combine(rDir, "Show - 01.srt");
+            string s1En = Path.Combine(rDir, "Show - 01.en.srt");
+            string s15 = Path.Combine(rDir, "Show - 01.5.srt");
+            string s15En = Path.Combine(rDir, "Show - 01.5.en.srt");
+            var plan = EpisodeRename.Plan(
+                new[] { v1 },
+                "My Show",
+                NameFormat.Dash,
+                2,
+                _ => false,
+                new[] { v1, s1, s1En, s15, s15En });
+            Eq(1, plan.Count, "one video row planned");
+            var subNames = plan[0].Subs.Select(kv => Path.GetFileName(kv.Key)).OrderBy(x => x).ToList();
+            Eq("Show - 01.en.srt,Show - 01.srt", string.Join(",", subNames), "Show - 01.mkv grabs exact and .en subs only, never .5 subs");
+
+            // 3. MAL expired or revoked refresh token produces a clear reconnect message
+            var vault = new TokenVault(Path.Combine(sandbox, "b12-mal-revoked.dat"));
+            vault.Set("mal", new TrackerToken { Access = "old-access", Refresh = "revoked-refresh", ExpiresUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 60 });
+            var sync = new TrackerSync(new Settings(), vault, Path.Combine(sandbox, "b12-mal-queue.ini"));
+            var mal = (MalTracker)sync.Get("mal");
+            mal.ClientId = "cid";
+            mal.Http = (m, u, b, a) => u.Contains("/oauth2/token")
+                ? "{\"error\":\"invalid_grant\",\"message\":\"The refresh token is invalid.\"}"
+                : "{\"id\":4224}";
+            string authErr = null;
+            try { mal.GetAsync(4224, System.Threading.CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (TrackerAuthExpired ex) { authErr = ex.Message; }
+            Ok(authErr != null && authErr.IndexOf("Reconnect MAL", StringComparison.OrdinalIgnoreCase) >= 0,
+                "revoked MAL refresh token throws TrackerAuthExpired asking to reconnect (" + authErr + ")");
+
+            var outcome = sync.SyncAsync(new JikanCandidate { MalId = 4224, Episodes = 25 }, 3, rDir, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+            Ok(outcome.Failed.Count == 1 && outcome.Failed[0].Contains("MAL") && outcome.Failed[0].Contains("reconnect"),
+                "TrackerSync reports MAL reconnect message (" + string.Join(", ", outcome.Failed) + ")");
+
+            // 4. AnimePickerForm uses custom-drawn controls (zero ListView / ComboBox) and rescales on DPI change
+            Touch(v1);
+            var svc = new AniSkipService(Path.Combine(sandbox, "b12-picker-skip.ini")) { Folders = new AnimeFolderStore(Path.Combine(sandbox, "b12-picker-folders.ini")) };
+            using (var pf = new AnimePickerForm(1f, svc, new Settings(), rDir, PickerMode.Rename))
+            {
+                var all = AllControls(pf).ToList();
+                Eq(0, all.OfType<ListView>().Count(), "AnimePickerForm has zero native ListView controls");
+                Eq(0, all.OfType<ComboBox>().Count(), "AnimePickerForm has zero native ComboBox controls");
+                int w1 = pf.ClientSize.Width;
+                pf.SetScaleForTest(1.5f);
+                Ok(pf.ClientSize.Width > w1 + 200, "AnimePickerForm rescales cleanly on DPI change (" + w1 + " -> " + pf.ClientSize.Width + ")");
+            }
+        }
     }
 }

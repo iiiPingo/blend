@@ -37,9 +37,8 @@ namespace Blend
         // something wants to know the anime: AniSkip, the Discord card (poster, episode title, anime page button), or a connected tracker
         bool WantsIdentity => st.AniSkip || st.DiscordRpc && (st.DiscordPoster || st.DiscordEpisodeTitle || DiscordLinkSite != "none") || trackers.AnyOn;
 
-        // the Discord anime page button: the dropdown, or by default the tracker that's connected (AniList if neither or both)
-        string DiscordLinkSite => st.DiscordLink == "mal" || st.DiscordLink == "anilist" || st.DiscordLink == "none" ? st.DiscordLink
-            : trackers.Get("mal").Connected && !trackers.Get("anilist").Connected ? "mal" : "anilist";
+        // the Discord anime page button: off ("none") unless the user explicitly picks MAL or AniList
+        string DiscordLinkSite => st.DiscordLink == "mal" || st.DiscordLink == "anilist" ? st.DiscordLink : "none";
 
         // the playing episode's own title, once looked up (Discord's second line)
         string epTitle, epTitlePath;
@@ -54,9 +53,8 @@ namespace Blend
             {
                 t = await aniSkip.EpisodeTitleAsync(mal, ep, CancellationToken.None);
                 if (t != null) animeFolders.SetEpisodeTitle(id.Folder, mal, ep, t);   // "" (MAL has none) is kept too; a failed lookup isn't
-                Log.Note("discord episode title: " + (t == null ? "no answer from Jikan (offline, or MAL has no page for this episode yet)" : t.Length == 0 ? "MAL has none for ep " + ep : "\"" + t + "\"") + ", MAL " + mal);
             }
-            if (closing || player?.State.Path != path) return;
+            if (closing || IsDisposed || Disposing || player?.State.Path != path) return;
             epTitle = string.IsNullOrEmpty(t) ? null : t;
             epTitlePath = path;
             OnState();
@@ -73,16 +71,6 @@ namespace Blend
             playedSec = 0;
             lastPlayMs = -1;
             syncedForCurrent = false;
-            syncNote = null;
-        }
-
-        // why the automatic sync waits or skips, written once per file and reason
-        string syncNote;
-        void NoteSync(string key, string text)
-        {
-            if (syncNote == key) return;
-            syncNote = key;
-            Log.Note("tracker sync: " + text + ", file = " + System.IO.Path.GetFileName(player?.State.Path ?? ""));
         }
 
         async void StartAniSkipLookup(string path, double duration)
@@ -103,7 +91,7 @@ namespace Blend
                 if (wantSkips)
                 {
                     var found = await aniSkip.LookupFullAsync(path, duration, cts.Token);
-                    if (closing || cts.IsCancellationRequested || player?.State.Path != path) return;
+                    if (closing || IsDisposed || Disposing || cts.IsCancellationRequested || player?.State.Path != path) return;
                     id = found.Identity;
                     if (found.Segments.Count > 0)
                     {
@@ -114,7 +102,7 @@ namespace Blend
                 else
                 {
                     id = await aniSkip.ResolveAsync(path, cts.Token);
-                    if (closing || cts.IsCancellationRequested || player?.State.Path != path) return;
+                    if (closing || IsDisposed || Disposing || cts.IsCancellationRequested || player?.State.Path != path) return;
                 }
                 currentAnime = id;
                 currentAnimePath = path;
@@ -122,7 +110,6 @@ namespace Blend
                 if (id == null) return;
                 _ = LoadEpisodeTitleAsync(path, id);
                 string skip = AskSkipReason(id);
-                Log.Note("identify popup: " + (skip == null ? "shown" : "skipped, reason = " + skip) + ", file = " + path);
                 if (skip == null)
                 {
                     askedFolders.Add(id.Folder);
@@ -131,7 +118,6 @@ namespace Blend
                 else if (st.TrackWatching && trackers.AnyOn && id.Match != null)
                 {
                     if (animeFolders.IsConfirmed(id.Folder, id.Match)) _ = MarkWatchingLogged(id.Match);
-                    else Log.Note("tracker watching: skipped, " + id.Match.Name + " isn't confirmed for this folder yet (the first sync of an episode asks)");
                 }
             }
             catch (OperationCanceledException) { }
@@ -140,7 +126,7 @@ namespace Blend
 
         async Task MarkWatchingLogged(JikanCandidate anime)
         {
-            try { Log.Note("tracker watching: " + anime.Name + ": " + string.Join("; ", await trackers.MarkWatchingAsync(anime, CancellationToken.None))); }
+            try { await trackers.MarkWatchingAsync(anime, CancellationToken.None); }
             catch (Exception ex) { Log.Crash(ex); }
         }
 
@@ -157,13 +143,13 @@ namespace Blend
             return null;
         }
 
-        public Action<string, PickerMode> PickerShownForTest;
+        public Action<string, PickerMode> PickerShownForTest { get; set; }
         public void HookPickerForTest(AnimePickerForm f) => HookPicker(f);
         public bool SyncBusyForTest { set => syncBusy = value; }
 
         void AskIdentify(string folder, string file)
         {
-            if (closing || !Visible) { Log.Note("identify popup: not opened, the player window is closing or hidden"); return; }
+            if (closing || IsDisposed || Disposing || !Visible) return;
             ShowPicker(folder, PickerMode.Ask, null, file);
         }
 
@@ -252,20 +238,10 @@ namespace Blend
             if (ps.Playing && lastPlayMs >= 0) playedSec += Math.Min(1.0, (now - lastPlayMs) / 1000.0);   // a stall or a seek is not watching
             lastPlayMs = ps.Playing ? now : -1;
             var outro = Segments().FirstOrDefault(x => x.Kind == SkipKind.Outro);
-            bool past = TrackerSync.Due(st, ps.Position, ps.Duration, double.MaxValue, outro?.Start, ps.Eof);   // at the sync point, watch time aside
-            if (CurrentMatch == null || currentAnime.Parsed.Episode == null)
-            {
-                if (past) NoteSync("unknown", CurrentMatch == null ? "skipped, Blend isn't sure which anime this is" : "skipped, no episode number in the file name");
-                return;
-            }
-            if (!TrackerSync.Due(st, ps.Position, ps.Duration, playedSec, outro?.Start, ps.Eof))
-            {
-                if (past) NoteSync("wait", "waiting, at the sync point but only " + (int)playedSec + " s were really played (needs " + (int)Math.Min(st.TrackMinMinutes * 60.0, ps.Duration * 0.5) + "; seeking doesn't count)");
-                return;
-            }
+            if (CurrentMatch == null || currentAnime.Parsed.Episode == null) return;
+            if (!TrackerSync.Due(st, ps.Position, ps.Duration, playedSec, outro?.Start, ps.Eof)) return;
             if (syncBusy) return;
             syncedForCurrent = true;
-            NoteSync("due", "due, " + CurrentMatch.Name + " ep " + currentAnime.Parsed.Episode.Value + " after " + (int)playedSec + " s watched");
             BeginInvoke((Action)(() => SyncCurrent(false)));
         }
 
@@ -290,7 +266,7 @@ namespace Blend
                 {
                     f.TopMost = TopMost;
                     WithDialog(() => f.ShowDialog(this));
-                    if (f.Choice != PickerChoice.Picked) { Log.Note("tracker sync: not synced, the confirm window was closed without a pick"); ShowToast("Not synced. Blend will ask again next episode."); return; }
+                    if (f.Choice != PickerChoice.Picked) { ShowToast("Not synced. Blend will ask again next episode."); return; }
                     if (f.Picked.AniListId != anime.AniListId || f.Picked.MalId != anime.MalId) aniSkip.Override(id.Folder, f.Picked, currentAnimePath);
                     animeFolders.Confirm(id.Folder, f.Picked);
                     anime = f.Picked;
@@ -301,16 +277,13 @@ namespace Blend
             if (anime.Episodes.HasValue && ep > anime.Episodes.Value)
             {
                 if (manual) ShowToast("Not synced: " + anime.Name + " has " + anime.Episodes.Value + " episodes, this file says ep " + ep);
-                Log.Note("tracker sync: skipped, ep " + ep + " is past the last episode (" + anime.Episodes.Value + ") of " + anime.Name);
                 return;
             }
             syncBusy = true;
             try
             {
                 var o = await trackers.SyncAsync(anime, ep, id.Folder, CancellationToken.None);
-                Log.Note("tracker sync: " + (manual ? "by hand" : "automatic") + ", " + anime.Name + " ep " + ep + ": updated [" + string.Join(", ", o.Changes.Select(c => c.Tracker.Name)) +
-                    "], already had it [" + string.Join(", ", o.Already) + "], queued [" + string.Join(", ", o.Queued) + "], failed [" + string.Join(", ", o.Failed) + "]");
-                if (closing) return;
+                if (closing || IsDisposed || Disposing) return;
                 string name = anime.Name;
                 if (o.Changes.Count > 0)
                 {
@@ -318,8 +291,13 @@ namespace Blend
                     toast.Dismiss();
                     skipToast.Pop(this, ToastArea(true), "Synced " + name + " ep " + ep + " to " + sites, "Undo", async () =>
                     {
-                        int n = await trackers.UndoAsync(o, CancellationToken.None);
-                        ShowToast(n > 0 ? "Put your list back" : "Couldn't undo: check your list");
+                        try
+                        {
+                            int n = await trackers.UndoAsync(o, CancellationToken.None);
+                            if (closing || IsDisposed || Disposing) return;
+                            ShowToast(n > 0 ? "Put your list back" : "Couldn't undo: check your list");
+                        }
+                        catch (Exception ex) { Log.Crash(ex); }
                     });
                 }
                 else if (o.Queued.Count > 0) ShowToast("Offline: " + name + " ep " + ep + " will sync to " + string.Join(" and ", o.Queued) + " later");

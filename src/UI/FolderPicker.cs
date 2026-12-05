@@ -9,16 +9,14 @@ namespace Blend
     // .NET Framework's FolderBrowserDialog is the old tree, so it is only the fallback if the modern one fails.
     static class FolderPicker
     {
-        public static Func<string, string, string> TestPick;   // tests: (title, start) -> the folder "picked", or null
+        public static Func<string, string, string> TestPick { get; set; }   // tests: (title, start) -> the folder "picked", or null
 
         public static string Pick(IWin32Window owner, string title, string start)
         {
             if (TestPick != null) return TestPick(title, start);
             try
             {
-                string picked = PickModern(owner?.Handle ?? IntPtr.Zero, title, start);
-                Log.Note("folder picker: modern dialog, " + (picked == null ? "cancelled" : "picked " + picked));
-                return picked;
+                return PickModern(owner?.Handle ?? IntPtr.Zero, title, start);
             }
             catch (Exception ex) { Log.Note("folder picker: modern dialog failed, using the old one: " + ex.Message); }
             using (var d = new FolderBrowserDialog { Description = title, ShowNewFolderButton = false })
@@ -51,15 +49,24 @@ namespace Blend
                 if (Directory.Exists(start))
                 {
                     var iid = typeof(IShellItem).GUID;
-                    if (SHCreateItemFromParsingName(start, IntPtr.Zero, ref iid, out IShellItem at) == 0) d.SetFolder(at);
+                    if (SHCreateItemFromParsingName(start, IntPtr.Zero, ref iid, out IShellItem at) == 0 && at != null)
+                    {
+                        try { d.SetFolder(at); }
+                        finally { Marshal.ReleaseComObject(at); }
+                    }
                 }
                 int hr = d.Show(owner);
                 if (hr == ERROR_CANCELLED) return null;
                 Marshal.ThrowExceptionForHR(hr);
                 d.GetResult(out IShellItem item);
-                item.GetDisplayName(SIGDN_FILESYSPATH, out IntPtr p);
-                try { return Marshal.PtrToStringUni(p); }
-                finally { Marshal.FreeCoTaskMem(p); }
+                if (item == null) return null;
+                try
+                {
+                    item.GetDisplayName(SIGDN_FILESYSPATH, out IntPtr p);
+                    try { return Marshal.PtrToStringUni(p); }
+                    finally { Marshal.FreeCoTaskMem(p); }
+                }
+                finally { Marshal.ReleaseComObject(item); }
             }
             finally { Marshal.ReleaseComObject(d); }
         }

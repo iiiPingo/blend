@@ -51,8 +51,8 @@ namespace Blend
         public string LastFolder = "";                   // lastfolder=path: where the folder picker opens next time
         public bool TaskbarButtons = true;               // taskbarbuttons=0: no Previous / Play / Next under the taskbar preview
         public bool FolderMenu;                          // foldermenu=1: "Identify and rename episodes with Blend" on the folder right-click menu
-        public bool DiscordEpisodeTitle = true;          // discordeptitle=0: no episode title line (looked up on MyAnimeList via Jikan)
-        public string DiscordLink = "";                  // discordlink=mal|anilist|none; empty: the connected tracker, else AniList
+        public bool DiscordEpisodeTitle;                 // discordeptitle=1: show episode title line (looked up on MyAnimeList via Jikan)
+        public string DiscordLink = "none";              // discordlink=mal|anilist|none (default none: never look up titles online automatically)
         public bool DiscordPoster;                       // discordposter=1: the anime's AniList cover as the Discord picture (sends the title to AniList)
         public string TrackWhen = "percent";             // trackwhen=percent|outro|end|manual
         public int TrackPercent = 80;                    // trackpercent: 50..100
@@ -165,8 +165,8 @@ namespace Blend
                         case "foldermenu": s.FolderMenu = v == "1"; break;
                         case "taskbarbuttons": s.TaskbarButtons = v != "0"; break;
                         case "discordposter": s.DiscordPoster = v == "1"; break;
-                        case "discordeptitle": s.DiscordEpisodeTitle = v != "0"; break;
-                        case "discordlink": s.DiscordLink = v == "mal" || v == "anilist" || v == "none" ? v : ""; break;
+                        case "discordeptitle": s.DiscordEpisodeTitle = v == "1"; break;
+                        case "discordlink": s.DiscordLink = v == "mal" || v == "anilist" || v == "none" ? v : "none"; break;
                         case "trackwhen": s.TrackWhen = v.ToLowerInvariant(); break;
                         case "trackpercent": if (int.TryParse(v, out int tp)) s.TrackPercent = tp; break;
                         case "trackminutes": if (int.TryParse(v, out int tm)) s.TrackMinMinutes = tm; break;

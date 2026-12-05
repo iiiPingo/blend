@@ -68,7 +68,7 @@ namespace Blend
                 catch (Exception ex)
                 {
                     Log.Crash(ex);
-                    MessageBox.Show("Blend couldn't start: " + ex.Message + "\n\nDetails are in " + Paths.CrashLog, "Blend", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    BlendDialog.Show(null, "Blend couldn't start: " + ex.Message + "\n\nDetails are in " + Paths.CrashLog, "Blend");
                     return 1;
                 }
                 finally { KeepAwake.Set(false); }
@@ -95,10 +95,10 @@ namespace Blend
                     st.Save();
                 }
                 if (!Directory.Exists(folder))
-                { MessageBox.Show("That folder can't be found.", "Blend", MessageBoxButtons.OK, MessageBoxIcon.Information); return 1; }
+                { BlendDialog.Show(null, "That folder can't be found.", "Blend"); return 1; }
                 folder = Path.GetFullPath(folder);
                 if (EpisodeRename.Videos(folder).Count == 0)
-                { MessageBox.Show("There are no video files in " + folder + ".", "Blend", MessageBoxButtons.OK, MessageBoxIcon.Information); return 0; }
+                { BlendDialog.Show(null, "There are no video files in " + folder + ".", "Blend"); return 0; }
                 var resume = new ResumeStore();
                 resume.Load(Paths.Resume);
                 var svc = new AniSkipService(Paths.AniSkip) { Folders = new AnimeFolderStore(Paths.AnimeFolders) };
@@ -106,7 +106,7 @@ namespace Blend
                     Application.Run(f);
                 return 0;
             }
-            catch (Exception ex) { Log.Crash(ex); MessageBox.Show("Blend couldn't open the rename window: " + ex.Message, "Blend", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
+            catch (Exception ex) { Log.Crash(ex); BlendDialog.Show(null, "Blend couldn't open the rename window: " + ex.Message, "Blend"); return 1; }
         }
     }
 }

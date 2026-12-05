@@ -94,15 +94,16 @@ namespace Blend
                             : new[] { "https://anilist.co/settings/developer", "Create New Application", redirect, "Client ID", "secret", "one year", "can't be deleted", "Common problems" };
                         var missing = want.Where(x => all.IndexOf(x, StringComparison.Ordinal) < 0).ToList();
                         Ok(missing.Count == 0, (mal ? "3" : "4") + ": the tutorial is in the window (missing: " + string.Join(", ", missing) + ")");
+                        string copied = null;
+                        sf.CopyTextForTest = text => copied = text;
                         var copies = AllControls(shown).OfType<Button>().Where(x => x.Text == "Copy").ToList();
                         Ok(copies.Count == (mal ? 2 : 1), (mal ? "3" : "4") + ": Copy buttons (" + copies.Count + ")");
                         if (copies.Count > 0)
                         {
-                            Clipboard.Clear();
                             copies[0].PerformClick();
-                            Eq(redirect, Clipboard.ContainsText() ? Clipboard.GetText() : null, (mal ? "3" : "4") + ": Copy puts the exact redirect URL on the clipboard");
+                            Eq(redirect, copied, (mal ? "3" : "4") + ": Copy puts the exact redirect URL on the clipboard");
                         }
-                        if (mal && copies.Count > 1) { copies[1].PerformClick(); Eq(MalTracker.Description, Clipboard.GetText(), "3: and the description"); }
+                        if (mal && copies.Count > 1) { copies[1].PerformClick(); Eq(MalTracker.Description, copied, "3: and the description"); }
                         var tut = AllControls(shown).OfType<TextBox>().First(x => x.Multiline);
                         Ok(AllControls(shown).Where(x => x != tut && x.Visible).All(x => x.Bottom <= shown.ClientSize.Height && x.Right <= shown.ClientSize.Width), (mal ? "3" : "4") + ": every box and button fits in the window");
                         shown.Hide();

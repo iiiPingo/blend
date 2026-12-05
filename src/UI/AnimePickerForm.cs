@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -17,20 +18,20 @@ namespace Blend
     //   Rename: the rename tool: pick, choose one name format for every episode, preview, confirm
     sealed class AnimePickerForm : Form
     {
-        readonly float s;
+        float s;
         readonly AniSkipService svc;
         readonly Settings st;
         string folder;
         PickerMode mode;
         readonly TextBox search = new TextBox();
-        readonly ListView results = new ListView();
+        readonly AnimeResultList results;
         readonly Label message = new Label(), status = new Label(), renameHead = new Label();
         readonly TextBox titleBox = new TextBox();
-        readonly ComboBox formatBox = new ComboBox(), padBox = new ComboBox();
-        readonly ListView preview = new ListView();
+        readonly PickerDropBtn formatBox, padBox;
+        readonly RenamePreviewList preview;
         readonly FlowLayoutPanel buttons = new FlowLayoutPanel();
         readonly System.Windows.Forms.Timer debounce = new System.Windows.Forms.Timer { Interval = 450 };
-        readonly Font fBody, fSmall, fBtn;
+        Font fBody, fSmall, fBtn;
         CancellationTokenSource searchCts;
         List<JikanCandidate> found = new List<JikanCandidate>();
         List<RenameRow> rows = new List<RenameRow>();
@@ -45,8 +46,14 @@ namespace Blend
 
         public AnimePickerForm(float scale, AniSkipService service, Settings settings, string folder, PickerMode mode, string text = null, JikanCandidate current = null)
         {
-            s = scale; svc = service; st = settings; this.folder = folder; this.mode = mode;
+            s = scale > 0.25f ? scale : Dpi.Primary;
+            svc = service; st = settings; this.folder = folder; this.mode = mode;
             fBody = Theme.Ui(9.5f, s); fSmall = Theme.Ui(8.75f, s); fBtn = Theme.UiSemi(9.25f, s);
+            results = new AnimeResultList(s);
+            formatBox = new PickerDropBtn(s, "picker:format");
+            padBox = new PickerDropBtn(s, "picker:pad");
+            preview = new RenamePreviewList(s);
+
             Text = mode == PickerMode.Rename ? "Identify and rename episodes" : "Which anime is this?";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
@@ -70,42 +77,27 @@ namespace Blend
             search.TextChanged += (o, e) => { debounce.Stop(); debounce.Start(); };
             debounce.Tick += (o, e) => { debounce.Stop(); RunSearch(); };
 
-            List(results, fBody);
-            results.HeaderStyle = ColumnHeaderStyle.None;
-            results.Columns.Add("Anime", S(330));
-            results.Columns.Add("Details", S(170));
             results.SelectedIndexChanged += (o, e) => OnPick();
-            results.DoubleClick += (o, e) => { if (mode == PickerMode.Pick && Selected != null) Finish(PickerChoice.Picked); };
+            results.ItemActivated += (o, e) => { if (mode == PickerMode.Pick && Selected != null) Finish(PickerChoice.Picked); };
 
             titleBox.Font = fBody; titleBox.BackColor = Theme.Card; titleBox.ForeColor = Theme.Text; titleBox.BorderStyle = BorderStyle.FixedSingle;
             titleBox.TextChanged += (o, e) => Rebuild();
-            foreach (var cb in new[] { formatBox, padBox }) { cb.DropDownStyle = ComboBoxStyle.DropDownList; cb.Font = fBody; cb.FlatStyle = FlatStyle.Flat; cb.BackColor = Theme.Card; cb.ForeColor = Theme.Text; }
-            formatBox.Items.AddRange(EpisodeRename.Formats.Select(EpisodeRename.Label).ToArray());
-            padBox.Items.AddRange(new object[] { "2 digits (01)", "3 digits (001)" });
-            formatBox.SelectedIndex = Array.IndexOf(EpisodeRename.Formats, st.RenameFormat);
+
+            formatBox.SetItems(EpisodeRename.Formats.Select(EpisodeRename.Label).ToArray());
+            padBox.SetItems(new[] { "2 digits (01)", "3 digits (001)" });
+            formatBox.SelectedIndex = Math.Max(0, Array.IndexOf(EpisodeRename.Formats, st.RenameFormat));
             padBox.SelectedIndex = st.RenamePad == 3 ? 1 : 0;
             // one choice for every episode: picking a format rebuilds the whole preview, and becomes the default next time
             formatBox.SelectedIndexChanged += (o, e) => { st.RenameFormat = EpisodeRename.Formats[Math.Max(0, formatBox.SelectedIndex)]; st.Save(); Rebuild(); };
             padBox.SelectedIndexChanged += (o, e) => { st.RenamePad = padBox.SelectedIndex == 1 ? 3 : 2; st.Save(); Rebuild(); };
 
-            List(preview, fSmall);
-            preview.CheckBoxes = true;
-            preview.Columns.Add("Now", S(250));
-            preview.Columns.Add("New name", S(250));
-            preview.Columns.Add("", S(200));
-            preview.ItemChecked += (o, e) =>
-            {
-                if (filling || !(e.Item.Tag is RenameRow r)) return;
-                r.Include = e.Item.Checked;
-                e.Item.SubItems[2].Text = r.Status;
-                UpdateButtons();
-            };
+            preview.RowToggled += (o, e) => { if (!filling) UpdateButtons(); };
 
             buttons.FlowDirection = FlowDirection.RightToLeft;
             buttons.BackColor = Theme.Bg;
             Controls.AddRange(new Control[] { message, search, results, status, renameHead, titleBox, formatBox, padBox, preview, buttons });
 
-            if (current != null) { found = new List<JikanCandidate> { current }; Fill(); results.Items[0].Selected = true; }
+            if (current != null) { found = new List<JikanCandidate> { current }; Fill(); results.SelectedIndex = 0; }
             search.Text = current?.Name ?? FirstQuery();
             // a folder, or a file meaning its folder, dropped anywhere on the rename window renames that folder instead
             foreach (var c in new Control[] { this }.Concat(Controls.Cast<Control>()))
@@ -126,10 +118,11 @@ namespace Blend
         }
 
         public string Folder => folder;
-        public string Anchor { get; set; }   // the file the window was opened for, or null (decides the pick's scope and the ticks in a mixed folder)
+        public new string Anchor { get; set; }   // the file the window was opened for, or null (decides the pick's scope and the ticks in a mixed folder)
         public string RenameFolder { get; private set; }   // the folder a rename or Undo is changing, for BeforeRename
         public void UndoForTest() => UndoRename();
         public bool MessageFitsForTest => !message.AutoEllipsis && message.Height >= MessageHeight();
+        public void SetScaleForTest(float newScale) => SetScale(newScale);
 
         public bool DropPath(string path)
         {
@@ -153,17 +146,28 @@ namespace Blend
 
         string FolderName => Path.GetFileName(folder.TrimEnd('\\')) is string n && n.Length > 0 ? n : folder;
 
-        JikanCandidate Selected => results.SelectedItems.Count > 0 ? results.SelectedItems[0].Tag as JikanCandidate : null;
+        JikanCandidate Selected => results.SelectedItem;
 
         void Style(Label l, Font f, Color c) { l.Font = f; l.ForeColor = c; l.BackColor = Theme.Bg; l.AutoEllipsis = true; }
 
         // the message wraps to as many lines as it needs, never cut off with "..."
         int MessageHeight(int width = -1) => Math.Max(S(40), TextRenderer.MeasureText(message.Text, message.Font, new Size(width < 0 ? message.Width : width, 0), TextFormatFlags.WordBreak).Height);
 
-        void List(ListView l, Font f)
+        void SetScale(float newScale)
         {
-            l.View = View.Details; l.FullRowSelect = true; l.MultiSelect = false; l.HideSelection = false;
-            l.Font = f; l.BackColor = Theme.Card; l.ForeColor = Theme.Text; l.BorderStyle = BorderStyle.FixedSingle;
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            PopupMenu.CloseCurrent();
+            var oldBody = fBody; var oldSmall = fSmall; var oldBtn = fBtn;
+            fBody = Theme.Ui(9.5f, s); fSmall = Theme.Ui(8.75f, s); fBtn = Theme.UiSemi(9.25f, s);
+            message.Font = fBody; search.Font = fBody; titleBox.Font = fBody;
+            status.Font = fSmall; renameHead.Font = fSmall;
+            results.SetScale(s);
+            formatBox.SetScale(s);
+            padBox.SetScale(s);
+            preview.SetScale(s);
+            Layout_();
+            oldBody?.Dispose(); oldSmall?.Dispose(); oldBtn?.Dispose();
         }
 
         // ---------------------------------------------------------------- layout: the rename part shows only in Rename mode
@@ -183,7 +187,6 @@ namespace Blend
                 formatBox.SetBounds(titleBox.Right + S(8), y, S(190), S(26));
                 padBox.SetBounds(formatBox.Right + S(8), y, S(134), S(26)); y += S(34);
                 preview.SetBounds(x, y, inner, S(230)); y += preview.Height + S(8);
-                preview.Columns[0].Width = inner * 34 / 100; preview.Columns[1].Width = inner * 34 / 100; preview.Columns[2].Width = inner * 30 / 100;
             }
             // the buttons wrap onto more rows when they don't fit one (the pop-up's four never do): size the row to them
             buttons.Width = inner;
@@ -201,7 +204,7 @@ namespace Blend
                 BackColor = primary ? Theme.Accent : Theme.CardHi, ForeColor = primary ? Theme.Ink : Theme.Text, Cursor = Cursors.Hand,
                 Margin = new Padding(S(6), 0, 0, S(6)), Padding = new Padding(S(6), 0, S(6), 0),
             };
-            b.FlatAppearance.BorderColor = Theme.Hairline;
+            b.FlatAppearance.BorderColor = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
             b.FlatAppearance.BorderSize = primary ? 0 : 1;
             b.FlatAppearance.MouseOverBackColor = primary ? Theme.AccentHover : Theme.CardHover;
             b.Click += (o, e) => Log.Safe(click);
@@ -213,7 +216,9 @@ namespace Blend
 
         void MakeButtons()
         {
+            var old = buttons.Controls.Cast<Control>().ToList();
             buttons.Controls.Clear();
+            foreach (var c in old) c.Dispose();
             switch (mode)
             {
                 case PickerMode.Pick:
@@ -259,7 +264,7 @@ namespace Blend
             if (string.IsNullOrWhiteSpace(q)) return;
             status.Text = "Searching AniList...";
             var list = await svc.SearchAsync(q, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
+            if (cts.IsCancellationRequested || IsDisposed || Disposing) return;
             if (list == null) { status.Text = "Couldn't reach AniList. Check the connection and type again."; return; }
             var keep = Selected;
             found = list;
@@ -267,27 +272,19 @@ namespace Blend
             Fill();
             status.Text = found.Count == 0 ? "No anime found. Try another spelling or the Japanese title." : "Pick the right one. Seasons and parts are separate entries.";
             int i = keep == null ? -1 : found.FindIndex(c => c.AniListId == keep.AniListId && c.MalId == keep.MalId);
-            if (i >= 0) results.Items[i].Selected = true;
+            if (i >= 0) results.SelectedIndex = i;
         }
 
         public void SetResultsForTest(List<JikanCandidate> list, int pick)
         {
-            if (!results.IsHandleCreated) { var _ = Handle; _ = results.Handle; }   // selection needs a real list view
-            found = list; Fill();
-            if (pick >= 0) results.Items[pick].Selected = true;
+            found = list ?? new List<JikanCandidate>();
+            Fill();
+            if (pick >= 0 && pick < found.Count) results.SelectedIndex = pick;
         }
 
         void Fill()
         {
-            results.BeginUpdate();
-            results.Items.Clear();
-            foreach (var c in found)
-            {
-                var item = new ListViewItem(c.Name) { Tag = c };
-                item.SubItems.Add(c.Detail);
-                results.Items.Add(item);
-            }
-            results.EndUpdate();
+            results.SetItems(found);
             UpdateButtons();
         }
 
@@ -324,17 +321,7 @@ namespace Blend
         void ShowRows()
         {
             filling = true;
-            preview.BeginUpdate();
-            preview.Items.Clear();
-            foreach (var r in rows)
-            {
-                var item = new ListViewItem(Path.GetFileName(r.OldPath)) { Tag = r, Checked = r.Include && r.Flag == RenameFlag.None };
-                item.SubItems.Add(r.NewPath != null ? Path.GetFileName(r.NewPath) : "");
-                item.SubItems.Add(r.Status);
-                if (r.Flag != RenameFlag.None || r.Result != null && !r.Done) item.ForeColor = r.Flag == RenameFlag.Same ? Theme.Dim : Theme.Red;
-                preview.Items.Add(item);
-            }
-            preview.EndUpdate();
+            preview.SetRows(rows);
             filling = false;
             if (rows.Count == 0 && Selected != null) status.Text = "No video files in this folder.";
             UpdateButtons();
@@ -344,8 +331,8 @@ namespace Blend
         {
             var todo = rows.Where(r => r.CanRename).ToList();
             if (todo.Count == 0 || Selected == null) return;
-            if (MessageBox.Show(this, "Rename " + todo.Count + " file" + (todo.Count > 1 ? "s" : "") + " in " + FolderName + "?\n\nEach file keeps its format and subtitles. Undo last rename puts the names back.",
-                "Rename episodes", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (BlendDialog.Show(this, "Rename " + todo.Count + " file" + (todo.Count > 1 ? "s" : "") + " in " + FolderName + "?\n\nEach file keeps its format and subtitles. Undo last rename puts the names back.",
+                "Rename episodes", MessageBoxButtons.OKCancel, s) != DialogResult.OK) return;
             RenameFolder = folder;
             BeforeRename?.Invoke();
             try { EpisodeRename.Apply(rows, Moved, Paths.RenameUndo); }
@@ -407,23 +394,390 @@ namespace Blend
             buttons.PerformLayout();
             return buttons.Controls.OfType<Button>().Where(b => b.Left >= 0 && b.Top >= 0 && b.Right <= buttons.Width && b.Bottom <= buttons.Height && buttons.Bottom <= ClientSize.Height).Select(b => b.Text);
         }
-        public void SetFormatForTest(NameFormat f) => formatBox.SelectedIndex = Array.IndexOf(EpisodeRename.Formats, f);
+        public void SetFormatForTest(NameFormat f) => formatBox.SelectedIndex = Math.Max(0, Array.IndexOf(EpisodeRename.Formats, f));
         public string TitleText { get => titleBox.Text; set => titleBox.Text = value; }
 
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.ApplyTitleBar(Handle); }
         protected override void OnShown(EventArgs e) { base.OnShown(e); debounce.Stop(); search.Focus(); search.SelectAll(); RunSearch(); }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Dpi.WM_DPICHANGED)
+            {
+                float newScale = Dpi.FromMessage(m.WParam);
+                var suggested = Dpi.SuggestedRect(m.LParam);
+                SetScale(newScale);
+                Location = new Point(suggested.X, suggested.Y);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == Keys.Escape) { Finish(applied ? Choice : PickerChoice.None); return true; }
-            if (keyData == Keys.Down && search.Focused && results.Items.Count > 0) { results.Focus(); results.Items[0].Selected = true; return true; }
+            if (keyData == Keys.Down && search.Focused && results.Count > 0) { results.Focus(); results.SelectedIndex = 0; return true; }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { debounce.Dispose(); searchCts?.Cancel(); fBody.Dispose(); fSmall.Dispose(); fBtn.Dispose(); }
+            if (disposing) { PopupMenu.CloseCurrent(); debounce.Dispose(); searchCts?.Cancel(); fBody?.Dispose(); fSmall?.Dispose(); fBtn?.Dispose(); }
             base.Dispose(disposing);
+        }
+
+        // ---------------------------------------------------------------- custom-drawn dark/OLED anime search list
+        sealed class AnimeResultList : MbControl
+        {
+            readonly SmoothScroller sc;
+            List<JikanCandidate> items = new List<JikanCandidate>();
+            Font fMain, fSub;
+            int selected = -1, hover = -1;
+
+            public event EventHandler SelectedIndexChanged;
+            public event EventHandler ItemActivated;
+
+            int RowH => S(30);
+            public int Count => items.Count;
+            public JikanCandidate SelectedItem => selected >= 0 && selected < items.Count ? items[selected] : null;
+
+            public int SelectedIndex
+            {
+                get => selected;
+                set
+                {
+                    int next = value < 0 || value >= items.Count ? -1 : value;
+                    if (selected == next) return;
+                    selected = next;
+                    EnsureVisible(selected);
+                    Invalidate();
+                    SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+                }
+            }
+
+            public AnimeResultList(float scale) : base(scale)
+            {
+                BackColor = Theme.Card;
+                SetStyle(ControlStyles.Selectable, true);
+                BuildFonts();
+                sc = new SmoothScroller(this, () => Math.Max(0, items.Count * RowH + S(8) - Height)) { S = v => S(v) };
+            }
+
+            void BuildFonts()
+            {
+                var o1 = fMain; var o2 = fSub;
+                fMain = Theme.Ui(9.5f, s);
+                fSub = Theme.Ui(8.5f, s);
+                Font = fMain;
+                o1?.Dispose(); o2?.Dispose();
+            }
+
+            protected override void OnScaleChanged()
+            {
+                BuildFonts();
+                sc.S = v => S(v);
+                sc.Fit();
+            }
+
+            public void SetItems(List<JikanCandidate> list)
+            {
+                items = list ?? new List<JikanCandidate>();
+                selected = -1;
+                hover = -1;
+                sc.JumpTo(0);
+                sc.Fit();
+                Invalidate();
+            }
+
+            void EnsureVisible(int idx)
+            {
+                if (idx < 0) return;
+                int top = S(4) + idx * RowH, bot = top + RowH;
+                if (top < sc.Value) sc.JumpTo(top - S(4));
+                else if (bot > sc.Value + Height) sc.JumpTo(bot - Height + S(4));
+            }
+
+            int Hit(int y)
+            {
+                int i = (y + sc.Value - S(4)) / Math.Max(1, RowH);
+                return i >= 0 && i < items.Count ? i : -1;
+            }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                if (e is HandledMouseEventArgs h) h.Handled = true;
+                sc.Wheel(e.Delta, S(72));
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                Focus();
+                if (sc.MouseDown(e)) return;
+                if (e.Button != MouseButtons.Left) return;
+                int i = Hit(e.Y);
+                if (i >= 0) SelectedIndex = i;
+            }
+
+            protected override void OnMouseDoubleClick(MouseEventArgs e)
+            {
+                base.OnMouseDoubleClick(e);
+                if (e.Button != MouseButtons.Left) return;
+                int i = Hit(e.Y);
+                if (i >= 0) { SelectedIndex = i; ItemActivated?.Invoke(this, EventArgs.Empty); }
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (sc.MouseMove(e)) return;
+                int i = Hit(e.Y);
+                if (i != hover) { hover = i; Invalidate(); }
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); sc.MouseUp(e); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover >= 0) { hover = -1; Invalidate(); } }
+            protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); sc.CaptureLost(); }
+            protected override void OnResize(EventArgs e) { base.OnResize(e); sc?.Fit(); }
+            protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+            protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+            protected override bool IsInputKey(Keys keyData) =>
+                keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Home || keyData == Keys.End || keyData == Keys.PageUp || keyData == Keys.PageDown || base.IsInputKey(keyData);
+
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                base.OnKeyDown(e);
+                if (items.Count == 0) return;
+                if (e.KeyCode == Keys.Down) { SelectedIndex = Math.Min(items.Count - 1, selected + 1); e.Handled = true; }
+                else if (e.KeyCode == Keys.Up) { SelectedIndex = Math.Max(0, selected <= 0 ? 0 : selected - 1); e.Handled = true; }
+                else if (e.KeyCode == Keys.Home) { SelectedIndex = 0; e.Handled = true; }
+                else if (e.KeyCode == Keys.End) { SelectedIndex = items.Count - 1; e.Handled = true; }
+                else if (e.KeyCode == Keys.Enter && selected >= 0) { ItemActivated?.Invoke(this, EventArgs.Empty); e.Handled = true; }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Theme.Card);
+                int padX = S(6), barPad = S(12), rowW = Math.Max(0, Width - padX * 2 - barPad);
+                int rh = RowH;
+                int y0 = S(4) - sc.Value;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    int y = y0 + i * rh;
+                    if (y + rh < 0 || y > Height) continue;
+                    var rr = new Rectangle(padX, y + S(1), rowW, rh - S(2));
+                    if (i == selected)
+                    {
+                        Theme.Fill(g, rr, Theme.AccentSoft, S(5));
+                        Theme.Fill(g, new Rectangle(rr.X, rr.Y + S(5), Math.Max(2, S(3)), Math.Max(4, rr.Height - S(10))), Theme.Accent, S(1.5f));
+                    }
+                    else if (i == hover)
+                    {
+                        Theme.Fill(g, rr, Theme.CardHi, S(5));
+                    }
+                    var c = items[i];
+                    int detailW = Math.Min(S(180), rowW * 35 / 100);
+                    var nameR = new Rectangle(rr.X + S(10), rr.Y, Math.Max(0, rr.Width - detailW - S(16)), rr.Height);
+                    var detR = new Rectangle(nameR.Right + S(6), rr.Y, Math.Max(0, detailW - S(4)), rr.Height);
+                    TextRenderer.DrawText(g, c.Name ?? "", fMain, nameR, Theme.Text, Ux.L);
+                    if (!string.IsNullOrEmpty(c.Detail))
+                        TextRenderer.DrawText(g, c.Detail, fSub, detR, Theme.Sub, Ux.R);
+                }
+                sc.DrawBar(g);
+                Color edge = Focused ? Theme.Accent : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                using (var pen = new Pen(edge, Math.Max(1, s)))
+                    g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) { sc?.Dispose(); fMain?.Dispose(); fSub?.Dispose(); fMain = fSub = null; }
+                base.Dispose(disposing);
+            }
+        }
+
+        // ---------------------------------------------------------------- custom-drawn dark/OLED rename preview table
+        sealed class RenamePreviewList : MbControl
+        {
+            readonly SmoothScroller sc;
+            List<RenameRow> items = new List<RenameRow>();
+            Font fRow, fHead;
+            int hover = -1, selected = -1;
+
+            public event EventHandler RowToggled;
+
+            int HeaderH => S(26);
+            int RowH => S(28);
+
+            public RenamePreviewList(float scale) : base(scale)
+            {
+                BackColor = Theme.Card;
+                SetStyle(ControlStyles.Selectable, true);
+                BuildFonts();
+                sc = new SmoothScroller(this, () => Math.Max(0, items.Count * RowH + S(4) - Math.Max(0, Height - HeaderH))) { S = v => S(v) };
+            }
+
+            void BuildFonts()
+            {
+                var o1 = fRow; var o2 = fHead;
+                fRow = Theme.Ui(8.75f, s);
+                fHead = Theme.UiSemi(8.5f, s);
+                Font = fRow;
+                o1?.Dispose(); o2?.Dispose();
+            }
+
+            protected override void OnScaleChanged()
+            {
+                BuildFonts();
+                sc.S = v => S(v);
+                sc.Fit();
+            }
+
+            public void SetRows(List<RenameRow> list)
+            {
+                items = list ?? new List<RenameRow>();
+                hover = -1;
+                if (selected >= items.Count) selected = items.Count - 1;
+                sc.Fit();
+                Invalidate();
+            }
+
+            int Hit(int y)
+            {
+                if (y < HeaderH) return -1;
+                int i = (y - HeaderH + sc.Value) / Math.Max(1, RowH);
+                return i >= 0 && i < items.Count ? i : -1;
+            }
+
+            void ToggleRow(int i)
+            {
+                if (i < 0 || i >= items.Count) return;
+                var r = items[i];
+                if (r.Flag != RenameFlag.None) return;
+                r.Include = !r.Include;
+                Invalidate();
+                RowToggled?.Invoke(this, EventArgs.Empty);
+            }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                if (e is HandledMouseEventArgs h) h.Handled = true;
+                sc.Wheel(e.Delta, S(72));
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                Focus();
+                if (sc.MouseDown(e)) return;
+                if (e.Button != MouseButtons.Left) return;
+                int i = Hit(e.Y);
+                if (i >= 0) { selected = i; ToggleRow(i); }
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (sc.MouseMove(e)) return;
+                int i = Hit(e.Y);
+                if (i != hover) { hover = i; Invalidate(); }
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); sc.MouseUp(e); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); if (hover >= 0) { hover = -1; Invalidate(); } }
+            protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); sc.CaptureLost(); }
+            protected override void OnResize(EventArgs e) { base.OnResize(e); sc?.Fit(); }
+            protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+            protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+            protected override bool IsInputKey(Keys keyData) =>
+                keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Space || base.IsInputKey(keyData);
+
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                base.OnKeyDown(e);
+                if (items.Count == 0) return;
+                if (e.KeyCode == Keys.Down) { selected = Math.Min(items.Count - 1, selected + 1); Invalidate(); e.Handled = true; }
+                else if (e.KeyCode == Keys.Up) { selected = Math.Max(0, selected <= 0 ? 0 : selected - 1); Invalidate(); e.Handled = true; }
+                else if (e.KeyCode == Keys.Space && selected >= 0) { ToggleRow(selected); e.Handled = true; }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Theme.Card);
+
+                int hh = HeaderH, rh = RowH;
+                int barPad = S(12), usableW = Math.Max(0, Width - barPad);
+                int chkArea = S(30);
+                int colW = Math.Max(0, usableW - chkArea);
+                int c0 = colW * 35 / 100, c1 = colW * 35 / 100, c2 = Math.Max(0, colW - c0 - c1);
+
+                // header
+                using (var hb = new SolidBrush(Theme.CardSoft)) g.FillRectangle(hb, 1, 1, Math.Max(0, Width - 2), hh - 1);
+                using (var sep = new Pen(Theme.Border, 1)) g.DrawLine(sep, 1, hh, Width - 2, hh);
+                TextRenderer.DrawText(g, "Now", fHead, new Rectangle(chkArea, 0, c0 - S(6), hh), Theme.Sub, Ux.L);
+                TextRenderer.DrawText(g, "New name", fHead, new Rectangle(chkArea + c0, 0, c1 - S(6), hh), Theme.Sub, Ux.L);
+                TextRenderer.DrawText(g, "Status", fHead, new Rectangle(chkArea + c0 + c1, 0, c2 - S(6), hh), Theme.Sub, Ux.L);
+
+                // rows clipped below header
+                var state = g.Save();
+                g.SetClip(new Rectangle(1, hh + 1, Math.Max(0, Width - 2), Math.Max(0, Height - hh - 2)));
+                int y0 = hh + S(2) - sc.Value;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    int y = y0 + i * rh;
+                    if (y + rh < hh || y > Height) continue;
+                    var r = items[i];
+                    var rowR = new Rectangle(S(4), y + S(1), Math.Max(0, usableW - S(8)), rh - S(2));
+                    if (i == hover && r.Flag == RenameFlag.None) Theme.Fill(g, rowR, Theme.CardHi, S(4));
+
+                    // checkbox
+                    int cbSize = S(14);
+                    var cbR = new Rectangle(S(9), y + (rh - cbSize) / 2, cbSize, cbSize);
+                    bool canTick = r.Flag == RenameFlag.None;
+                    bool ticked = canTick && r.Include;
+                    if (ticked)
+                    {
+                        Theme.Fill(g, cbR, Theme.Accent, S(3));
+                        using (var pen = new Pen(Theme.Ink, Math.Max(1.6f, 1.6f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                            g.DrawLines(pen, new[]
+                            {
+                                new PointF(cbR.X + cbSize * 0.22f, cbR.Y + cbSize * 0.52f),
+                                new PointF(cbR.X + cbSize * 0.43f, cbR.Y + cbSize * 0.74f),
+                                new PointF(cbR.X + cbSize * 0.78f, cbR.Y + cbSize * 0.28f),
+                            });
+                    }
+                    else
+                    {
+                        Theme.Stroke(g, cbR, canTick ? Theme.Sub : Theme.Dim, S(3), Math.Max(1, s));
+                    }
+
+                    Color fg = r.Flag != RenameFlag.None || r.Result != null && !r.Done
+                        ? (r.Flag == RenameFlag.Same ? Theme.Dim : Theme.Red)
+                        : (r.Include ? Theme.Text : Theme.Dim);
+                    TextRenderer.DrawText(g, Path.GetFileName(r.OldPath) ?? "", fRow, new Rectangle(chkArea, y, c0 - S(6), rh), fg, Ux.L);
+                    TextRenderer.DrawText(g, r.NewPath != null ? Path.GetFileName(r.NewPath) : "", fRow, new Rectangle(chkArea + c0, y, c1 - S(6), rh), fg, Ux.L);
+                    TextRenderer.DrawText(g, r.Status ?? "", fRow, new Rectangle(chkArea + c0 + c1, y, c2 - S(6), rh), fg, Ux.L);
+                }
+                g.Restore(state);
+
+                sc.DrawBar(g);
+                Color edge = Focused ? Theme.Accent : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                using (var pen = new Pen(edge, Math.Max(1, s)))
+                    g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) { sc?.Dispose(); fRow?.Dispose(); fHead?.Dispose(); fRow = fHead = null; }
+                base.Dispose(disposing);
+            }
         }
     }
 }

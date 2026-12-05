@@ -107,7 +107,9 @@ namespace Blend
             string ep5 = Path.Combine(dir, "Toradora - 05.mkv");
             Touch(ep5);
             var st = new Settings { DiscordRpc = true, DiscordPoster = true };
-            Ok(st.DiscordEpisodeTitle && st.DiscordLink == "", "episode title on by default; the link follows the connected tracker");
+            Ok(!st.DiscordEpisodeTitle && st.DiscordLink == "none", "episode title off and anime link none by default");
+            st.DiscordEpisodeTitle = true;
+            st.DiscordLink = "anilist";
             FakePlayer fp = null;
             var rpc = new DiscordRpc(false);
             rpc.SetEnabled(true);
@@ -151,7 +153,7 @@ namespace Blend
                 sf.Press("discordlink:mal");
                 sf.Press("discordeptitle");
                 sf.Press("taskbarbuttons");
-                Ok(ss.DiscordLink == "mal" && !ss.DiscordEpisodeTitle && !ss.TaskbarButtons, "Settings: anime page MAL, episode title and taskbar buttons switch");
+                Ok(ss.DiscordLink == "mal" && ss.DiscordEpisodeTitle && !ss.TaskbarButtons, "Settings: anime page MAL, episode title and taskbar buttons switch");
             }
             var back = Settings.Load(SaveTo(new Settings { DiscordEpisodeTitle = false, DiscordLink = "none" }));
             Ok(!back.DiscordEpisodeTitle && back.DiscordLink == "none", "the Discord settings survive a restart");

@@ -74,7 +74,7 @@ namespace Blend
         public abstract string Site { get; }          // anilist, mal
         public abstract string Name { get; }          // AniList, MAL
         public TokenVault Vault;
-        public Func<string, string, string, string, string> Http;   // test seam: (method, url, body, auth) -> response, null = offline
+        public Func<string, string, string, string, string> Http { get; set; }   // test seam: (method, url, body, auth) -> response, null = offline
         public bool Connected => Vault?.Get(Site) != null;
         public abstract int MediaId(JikanCandidate a);
         public abstract Task<ListEntry> GetAsync(int mediaId, CancellationToken ct);
@@ -106,14 +106,17 @@ namespace Blend
             }
             catch (WebException ex) when (ex.Response is HttpWebResponse hr)
             {
-                // the site answered: 404 means "not on the list", anything else is a real refusal (bad token, bad request)
-                if (hr.StatusCode == HttpStatusCode.NotFound) return null;
-                string said = "";
-                try { using (var r = new StreamReader(hr.GetResponseStream(), Encoding.UTF8)) said = r.ReadToEnd(); } catch { }
-                // the sign-in stopped working (AniList tokens last a year and can't be renewed): connect again
-                if (auth && (hr.StatusCode == HttpStatusCode.Unauthorized || said.IndexOf("Invalid token", StringComparison.OrdinalIgnoreCase) >= 0))
-                    throw new TrackerAuthExpired(Name + " sign-in expired (" + (int)hr.StatusCode + ")");
-                throw new InvalidOperationException(Name + " refused the update (" + (int)hr.StatusCode + ")");
+                using (hr)
+                {
+                    // the site answered: 404 means "not on the list", anything else is a real refusal (bad token, bad request)
+                    if (hr.StatusCode == HttpStatusCode.NotFound) return null;
+                    string said = "";
+                    try { using (var r = new StreamReader(hr.GetResponseStream(), Encoding.UTF8)) said = r.ReadToEnd(); } catch { }
+                    // the sign-in stopped working (AniList tokens last a year and can't be renewed): connect again
+                    if (auth && (hr.StatusCode == HttpStatusCode.Unauthorized || said.IndexOf("Invalid token", StringComparison.OrdinalIgnoreCase) >= 0))
+                        throw new TrackerAuthExpired(Name + " sign-in expired (" + (int)hr.StatusCode + ")");
+                    throw new InvalidOperationException(Name + " refused the update (" + (int)hr.StatusCode + ")");
+                }
             }
             catch (WebException ex) { throw new TrackerOffline(ex.Message); }
         }
@@ -263,7 +266,15 @@ namespace Blend
         {
             var t = Vault?.Get(Site);
             if (t == null || string.IsNullOrEmpty(t.Refresh) || t.ExpiresUtc == 0 || t.ExpiresUtc - DateTimeOffset.UtcNow.ToUnixTimeSeconds() > 86400) return;
-            Vault.Set(Site, Token(Send("POST", "https://myanimelist.net/v1/oauth2/token", Form("client_id", ClientId ?? "", "grant_type", "refresh_token", "refresh_token", t.Refresh), "application/x-www-form-urlencoded", false)));
+            try
+            {
+                Vault.Set(Site, Token(Send("POST", "https://myanimelist.net/v1/oauth2/token", Form("client_id", ClientId ?? "", "grant_type", "refresh_token", "refresh_token", t.Refresh), "application/x-www-form-urlencoded", false)));
+            }
+            catch (TrackerOffline) { throw; }
+            catch (InvalidOperationException)
+            {
+                throw new TrackerAuthExpired("MAL sign-in expired or was revoked. Reconnect MAL in Settings > Tracking.");
+            }
         }
 
         static string Status(string blend) => blend == "planning" ? "plan_to_watch" : blend == "paused" ? "on_hold" : blend == "rewatching" ? "watching" : blend ?? "watching";

@@ -280,4 +280,264 @@ namespace Blend
 
         public void Dispose() { timer.Dispose(); }
     }
+
+    // Custom-drawn dropdown button that opens Blend's dark/OLED PopupMenu (replaces native white ComboBox).
+    sealed class PickerDropBtn : MbControl
+    {
+        readonly string triggerId;
+        Font ownedFont;
+        bool hover, down;
+        string[] labels = new string[0];
+        int selectedIndex = -1;
+        public event EventHandler SelectedIndexChanged;
+
+        public PickerDropBtn(float scale, string id) : base(scale)
+        {
+            triggerId = id;
+            BuildFont();
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.Selectable, true);
+        }
+
+        void BuildFont()
+        {
+            var old = ownedFont;
+            ownedFont = Theme.Ui(9.5f, s);
+            Font = ownedFont;
+            old?.Dispose();
+        }
+
+        protected override void OnScaleChanged() => BuildFont();
+
+        public void SetItems(string[] items)
+        {
+            labels = items ?? new string[0];
+            if (selectedIndex >= labels.Length) selectedIndex = labels.Length - 1;
+            Invalidate();
+        }
+
+        public int SelectedIndex
+        {
+            get => selectedIndex;
+            set
+            {
+                int clamped = labels.Length == 0 ? -1 : Math.Max(0, Math.Min(labels.Length - 1, value));
+                if (selectedIndex == clamped) return;
+                selectedIndex = clamped;
+                Invalidate();
+                SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        void OpenMenu()
+        {
+            if (!Enabled || labels.Length == 0 || PopupMenu.ShouldSwallowTrigger(this, triggerId)) return;
+            var rows = new List<PopupItem>(labels.Length);
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int idx = i;
+                rows.Add(new PopupItem
+                {
+                    Text = labels[i],
+                    Selected = i == selectedIndex,
+                    Click = () => SelectedIndex = idx,
+                });
+            }
+            new PopupMenu(s, rows, 10, Math.Max(Width, S(120))).OpenAt(this, ClientRectangle, triggerId);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = down = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Focus();
+            down = true;
+            Invalidate();
+            OpenMenu();
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); down = false; Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Down) { OpenMenu(); e.Handled = true; }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent?.BackColor ?? Theme.Bg);
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Color bg = !Enabled ? Theme.CardSoft : down ? Theme.CardHover : hover ? Theme.CardHi : Theme.Card;
+            Theme.Fill(g, r, bg, S(5));
+            Color edge = Focused ? Theme.Accent : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+            Theme.Stroke(g, r, edge, S(5), Math.Max(1, s));
+            string text = selectedIndex >= 0 && selectedIndex < labels.Length ? labels[selectedIndex] : "";
+            var tr = new Rectangle(S(9), 0, Math.Max(0, Width - S(28)), Height);
+            TextRenderer.DrawText(g, text, Font, tr, Enabled ? Theme.Text : Theme.Dim, Ux.L);
+            // small downward chevron
+            float cx = Width - S(13), cy = Height / 2f;
+            float cw = S(3.5f), ch = S(2f);
+            using (var pen = new Pen(Enabled ? Theme.Sub : Theme.Dim, Math.Max(1.3f, 1.3f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(pen, new[] { new PointF(cx - cw, cy - ch), new PointF(cx, cy + ch), new PointF(cx + cw, cy - ch) });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { ownedFont?.Dispose(); ownedFont = null; }
+            base.Dispose(disposing);
+        }
+    }
+
+    // Themed dark/OLED modal dialog replacing native white MessageBox.Show.
+    sealed class BlendDialog : Form
+    {
+        public static Func<string, string, MessageBoxButtons, DialogResult> TestHandler { get; set; }
+
+        float s;
+        readonly string bodyText;
+        readonly MessageBoxButtons kind;
+        readonly Label body = new Label();
+        readonly List<FlatBtn> btns = new List<FlatBtn>();
+        Font fBody;
+
+        int S(float v) => (int)Math.Round(v * s);
+
+        BlendDialog(float scale, string text, string title, MessageBoxButtons buttons)
+        {
+            s = scale > 0.25f ? scale : Dpi.Primary;
+            bodyText = text ?? "";
+            kind = buttons;
+            Text = string.IsNullOrWhiteSpace(title) ? "Blend" : title;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
+            ShowInTaskbar = false;
+            ShowIcon = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            KeyPreview = true;
+
+            fBody = Theme.Ui(9.75f, s);
+            body.Text = bodyText;
+            body.Font = fBody;
+            body.ForeColor = Theme.Text;
+            body.BackColor = Theme.Bg;
+            Controls.Add(body);
+
+            void AddBtn(string label, DialogResult res, bool primary)
+            {
+                var b = new FlatBtn(label, s, primary) { Tag = res };
+                b.Click += (o, e) => { DialogResult = res; Close(); };
+                btns.Add(b);
+                Controls.Add(b);
+            }
+
+            switch (buttons)
+            {
+                case MessageBoxButtons.OKCancel:
+                    AddBtn("OK", DialogResult.OK, true);
+                    AddBtn("Cancel", DialogResult.Cancel, false);
+                    break;
+                case MessageBoxButtons.YesNo:
+                    AddBtn("Yes", DialogResult.Yes, true);
+                    AddBtn("No", DialogResult.No, false);
+                    break;
+                case MessageBoxButtons.YesNoCancel:
+                    AddBtn("Yes", DialogResult.Yes, true);
+                    AddBtn("No", DialogResult.No, false);
+                    AddBtn("Cancel", DialogResult.Cancel, false);
+                    break;
+                default:
+                    AddBtn("OK", DialogResult.OK, true);
+                    break;
+            }
+            Layout_();
+        }
+
+        void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            var old = fBody;
+            fBody = Theme.Ui(9.75f, s);
+            body.Font = fBody;
+            old?.Dispose();
+            foreach (var b in btns) b.SetScale(s);
+            Layout_();
+        }
+
+        void Layout_()
+        {
+            int w = S(440), pad = S(20), inner = w - 2 * pad;
+            int bh = Math.Max(S(36), TextRenderer.MeasureText(bodyText, fBody, new Size(inner, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + S(4));
+            body.SetBounds(pad, pad, inner, bh);
+            int y = body.Bottom + S(18);
+            int btnW = S(88), btnH = S(32), gap = S(8);
+            int x = w - pad;
+            for (int i = btns.Count - 1; i >= 0; i--)
+            {
+                x -= btnW;
+                btns[i].SetBounds(x, y, btnW, btnH);
+                x -= gap;
+            }
+            ClientSize = new Size(w, y + btnH + pad);
+        }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.ApplyTitleBar(Handle); }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Dpi.WM_DPICHANGED)
+            {
+                float newScale = Dpi.FromMessage(m.WParam);
+                var suggested = Dpi.SuggestedRect(m.LParam);
+                SetScale(newScale);
+                Location = new Point(suggested.X, suggested.Y);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape)
+            {
+                DialogResult = kind == MessageBoxButtons.OK ? DialogResult.OK : kind == MessageBoxButtons.YesNo ? DialogResult.No : DialogResult.Cancel;
+                Close();
+                return true;
+            }
+            if (keyData == Keys.Enter && !(ActiveControl is FlatBtn))
+            {
+                DialogResult = (DialogResult)btns[0].Tag;
+                Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { fBody?.Dispose(); fBody = null; }
+            base.Dispose(disposing);
+        }
+
+        public static DialogResult Show(IWin32Window owner, string text, string title = "Blend", MessageBoxButtons buttons = MessageBoxButtons.OK, float scale = 0)
+        {
+            if (TestHandler != null) return TestHandler(text, title, buttons);
+            float sc = scale > 0.25f ? scale : owner is Control oc && oc.IsHandleCreated ? Dpi.ForWindow(oc.Handle) : Dpi.Primary;
+            using (var d = new BlendDialog(sc, text, title, buttons))
+            {
+                if (owner is Form f) d.TopMost = f.TopMost;
+                if (owner == null) d.StartPosition = FormStartPosition.CenterScreen;
+                return owner != null ? d.ShowDialog(owner) : d.ShowDialog();
+            }
+        }
+    }
 }
