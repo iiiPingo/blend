@@ -457,7 +457,7 @@ namespace Blend
         void DrawInputShell(Graphics g, Rectangle r, bool focused, float focusT, string placeholder, bool searchIcon)
         {
             var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
-            Theme.Fill(g, r, Theme.CardSoft, S(8));
+            Surface.DrawRecessedField(g, r, S(8), s);
             Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
             Theme.Stroke(g, sr, border, S(8), Math.Max(1, s));
             if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(8), focusT, s);
@@ -642,7 +642,7 @@ namespace Blend
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Theme.Bg);
                 var box = new Rectangle(0, 0, Width - 1, Height - 1);
-                Theme.Fill(g, box, Theme.Card, S(10));
+                Surface.DrawElevatedCard(g, box, S(10), s);
                 using (var clip = Theme.Round(new RectangleF(1, 1, Math.Max(1, Width - 2), Math.Max(1, Height - 2)), S(9)))
                 {
                     var state = g.Save();
@@ -799,7 +799,7 @@ namespace Blend
                 g.Clear(Theme.Bg);
 
                 var box = new Rectangle(0, 0, Width - 1, Height - 1);
-                Theme.Fill(g, box, Theme.Card, S(10));
+                Surface.DrawElevatedCard(g, box, S(10), s);
 
                 int hh = HeaderH, rh = RowH;
                 int barPad = S(12), usableW = Math.Max(0, Width - barPad);

@@ -234,7 +234,7 @@ namespace Blend
             TextRenderer.DrawText(g, isAniList ? "Sync watched episodes to AniList" : "Sync watched episodes to MyAnimeList",
                 fSub, new Rectangle(pad, S(39), titleW, S(18)), Theme.Dim, Ux.L);
 
-            Theme.Fill(g, cardRect, Theme.Card, S(10));
+            Surface.DrawElevatedCard(g, cardRect, S(10), s);
             Theme.Stroke(g, new RectangleF(cardRect.X + 0.5f, cardRect.Y + 0.5f, cardRect.Width - 1, cardRect.Height - 1),
                 Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
 
@@ -251,7 +251,7 @@ namespace Blend
         void DrawInputShell(Graphics g, Rectangle r, bool focused, float focusT, string placeholder)
         {
             var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
-            Theme.Fill(g, r, Theme.CardSoft, S(8));
+            Surface.DrawRecessedField(g, r, S(8), s);
             Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
             Theme.Stroke(g, sr, border, S(8), Math.Max(1, s));
             if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(8), focusT, s);
@@ -599,7 +599,7 @@ namespace Blend
                     int vh = cb.Item3;
                     TextRenderer.DrawText(g, item.Item2, fSmall, new Rectangle(row.X, row.Y, row.Width - S(78), S(18)), Theme.Sub, Ux.L);
                     var valRect = new Rectangle(row.X, row.Y + S(20), row.Width - S(78), vh + S(10));
-                    Theme.Fill(g, valRect, Theme.CardSoft, S(7));
+                    Surface.DrawRecessedField(g, valRect, S(7), s);
                     TextRenderer.DrawText(g, item.Item3, fMono, new Rectangle(valRect.X + S(8), valRect.Y + S(5), valRect.Width - S(16), vh + S(2)), Theme.Text, WrapFlags);
                     var btnRect = hits[item.Item1];
                     bool isCopied = showCopied && copiedKey == item.Item1;
@@ -667,7 +667,7 @@ namespace Blend
 
             void DrawCard(Graphics g, Rectangle r, Color border)
             {
-                Theme.Fill(g, r, Theme.Card, S(10));
+                Surface.DrawElevatedCard(g, r, S(10), s);
                 Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), border, S(10), Math.Max(1, s));
             }
 
@@ -927,7 +927,7 @@ namespace Blend
             TextRenderer.DrawText(g, "Discord setup", fTitle, new Rectangle(pad, S(14), w, S(24)), Theme.Text, Ux.L);
             TextRenderer.DrawText(g, "Show what you're watching on your Discord profile", fSub, new Rectangle(pad, S(39), w, S(18)), Theme.Dim, Ux.L);
 
-            Theme.Fill(g, cardRect, Theme.Card, S(10));
+            Surface.DrawElevatedCard(g, cardRect, S(10), s);
             Theme.Stroke(g, new RectangleF(cardRect.X + 0.5f, cardRect.Y + 0.5f, cardRect.Width - 1, cardRect.Height - 1),
                 Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
 
@@ -942,7 +942,7 @@ namespace Blend
             }
 
             var idSr = new RectangleF(idRect.X + 0.5f, idRect.Y + 0.5f, idRect.Width - 1, idRect.Height - 1);
-            Theme.Fill(g, idRect, Theme.CardSoft, S(8));
+            Surface.DrawRecessedField(g, idRect, S(8), s);
             Theme.Stroke(g, idSr, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
             float idFocusT = TextInputs.FocusAmount(idBox);
             if (idFocusT > 0.01f) Theme.DrawFocusRing(g, idSr, S(8), idFocusT, s);

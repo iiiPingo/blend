@@ -1192,7 +1192,7 @@ namespace Blend
                 if (g != null)
                 {
                     var r = new RectangleF(x, y, w, h);
-                    Theme.Fill(g, r, Theme.Card, S(10));
+                    Blend.Surface.DrawElevatedCard(g, r, S(10), s);
                     if (Theme.Hairline != Color.Empty) Theme.Stroke(g, r, Theme.Hairline, S(10), Math.Max(1, s));
                 }
                 body();
@@ -1230,7 +1230,7 @@ namespace Blend
                 if (g != null)
                 {
                     var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
-                    Theme.Fill(g, r, Theme.CardSoft, S(7));
+                    Blend.Surface.DrawRecessedField(g, r, S(7), s);
                     Theme.Stroke(g, sr, Theme.Border, S(7), Math.Max(1, s));
                     float ft = TextInputs.FocusAmount(tb);
                     if (ft > 0.01f) Theme.DrawFocusRing(g, sr, S(7), ft, s);
@@ -1247,7 +1247,7 @@ namespace Blend
             {
                 if (g == null) return;
                 bool hot = hover == key;
-                Theme.Fill(g, r, hot ? Theme.CardHi : Theme.CardSoft, S(7));
+                Blend.Surface.DrawElevatedCard(g, r, S(7), s, hot ? 1f : 0f);
                 if (Theme.Hairline != Color.Empty) Theme.Stroke(g, r, Theme.Hairline, S(7), Math.Max(1, s));
                 TextRenderer.DrawText(g, text, f.fBody, r, Theme.Text, Ux.C);
             }

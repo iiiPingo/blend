@@ -203,6 +203,8 @@ namespace Blend
             Font fHeading, fTitle, fBody, fBold, fSmall, fBadge;
             StreamTab activeTab = StreamTab.Nyaa;
             float tabIndX = -1f, tabIndW = -1f;
+            float viewT = 1f;                       // tab or screen switch: 0 -> 1 over ~170 ms (8px slide + fade)
+            int lastViewKey = -1;
 
             // --- RSS tab state ---
             NyaaCategory category = NyaaCategory.AnimeEnglish;
@@ -1357,10 +1359,29 @@ namespace Blend
 
                 DrawTopTabs(g);
 
+                int viewKey = (int)activeTab * 10 + (int)mediaScreen;
+                if (viewKey != lastViewKey)
+                {
+                    bool first = lastViewKey < 0;
+                    lastViewKey = viewKey;
+                    if (!first)
+                    {
+                        viewT = 0f;
+                        Motion.To(this, "view", 0f, 1f, 170, v => { viewT = v; Invalidate(); }, Motion.EaseOut);
+                    }
+                }
+                float slideY = S(8) * (1f - viewT);
+                if (slideY > 0.1f) g.TranslateTransform(0, slideY);
                 if (activeTab == StreamTab.Nyaa) DrawNyaaTab(g);
                 else if (activeTab == StreamTab.MoviesSeries) DrawMoviesSeriesTab(g);
                 else DrawMagnetTab(g);
-            }
+                if (slideY > 0.1f) g.ResetTransform();
+                if (viewT < 0.999f)
+                {
+                    int fadeTop = hits["tab:magnet"].Bottom + S(8);
+                    using (var fade = new SolidBrush(Color.FromArgb((int)Math.Round(255 * (1f - viewT)), Theme.Bg)))
+                        g.FillRectangle(fade, 0, fadeTop, Width, Math.Max(0, Height - fadeTop));
+                }            }
 
             void DrawTopTabs(Graphics g)
             {
@@ -1368,9 +1389,7 @@ namespace Blend
                 var t2 = hits["tab:media"];
                 var t3 = hits["tab:magnet"];
                 var tabsBg = Rectangle.Inflate(Rectangle.Union(Rectangle.Union(t1, t2), t3), S(3), S(3));
-                Theme.Fill(g, tabsBg, Theme.CardSoft, S(9));
-                Theme.DrawTopHighlight(g, tabsBg, S(9));
-                Theme.Stroke(g, new RectangleF(tabsBg.X + 0.5f, tabsBg.Y + 0.5f, tabsBg.Width - 1, tabsBg.Height - 1), Theme.Hairline, S(9), Math.Max(1, s));
+                Surface.DrawRecessedField(g, tabsBg, S(9), s);
 
                 if (hoverKey == "tab:nyaa" && activeTab != StreamTab.Nyaa) Theme.Fill(g, t1, Theme.CardHi, S(7));
                 if (hoverKey == "tab:media" && activeTab != StreamTab.MoviesSeries) Theme.Fill(g, t2, Theme.CardHi, S(7));
@@ -1381,9 +1400,9 @@ namespace Blend
                 else
                 {
                     if (Math.Abs(tabIndX - targetTab.X) > 0.5f)
-                        Motion.To(this, "tabx", tabIndX, targetTab.X, Motion.SlideMs, v => { tabIndX = v; Invalidate(); }, Motion.EaseInOut);
+                        Motion.SpringTo(this, "tabx", tabIndX, targetTab.X, v => { tabIndX = v; Invalidate(); }, naturalFreq: 30f, dampingRatio: 0.84f, epsilon: 0.2f);
                     if (Math.Abs(tabIndW - targetTab.Width) > 0.5f)
-                        Motion.To(this, "tabw", tabIndW, targetTab.Width, Motion.SlideMs, v => { tabIndW = v; Invalidate(); }, Motion.EaseInOut);
+                        Motion.SpringTo(this, "tabw", tabIndW, targetTab.Width, v => { tabIndW = v; Invalidate(); }, naturalFreq: 30f, dampingRatio: 0.9f, epsilon: 0.2f);
                 }
                 Theme.FillAccent(g, new RectangleF(tabIndX, targetTab.Y, tabIndW, targetTab.Height), S(7), topHighlight: true);
 
@@ -1397,11 +1416,7 @@ namespace Blend
                 bool focused = box.Focused;
                 float focusT = TextInputs.FocusAmount(box);
                 var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
-                Theme.Fill(g, r, Theme.Card, S(9));
-                Theme.DrawTopHighlight(g, r, S(9));
-                Color edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-                Theme.Stroke(g, sr, edge, S(9), Math.Max(1, s));
-                if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(9), focusT, s);
+                Surface.DrawRecessedField(g, r, S(9), s, 0f, focusT);
 
                 float ix = r.X + S(12), iy = r.Y + r.Height / 2f - S(6);
                 using (var pen = new Pen(Motion.Lerp(Theme.Sub, Theme.Accent, focusT), Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
@@ -1961,8 +1976,7 @@ namespace Blend
                 int pad = S(16);
                 int cardY = S(62);
                 var card = new Rectangle(pad, cardY, Math.Max(S(240), Width - pad * 2), S(150));
-                Theme.Fill(g, card, Theme.Card, S(10));
-                Theme.Stroke(g, new RectangleF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1, card.Height - 1), Theme.Hairline, S(10), Math.Max(1, s));
+                Surface.DrawElevatedCard(g, card, S(10), s);
 
                 TextRenderer.DrawText(g, "Paste a magnet link or .torrent URL", fBody,
                     new Rectangle(card.X + S(16), card.Y + S(14), card.Width - S(32), S(22)), Theme.Sub, SingleClipL);

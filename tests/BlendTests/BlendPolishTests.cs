@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
@@ -7,8 +9,74 @@ namespace Blend
 {
     static partial class Test
     {
+        // Stage 3: gliding hover pill targeting and the overlay scroll bar fading back to zero timer cost
+        static void PopupGlide_()
+        {
+            var prevAnim = Motion.AnimationsEnabledOverride;
+            try
+            {
+                Motion.AnimationsEnabledOverride = true;
+                var rows = Enumerable.Range(0, 6).Select(i => new PopupItem { Text = "Row " + i }).ToList();
+                using (var m = new PopupMenu(1f, rows, 20, 220))
+                {
+                    m.HoverRowForTest(0); Pump(250);
+                    Ok(Math.Abs(m.HoverPillYForTest - m.RowTopForTest(0)) < 0.5f && m.HoverPillAlphaForTest > 0.95f,
+                        "hover pill fades in on the first row without gliding in from nowhere");
+                    m.HoverRowForTest(4); Pump(25);
+                    float mid = m.HoverPillYForTest;
+                    Ok(mid > m.RowTopForTest(0) + 1f && mid < m.RowTopForTest(4) - 1f, "hover pill glides between rows instead of snapping (y=" + mid.ToString("F1") + ")");
+                    Pump(900);
+                    Ok(Math.Abs(m.HoverPillYForTest - m.RowTopForTest(4)) < 0.5f, "hover pill settles exactly on the targeted row");
+                    Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning && Motion.HighResPeriodBalance == 0, "hover pill spring leaves no running timer at rest");
+                    m.HoverRowForTest(-1); Pump(400);
+                    Ok(m.HoverPillAlphaForTest < 0.01f, "hover pill fades away when the pointer leaves");
+                }
+
+                var q = new UpNextQueue();
+                for (int i = 0; i < 3; i++) q.Items.Add(new QueueItem { Path = @"C:\v\E" + i + ".mkv", Title = "Show", Badge = "E" + i, Duration = 1440 });
+                using (var qp = new QueuePopup(1f, q, () => true, () => { }))
+                {
+                    qp.HoverKeyForTest("play:0"); Pump(250);
+                    qp.HoverKeyForTest("play:2"); Pump(25);
+                    float qy = qp.HoverRowYForTest;
+                    Ok(qy > 1f && qy < 119f, "queue hover pill glides toward the hovered row (y=" + qy.ToString("F1") + ")");
+                    Pump(900);
+                    Ok(Math.Abs(qp.HoverRowYForTest - 120f) < 0.5f, "queue hover pill settles on row 3");
+                    qp.HoverKeyForTest(null); Pump(400);
+                    Ok(qp.HoverRowAlphaForTest < 0.01f && Motion.ActiveCount == 0, "queue hover pill fades out and stops the timer");
+                }
+
+                var many = Enumerable.Range(0, 60).Select(i => new PopupItem { Text = "Item " + i }).ToList();
+                using (var m = new PopupMenu(1f, many, 8, 200))
+                {
+                    var sc = m.ScrollerForTest;
+                    sc.IdleDelayMs = 80;
+                    Ok(sc.BarAlpha < 0.001f && !sc.FadeTimerRunning, "overlay scroll bar is hidden and its timer off at rest");
+                    m.Wheel(-120); Pump(60);
+                    Ok(sc.BarAlpha > 0.3f && sc.FadeTimerRunning, "overlay scroll bar appears on scroll and arms its rest timer");
+                    Pump(1000);
+                    Ok(sc.BarAlpha < 0.001f && !sc.FadeTimerRunning, "overlay scroll bar fades to nothing and its timer shuts down");
+                    Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning && Motion.HighResPeriodBalance == 0, "after the fade no animation timer is left running");
+                    Ok(m.ScrollValueForTest > 20, "momentum scroll moved the list");
+                }
+
+                Motion.AnimationsEnabledOverride = false;
+                using (var m = new PopupMenu(1f, many, 8, 200))
+                {
+                    var sc = m.ScrollerForTest;
+                    m.Wheel(-120);
+                    Ok(m.ScrollValueForTest >= 60 && Motion.ActiveCount == 0, "reduced motion scrolls instantly with no animation running");
+                }
+            }
+            finally
+            {
+                Motion.AnimationsEnabledOverride = prevAnim;
+            }
+        }
+
         static void BlendPolish_()
         {
+            PopupGlide_();
             // ---- Quintic & S-curve easing bounds and monotonicity
             Ok(Math.Abs(Motion.EaseOutQuint(0f)) < 1e-6f, "EaseOutQuint(0) == 0");
             Ok(Math.Abs(Motion.EaseOutQuint(1f) - 1f) < 1e-6f, "EaseOutQuint(1) == 1");

@@ -12,6 +12,9 @@ NEW IN 1.4.0:
 - Visual polish and smooth eased motion across the player, bars, popups, and settings, with zero timer activity at rest during playback and full support for Windows Animation effects.
 - Added subtle surface depth derived from your accent colour: soft accent gradients, 1px top inner highlights on cards and pills, rounded floating surfaces with drop shadows, and fading accent focus rings on text boxes and search bars.
 - Upgraded the seekbar and volume slider so the track and glowing knob grow smoothly on hover with zero added scrubbing lag, plus sliding toggle knobs, sliding tab and section indicators, and smooth list hover highlights.
+- Popups, menus and the Up next list now glide: one soft highlight slides between rows, popups rise in with a smoked glass look and a feathered shadow, and scroll bars are slim overlays that appear when you scroll and fade away at rest.
+- Settings and the stream window slide and fade between pages and tabs, cards lift gently under the mouse, and colour swatches grow smoothly when you point at them.
+- Export, anime picker and tracker windows now use the same buttons, cards and inputs as the rest of Blend.
 
 NEW IN 1.3.0:
 - Added experimental RAM-only torrent streaming (off by default in Settings > Streaming) with a built-in RSS search window (Ctrl+Shift+O), episode and downloads badges, group filter, magnet links, and .torrent support. Cache stays in RAM and is freed immediately when you close the video.
