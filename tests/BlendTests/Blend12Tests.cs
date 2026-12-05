@@ -637,10 +637,10 @@ namespace Blend
 
         static void Blend12Stage3B_()
         {
-            // 1. Clean 1.2.0 DisplayVersion formatting (no forced BETA suffix)
-            Eq("1.2.0", SettingsForm.FormatDisplayVersion("1.2.0"), "DisplayVersion shows clean 1.2.0 without BETA");
-            Eq("1.2.0 BETA", SettingsForm.FormatDisplayVersion("1.2.0-beta"), "DisplayVersion still formats explicit -beta cleanly");
-            Eq(SettingsForm.Version, SettingsForm.DisplayVersion, "DisplayVersion does not append BETA to non-beta version");
+            // 1. Beta DisplayVersion formatting stays intact
+            Eq("1.2.0 BETA", SettingsForm.FormatDisplayVersion("1.2.0-beta"), "DisplayVersion formats 1.2.0-beta as 1.2.0 BETA");
+            Eq("1.2.0 BETA", SettingsForm.FormatDisplayVersion("1.2.0"), "DisplayVersion keeps BETA label");
+            Ok(SettingsForm.DisplayVersion.EndsWith(" BETA", StringComparison.Ordinal), "DisplayVersion keeps BETA suffix");
 
             // 2. Screen-share progress bar toggle defaults false, persists, and merges safely across windows
             var def = new Settings();

@@ -1,10 +1,12 @@
-Blend 1.2.0
+Blend 1.2.0 BETA
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
 The first run downloads the player engine and the upscaling shaders into %APPDATA%\Blend\tools.
 ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Blend uses Pour's).
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
+
+This is a beta. Things may still break.
 
 NEW IN 1.2.0:
 - Added a "Show progress bar in screen share" toggle in Settings > General (off by default) that keeps the playback bar docked inside Blend's window so Discord and OBS window capture pick it up cleanly.

@@ -93,7 +93,7 @@ namespace Blend
                 if (suffix.StartsWith("beta", StringComparison.OrdinalIgnoreCase))
                     return core + " BETA";
             }
-            return v;
+            return v + " BETA";
         }
 
         protected override void OnHandleCreated(EventArgs e)
