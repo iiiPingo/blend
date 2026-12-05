@@ -3,6 +3,12 @@
 <p align="center">A fast, minimal video player for Windows 11 with a built-in editor. Beta.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
+## New in 1.3.0 BETA
+- Added experimental RAM-only torrent streaming (off by default in Settings > Streaming) with a built-in RSS search window (`Ctrl+Shift+O`), episode and downloads badges, group filter, magnet links, and `.torrent` support.
+- Added a RAM cache size dropdown in Settings > Streaming (64 MB to 5 GB, default 256 MB) with 64-bit byte handling and fast playback startup.
+- Added manual Check for updates and one-click self-updating in Settings > General, with automatic rollback if relaunching fails.
+- Fixed `Ctrl+Backspace`, `Ctrl+Delete`, and `Ctrl+A` across all text boxes.
+
 ## Features
 - Plays local videos with hardware decoding, HDR tone mapping and volume up to 150%. The controls hide while you watch.
 - Anime4K upscaling, smooth motion, dialogue boost, skip intro and outro (chapters first, optional AniSkip lookup), Sub or Dub track picking and auto-sync for subtitles.

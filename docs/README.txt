@@ -1,4 +1,4 @@
-Blend 1.2.0 BETA
+Blend 1.3.0 BETA
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
@@ -7,6 +7,12 @@ ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Bl
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
 
 This is a beta. Things may still break.
+
+NEW IN 1.3.0:
+- Added experimental RAM-only torrent streaming (off by default in Settings > Streaming) with a built-in RSS search window (Ctrl+Shift+O), episode and downloads badges, group filter, magnet links, and .torrent support. Cache stays in RAM and is freed immediately when you close the video.
+- Added a RAM cache size dropdown in Settings > Streaming (64 MB to 5 GB, default 256 MB) with 64-bit byte math, instant startup on large caches, and live apply.
+- Added manual Check for updates and one-click self-updating in Settings > General, with automatic rollback if relaunching fails.
+- Fixed Ctrl+Backspace, Ctrl+Delete, and Ctrl+A across all text boxes in Blend.
 
 NEW IN 1.2.0:
 - Added a "Show progress bar in screen share" toggle in Settings > General (off by default) that keeps the playback bar docked inside Blend's window so Discord and OBS window capture pick it up cleanly.
