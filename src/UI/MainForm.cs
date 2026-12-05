@@ -23,6 +23,7 @@ namespace Blend
         readonly BottomBar bar;
         readonly TopBar top;
         readonly OverlayWindow barWin, topWin;
+        readonly DockBarHost dockBar;
         readonly SetupView setup;
         readonly Toast toast, skipToast;
         readonly VolumeHud volumeHud;
@@ -107,22 +108,26 @@ namespace Blend
             bar.SeekThumbProvider = sec => player?.State.Path is string p ? seekThumbs.GetFrame(p, sec) : null;
             barWin = new OverlayWindow(bar, true, 0.96);
             topWin = new OverlayWindow(top, false, 0.94);
+            dockBar = new DockBarHost();
+            dockBar.Resize += (o, e) => LayoutDockedBar();
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };
             toast = new Toast(s) { HoldSeconds = st.OsdSeconds };
             skipToast = new Toast(s, true) { HoldSeconds = st.OsdSeconds };
             volumeHud = new VolumeHud(s) { HoldSeconds = st.OsdSeconds };
-            ApplyBarSettings();
-            appliedLook = Look;
             Controls.Add(video);
             Controls.Add(emptyView);
             Controls.Add(setup);
+            Controls.Add(dockBar);
+            dockBar.SendToBack();
             emptyView.BringToFront();
+            ApplyBarSettings();
+            appliedLook = Look;
             PlaceWindow();
             WireBar();
             WireTop();
             WireVideo();
             WireEmpty();
-            foreach (Control c in new Control[] { bar, top, emptyView })
+            foreach (Control c in new Control[] { bar, dockBar, top, emptyView })
             {
                 c.AllowDrop = true;
                 c.DragEnter += (o, e) => OnDragEnter(e);
@@ -165,6 +170,7 @@ namespace Blend
             setupShowing = on;
             setup.Visible = on;
             if (on) setup.BringToFront();
+            SyncBarHost();
             SyncEmptyView();
         }
 
@@ -1285,7 +1291,8 @@ namespace Blend
             partsPop = pop;
             // the bar's window sits where LayoutOverlays put it, shown or not
             // (above the whole bar, so the seek bar and its handles stay in view)
-            var screen = new Rectangle(barWin.Left + bar.Left + anchor.X, barWin.Top, anchor.Width, barWin.Height);
+            var barRect = BarScreenBounds;
+            var screen = new Rectangle(barDocked ? barRect.Left + anchor.X : barWin.Left + bar.Left + anchor.X, barRect.Top, anchor.Width, barRect.Height);
             pop.OpenAt(bar, anchor, "parts", screen);
             if (pop.Owner == null) pop.Owner = this;     // the bar's window gets its owner once it first shows
         }
@@ -1336,7 +1343,10 @@ namespace Blend
         {
             if (!QueuePopupOpen) return;
             var r = bar.Hits.TryGetValue("queue", out var q) ? q : bar.ClientRectangle;
-            queuePop.Follow(new Rectangle(barWin.Left + bar.Left + r.X, barWin.Top + bar.Top + r.Y, r.Width, r.Height));
+            var screen = barDocked && bar.IsHandleCreated
+                ? bar.RectangleToScreen(r)
+                : new Rectangle(barWin.Left + bar.Left + r.X, barWin.Top + bar.Top + r.Y, r.Width, r.Height);
+            queuePop.Follow(screen);
         }
 
         async Task FillQueueThumbsAsync(QueuePopup pop)
@@ -1469,7 +1479,7 @@ namespace Blend
         void RaiseBarsAboveCrop()
         {
             if (topWin.IsHandleCreated && topWin.Visible) Native.SetWindowPos(topWin.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
-            if (barWin.IsHandleCreated && barWin.Visible) Native.SetWindowPos(barWin.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
+            if (!barDocked && barWin.IsHandleCreated && barWin.Visible) Native.SetWindowPos(barWin.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
         }
 
         void SetCrop(string name, RectangleF? frameCrop)
@@ -1822,8 +1832,13 @@ namespace Blend
             var r = RectangleToScreen(ClientRectangle);
             if (aboveBar && !setupShowing)
             {
-                OverlayLayout(r, s, out _, out var b);
-                r.Height = Math.Max(S(60), b.Top - r.Top + S(14));
+                if (barDocked && dockBar != null && dockBar.Visible)
+                    r.Height = Math.Max(S(60), r.Height - dockBar.Height);
+                else
+                {
+                    OverlayLayout(r, s, out _, out var b);
+                    r.Height = Math.Max(S(60), b.Top - r.Top + S(14));
+                }
             }
             return r;
         }
@@ -1831,7 +1846,7 @@ namespace Blend
         public void ShowToast(string msg)
         {
             if (closing || !IsHandleCreated || !Visible) return;
-            var r = ToastArea(barWin.Wanted);
+            var r = ToastArea(BottomBarShown);
             // stack above a waiting "Undo" rather than on it
             if (skipToast.Visible) r.Height = Math.Max(S(60), ToastArea(true).Height - S(46));
             toast.Pop(this, r, msg);
@@ -2016,6 +2031,8 @@ namespace Blend
         public VideoHost VideoForTest => video;
         public OverlayWindow BarWindowForTest => barWin;
         public OverlayWindow TopWindowForTest => topWin;
+        public bool BarDockedForTest => barDocked;
+        public Control DockBarForTest => dockBar;
         public bool FullscreenForTest => fullscreen;
         public bool MiniForTest => miniMode;
         public void VideoDownForTest(MouseButtons b, int clicks) => VideoDown(b, new Point(10, 80), clicks);

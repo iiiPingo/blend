@@ -1,4 +1,4 @@
-Blend 1.2.0 BETA
+Blend 1.2.0
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
@@ -6,7 +6,15 @@ The first run downloads the player engine and the upscaling shaders into %APPDAT
 ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Blend uses Pour's).
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
 
-This is a beta. Things may still break.
+NEW IN 1.2.0:
+- Added a "Show progress bar in screen share" toggle in Settings > General (off by default) that keeps the playback bar docked inside Blend's window so Discord and OBS window capture pick it up cleanly.
+- Reorganized Settings into 6 sections (General, Playback, Video & Audio, Discord, Anime & Tracking, Shortcuts) with live search (Ctrl+F).
+- Added a Cast screen button (Win+K) to the top bar, plus a "Keep window in place when pinning" toggle in Settings > General (on by default).
+- Compacted the right-click menu with Video, Zoom, Seek, and Auto-skip submenus and shorter shortcut labels.
+- Added an OSD timer option (1s to 5s) in Settings > Playback for on-screen toasts and the volume HUD.
+- Added Anime & Tracking tools: identify an anime folder by hand, bulk-rename episodes for AniSkip with Undo (from Settings or the folder right-click menu), optional Discord poster art and episode titles, and optional AniList / MyAnimeList progress sync.
+- Added taskbar preview media buttons (Previous, Play/Pause, Next) with a toggle in Settings > General.
+- Replaced native dialogs with custom dark rounded controls across Settings, Anime Picker, Discord setup, and tracker sign-in, kept Discord online lookups strictly opt-in, and fixed subtitle matching on .5 episode files.
 
 NEW IN 1.1.1:
 - Added Copy clip in the export window: pick 10 MB (default), 25 MB, 50 MB, 100 MB, 500 MB or Original, and the edited clip lands on the clipboard as an .mp4 you can paste with Ctrl+V into a chat or a folder. With a size limit it is encoded as H.264 and AAC to land under that size, at a smaller resolution when needed; a clip too long for the size gets a message instead of a broken file. Original has no limit. Clips are kept in %TEMP%\Blend\clips and old ones are cleared out.

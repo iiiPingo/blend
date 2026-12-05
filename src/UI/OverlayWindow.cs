@@ -64,7 +64,19 @@ namespace Blend
         {
             BackColor = Theme.Bar;
             ApplyEdge();
-            content.Invalidate();
+            if (content != null && !content.IsDisposed) content.Invalidate();
+        }
+
+        public void DetachContent()
+        {
+            if (content != null && Controls.Contains(content)) Controls.Remove(content);
+        }
+
+        public void AttachContent()
+        {
+            if (content == null || content.IsDisposed) return;
+            content.Dock = DockStyle.Fill;
+            if (!Controls.Contains(content)) Controls.Add(content);
         }
 
         public void SetShown(Form owner, bool show, bool instant = false)
@@ -122,6 +134,30 @@ namespace Blend
         {
             if (disposing) fade.Dispose();
             base.Dispose(disposing);
+        }
+    }
+
+    // In-window bottom container for BottomBar when "Show progress bar in screen share" is enabled.
+    // Sits docked below VideoHost (zero overlap with mpv's DXGI surface) so window capture (Discord/OBS)
+    // includes the playback bar cleanly with no flicker or mouse-input interference.
+    sealed class DockBarHost : Control
+    {
+        public DockBarHost()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            Dock = DockStyle.Bottom;
+            BackColor = Theme.Bar;
+            Visible = false;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.Bar);
+            var edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+            using (var pen = new Pen(edge))
+                e.Graphics.DrawLine(pen, 0, 0, Width, 0);
         }
     }
 

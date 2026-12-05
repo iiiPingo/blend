@@ -78,6 +78,7 @@ namespace Blend
                     { "taskbarbuttons", On(() => st.TaskbarButtons, v => st.TaskbarButtons = v) },
                     { "lockshape", On(() => st.LockVideoShape, v => st.LockVideoShape = v) },
                     { "pinstay", On(() => st.PinStayInPlace, v => st.PinStayInPlace = v) },
+                    { "screensharebar", On(() => st.ScreenShareProgressBar, v => st.ScreenShareProgressBar = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
                     { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
                     { "dialogueboost", On(() => st.DialogueBoost, v => st.DialogueBoost = v) },
@@ -275,7 +276,7 @@ namespace Blend
                         Toggle_("pinstay", "Keep window in place when pinning", "Stay at the current position instead of jumping to the last pinned spot"),
                         Toggle_("taskbarbuttons", "Taskbar preview buttons", "Previous, Play/Pause and Next under Blend's taskbar preview"));
                     yield return Card("Screen share",
-                        Note(() => "Screen-share progress bar options are ready here and will be wired in the next update.", "screensharenote"));
+                        Toggle_("screensharebar", "Show progress bar in screen share", "Keeps the playback bar visible when sharing Blend's window"));
                     yield return Card("Player bar",
                         Toggle_("showskip", "Skip intro", "Off: the keyboard shortcut and the More menu still skip"),
                         Toggle_("showanime4k", "Anime4K pill"),
@@ -306,7 +307,7 @@ namespace Blend
             ["lockshape"] = "window shape aspect ratio lock resize",
             ["pinstay"] = "pin top mini position place stay window",
             ["taskbarbuttons"] = "taskbar preview buttons thumbnail media controls",
-            ["screensharenote"] = "share screen screenshare stream discord progress bar",
+            ["screensharebar"] = "share screen screenshare stream obs discord progress bar playback",
             ["foldermenu"] = "folder context right-click menu shell explorer rename",
             ["register"] = "file association default apps open with video player mkv mp4",
             ["unregister"] = "file association default apps open with video player",

@@ -10,7 +10,7 @@ namespace Blend
     // snapping and animations, plus fullscreen, the pinned mini-player, and the two floating bars.
     sealed partial class MainForm
     {
-        bool fullscreen, miniMode, beforeFullMax, beforeMiniMax, overlaysReady, modal, positionChanged, adjustingMonitor;
+        bool fullscreen, miniMode, beforeFullMax, beforeMiniMax, overlaysReady, modal, positionChanged, adjustingMonitor, barDocked;
         bool inSizeMove, freeResizeDrag, appliedLockVideoShape;
         Size lastLockedVideoShape;
         System.Windows.Forms.Timer shapeAnimTimer;
@@ -65,6 +65,7 @@ namespace Blend
             s = newScale;
             MinimumSize = miniMode ? MiniMinimum : NormalMinimum;
             bar?.SetScale(s);
+            LayoutDockedBar();
             top?.SetScale(s);
             emptyView?.SetScale(s);
             setup?.SetScale(s);
@@ -556,13 +557,84 @@ namespace Blend
             bottomRect = new Rectangle(area.X + (area.Width - w) / 2, area.Bottom - h - margin, w, h);
         }
 
+        bool BottomBarShown => barDocked ? (dockBar != null && dockBar.Visible) : barWin.Wanted;
+
+        Rectangle BarScreenBounds => barDocked && bar != null && bar.IsHandleCreated
+            ? bar.RectangleToScreen(bar.ClientRectangle)
+            : barWin.Bounds;
+
+        Rectangle DockStripScreenBounds => barDocked && dockBar != null && dockBar.IsHandleCreated
+            ? dockBar.RectangleToScreen(dockBar.ClientRectangle)
+            : barWin.Bounds;
+
+        void LayoutDockedBar()
+        {
+            if (!barDocked || bar == null || bar.IsDisposed || dockBar == null || dockBar.IsDisposed) return;
+            int h = S(BottomBar.BarHeight);
+            int wantH = h + 1;
+            if (dockBar.Height != wantH) dockBar.Height = wantH;
+            int w = Math.Min(dockBar.ClientSize.Width, S(BottomBar.MaxWidth));
+            int x = Math.Max(0, (dockBar.ClientSize.Width - w) / 2);
+            var target = new Rectangle(x, 1, Math.Max(1, w), h);
+            if (bar.Bounds != target) bar.Bounds = target;
+        }
+
+        void SyncBarHost()
+        {
+            if (bar == null || barWin == null || dockBar == null || closing) return;
+            bool wantDock = st.ScreenShareProgressBar;
+            if (wantDock != barDocked)
+            {
+                bar.Calm();
+                barDocked = wantDock;
+                if (barDocked)
+                {
+                    barWin.SetShown(this, false, true);
+                    barWin.DetachContent();
+                    bar.Dock = DockStyle.None;
+                    if (!dockBar.Controls.Contains(bar)) dockBar.Controls.Add(bar);
+                    dockBar.BackColor = Theme.Bar;
+                    dockBar.SendToBack();
+                    dockBar.Height = S(BottomBar.BarHeight) + 1;
+                    dockBar.Visible = !setupShowing;
+                    LayoutDockedBar();
+                    bar.Visible = true;
+                    bar.Invalidate();
+                }
+                else
+                {
+                    dockBar.Visible = false;
+                    if (dockBar.Controls.Contains(bar)) dockBar.Controls.Remove(bar);
+                    barWin.AttachContent();
+                    LayoutOverlays();
+                    UpdateBars(Now);
+                }
+                FollowQueueButton();
+                bars?.Refit(video.Width, video.Height);
+            }
+            else if (barDocked)
+            {
+                bool showDock = !setupShowing;
+                if (dockBar.Visible != showDock) dockBar.Visible = showDock;
+                LayoutDockedBar();
+            }
+        }
+
         void LayoutOverlays()
         {
             if (!overlaysReady || closing || WindowState == FormWindowState.Minimized) return;
             var screenClient = RectangleToScreen(ClientRectangle);
             OverlayLayout(screenClient, s, out var t, out var b);
             if (topWin.Bounds != t) topWin.Bounds = t;
-            if (barWin.Bounds != b) { barWin.Bounds = b; FollowQueueButton(); }
+            if (!barDocked)
+            {
+                if (barWin.Bounds != b) { barWin.Bounds = b; FollowQueueButton(); }
+            }
+            else
+            {
+                LayoutDockedBar();
+                FollowQueueButton();
+            }
             if (cropMode && cropOverlay != null && cropOverlay.Visible)
             {
                 ConfigureCropOverlay();
@@ -580,7 +652,7 @@ namespace Blend
             {
                 Over = over,
                 Moved = lastMouse.HasValue && mouse != lastMouse.Value,     // the first look is not a movement
-                OnBar = over && (barWin.Wanted && barWin.Bounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)),
+                OnBar = over && (BottomBarShown && DockStripScreenBounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)),
                 Dragging = bar.Dragging,
                 // the queue (with its dropdown) holds the bars up for as long as it is open, wherever the mouse is
                 Menu = menu != null && (menu is QueuePopup || over || menu.Bounds.Contains(mouse)),
@@ -591,7 +663,7 @@ namespace Blend
             {
                 // cropping: the top bar stays away from the frame's top handles; the bottom bar only comes up
                 // when the mouse goes down to it (never while the frame is being dragged)
-                bool near = over && mouse.Y >= barWin.Top - S(28);
+                bool near = over && mouse.Y >= BarScreenBounds.Top - S(28);
                 bool low = !(cropOverlay?.Dragging ?? false) && (near || bar.Dragging || see.Menu);
                 SetBars(false, low && !modal);
                 HideCursor(false);
@@ -605,9 +677,16 @@ namespace Blend
         void SetBars(bool topOn, bool bottomOn, bool instant = false)
         {
             if (!topOn && topWin.Wanted) top.Calm();
-            if (!bottomOn && barWin.Wanted) bar.Calm();
             topWin.SetShown(this, topOn, instant);
-            barWin.SetShown(this, bottomOn, instant);
+            if (barDocked)
+            {
+                if (barWin.Wanted) barWin.SetShown(this, false, true);
+            }
+            else
+            {
+                if (!bottomOn && barWin.Wanted) bar.Calm();
+                barWin.SetShown(this, bottomOn, instant);
+            }
             if ((topOn || bottomOn) && cropMode) RaiseBarsAboveCrop();
         }
 
@@ -694,6 +773,7 @@ namespace Blend
             bar.WheelStep = st.ScrollStep;
             bar.Shortcuts = st.Shortcuts;
             autoHide.IdleMs = (long)Math.Round(st.HideDelay * 1000);
+            SyncBarHost();
             bar.Invalidate();
         }
 
@@ -721,6 +801,9 @@ namespace Blend
                 emptyView.Invalidate();
                 topWin.Retheme();
                 barWin.Retheme();
+                dockBar.BackColor = Theme.Bar;
+                dockBar.Invalidate();
+                bar.Invalidate();
                 ApplyIcon();
             }
             zoom.StepPercent = st.ZoomStep;

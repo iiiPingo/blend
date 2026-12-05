@@ -634,5 +634,105 @@ namespace Blend
                 }
             }
         }
+
+        static void Blend12Stage3B_()
+        {
+            // 1. Clean 1.2.0 DisplayVersion formatting (no forced BETA suffix)
+            Eq("1.2.0", SettingsForm.FormatDisplayVersion("1.2.0"), "DisplayVersion shows clean 1.2.0 without BETA");
+            Eq("1.2.0 BETA", SettingsForm.FormatDisplayVersion("1.2.0-beta"), "DisplayVersion still formats explicit -beta cleanly");
+            Eq(SettingsForm.Version, SettingsForm.DisplayVersion, "DisplayVersion does not append BETA to non-beta version");
+
+            // 2. Screen-share progress bar toggle defaults false, persists, and merges safely across windows
+            var def = new Settings();
+            Ok(!def.ScreenShareProgressBar, "ScreenShareProgressBar defaults to false");
+
+            string ini = Path.Combine(sandbox, "b12-screenshare.ini");
+            new Settings { ScreenShareProgressBar = true }.Save(ini);
+            Ok(Settings.Load(ini).ScreenShareProgressBar, "screensharebar=1 round-trips through settings.ini");
+            new Settings { ScreenShareProgressBar = false }.Save(ini);
+            Ok(!Settings.Load(ini).ScreenShareProgressBar, "screensharebar=0 round-trips through settings.ini");
+
+            var w1 = Settings.Load(ini);
+            var w2 = Settings.Load(ini);
+            w1.ScreenShareProgressBar = true; w1.Save(ini);
+            w2.SeekShort = 9; w2.Save(ini);
+            var merged = Settings.Load(ini);
+            Ok(merged.ScreenShareProgressBar && merged.SeekShort == 9, "ScreenShareProgressBar merges safely across two windows");
+
+            // 3. Settings > General toggle & live search keywords (share, screen, discord, progress, bar)
+            File.Delete(Paths.Settings);
+            var sst = new Settings();
+            using (var sf = new SettingsForm(1f, sst, () => false, _ => { }, () => { }) { StartPosition = FormStartPosition.Manual, Location = new Point(40, 40) })
+            {
+                sf.Show(); Pump(50);
+                sf.Page = "general"; Pump(20);
+                Ok(sf.Hits.ContainsKey("screensharebar"), "Settings > General has screensharebar toggle");
+                sf.Press("screensharebar");
+                Ok(sst.ScreenShareProgressBar && Settings.Load().ScreenShareProgressBar, "toggling screensharebar turns it ON and saves immediately");
+                sf.Press("screensharebar");
+                Ok(!sst.ScreenShareProgressBar && !Settings.Load().ScreenShareProgressBar, "toggling screensharebar turns it OFF and saves immediately");
+
+                foreach (var q in new[] { "share", "screen", "discord", "progress", "bar" })
+                {
+                    sf.SearchQuery = q; Pump(15);
+                    Ok(sf.Hits.ContainsKey("screensharebar"), "Settings search '" + q + "' finds Show progress bar in screen share");
+                }
+            }
+
+            // 4. Live MainForm: OFF keeps floating OverlayWindow, ON docks BottomBar cleanly inside MainForm below VideoHost
+            File.Delete(Paths.Settings);
+            var mst = new Settings { ScreenShareProgressBar = false, ResumePlayback = false };
+            var fake = new FakePlayer();
+            using (var mf = new MainForm(mst, null) { PlayerFactory = _ => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) })
+            {
+                mf.StartPosition = FormStartPosition.Manual;
+                mf.Bounds = new Rectangle(120, 100, 960, 540);
+                mf.Show(); Pump(100);
+                fake.State.Duration = 1440; fake.State.VideoW = 1920; fake.State.VideoH = 1080;
+                mf.Open(@"C:\v\ScreenShare - 01.mkv"); fake.Raise(); Pump(80);
+
+                // OFF (default): untouched floating overlay behavior
+                Ok(!mf.BarDockedForTest, "default mode does not dock BottomBar");
+                Ok(mf.BarForTest.Parent == mf.BarWindowForTest, "default mode keeps BottomBar inside OverlayWindow");
+                Ok(!mf.DockBarForTest.Visible, "default mode keeps DockBarHost hidden");
+                Eq(mf.ClientSize.Height, mf.VideoForTest.Height, "default mode gives VideoHost the full client height");
+
+                // Switch ON live: BottomBar moves into MainForm's DockBarHost with zero overlap over VideoHost
+                mst.ScreenShareProgressBar = true;
+                mf.ApplySettingsForTest(); Pump(60);
+                Ok(mf.BarDockedForTest, "turning toggle ON docks BottomBar inside MainForm immediately");
+                Ok(mf.BarForTest.Parent == mf.DockBarForTest && mf.DockBarForTest.Parent == mf, "BottomBar is a child inside MainForm's client tree");
+                Ok(mf.DockBarForTest.Visible && mf.BarForTest.Visible, "docked bar is visible inside MainForm");
+                Ok(!mf.BarWindowForTest.Wanted && !mf.BarWindowForTest.Visible, "floating bar OverlayWindow stays hidden while docked");
+                Ok(mf.VideoForTest.Bottom <= mf.DockBarForTest.Top, "VideoHost does not overlap DockBarHost (zero DXGI flicker)");
+                Ok(!mf.BarForTest.TabStop, "BottomBar does not steal keyboard focus when docked");
+
+                // Mouse click on Play/Pause inside docked bar still controls playback cleanly
+                fake.Log.Clear();
+                mf.BarForTest.Press("play"); Pump(30);
+                Ok(fake.Log.Any(l => l.Contains("pause")), "clicking Play/Pause on docked bar still reaches the player");
+
+                // Switch OFF live: cleanly restores floating OverlayWindow
+                mst.ScreenShareProgressBar = false;
+                mf.ApplySettingsForTest(); Pump(60);
+                Ok(!mf.BarDockedForTest, "turning toggle OFF restores floating OverlayWindow immediately");
+                Ok(mf.BarForTest.Parent == mf.BarWindowForTest, "BottomBar returns to OverlayWindow");
+                Ok(!mf.DockBarForTest.Visible, "DockBarHost hides again when OFF");
+                Eq(mf.ClientSize.Height, mf.VideoForTest.Height, "VideoHost reclaims full client height when OFF");
+            }
+
+            // 5. Starting MainForm with ScreenShareProgressBar=true docks cleanly from launch
+            var stOn = new Settings { ScreenShareProgressBar = true, ResumePlayback = false };
+            var fake2 = new FakePlayer();
+            using (var mf2 = new MainForm(stOn, null) { PlayerFactory = _ => fake2, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) })
+            {
+                mf2.StartPosition = FormStartPosition.Manual;
+                mf2.Bounds = new Rectangle(120, 100, 960, 540);
+                mf2.Show(); Pump(80);
+                Ok(mf2.BarDockedForTest && mf2.DockBarForTest.Visible && mf2.BarForTest.Parent == mf2.DockBarForTest,
+                    "launching with screensharebar=1 docks BottomBar from startup");
+                Ok(mf2.VideoForTest.Bottom <= mf2.DockBarForTest.Top, "VideoHost stays above DockBarHost from startup");
+            }
+        }
     }
 }

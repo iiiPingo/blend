@@ -80,22 +80,20 @@ namespace Blend
             }
         }
 
-        public static string DisplayVersion
+        public static string DisplayVersion => FormatDisplayVersion(Version);
+
+        public static string FormatDisplayVersion(string v)
         {
-            get
+            if (string.IsNullOrEmpty(v)) return "";
+            int dash = v.IndexOf('-');
+            if (dash > 0)
             {
-                var v = Version;
-                if (string.IsNullOrEmpty(v)) return "";
-                int dash = v.IndexOf('-');
-                if (dash > 0)
-                {
-                    string core = v.Substring(0, dash);
-                    string suffix = v.Substring(dash + 1);
-                    if (suffix.StartsWith("beta", StringComparison.OrdinalIgnoreCase))
-                        return core + " BETA";
-                }
-                return v + " BETA";
+                string core = v.Substring(0, dash);
+                string suffix = v.Substring(dash + 1);
+                if (suffix.StartsWith("beta", StringComparison.OrdinalIgnoreCase))
+                    return core + " BETA";
             }
+            return v;
         }
 
         protected override void OnHandleCreated(EventArgs e)

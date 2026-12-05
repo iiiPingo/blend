@@ -81,6 +81,8 @@ namespace Blend
         {
             s = scale;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
             Height = S(BarHeight);
             BuildFonts();
             hint = new HintWindow(scale);
