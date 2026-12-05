@@ -116,10 +116,34 @@ namespace Blend
             return p;
         }
 
-        public async Task EnsureRunningAsync(int cacheSizeMb = 128, CancellationToken ct = default)
+        public const int MaxMpvStreamCacheMb = 256;
+
+        public static long CacheSizeBytes(int cacheSizeMb) =>
+            (long)Settings.ClampStreamCacheMb(cacheSizeMb) * 1024L * 1024L;
+
+        public static int ComputePreloadCachePercent(int cacheSizeMb)
+        {
+            int clamped = Settings.ClampStreamCacheMb(cacheSizeMb);
+            if (clamped >= 2048) return 0;
+            return Math.Max(1, Math.Min(25, (int)Math.Ceiling(32.0 * 100.0 / clamped)));
+        }
+
+        public static int MpvStreamCacheMb(int cacheSizeMb) =>
+            Math.Min(Settings.ClampStreamCacheMb(cacheSizeMb), MaxMpvStreamCacheMb);
+
+        public static string BuildSettingsPayload(int cacheSizeMb)
+        {
+            long bytes = CacheSizeBytes(cacheSizeMb);
+            int preload = ComputePreloadCachePercent(cacheSizeMb);
+            return "{\"action\":\"set\",\"sets\":{\"CacheSize\":" + bytes.ToString(CultureInfo.InvariantCulture) +
+                ",\"ReaderReadAHead\":95,\"PreloadCache\":" + preload.ToString(CultureInfo.InvariantCulture) +
+                ",\"UseDisk\":false,\"RemoveCacheOnDrop\":true,\"EnableDebug\":false,\"EnableDLNA\":false,\"EnableRutorSearch\":false}}";
+        }
+
+        public async Task EnsureRunningAsync(int cacheSizeMb = Settings.DefaultStreamCacheMb, CancellationToken ct = default)
         {
             if (disposed) throw new ObjectDisposedException(nameof(TorrEngine));
-            if (cacheSizeMb != 64 && cacheSizeMb != 128 && cacheSizeMb != 256) cacheSizeMb = 128;
+            cacheSizeMb = Settings.ClampStreamCacheMb(cacheSizeMb);
 
             if (IsRunning && port > 0)
             {
@@ -185,11 +209,18 @@ namespace Blend
             catch { return false; }
         }
 
+        public async Task UpdateCacheSizeAsync(int cacheSizeMb, CancellationToken ct = default)
+        {
+            if (disposed || !IsRunning || port <= 0) return;
+            cacheSizeMb = Settings.ClampStreamCacheMb(cacheSizeMb);
+            if (configuredCacheMb == cacheSizeMb) return;
+            await ConfigureRamCacheAsync(cacheSizeMb, ct).ConfigureAwait(false);
+        }
+
         async Task ConfigureRamCacheAsync(int cacheSizeMb, CancellationToken ct)
         {
-            long bytes = cacheSizeMb * 1024L * 1024L;
-            string payload = "{\"action\":\"set\",\"sets\":{\"CacheSize\":" + bytes.ToString(CultureInfo.InvariantCulture) +
-                ",\"ReaderReadAHead\":95,\"PreloadCache\":50,\"UseDisk\":false,\"RemoveCacheOnDrop\":true,\"EnableDebug\":false,\"EnableDLNA\":false,\"EnableRutorSearch\":false}}";
+            cacheSizeMb = Settings.ClampStreamCacheMb(cacheSizeMb);
+            string payload = BuildSettingsPayload(cacheSizeMb);
             try
             {
                 await PostJsonAsync("/settings", payload, ct, 4000).ConfigureAwait(false);

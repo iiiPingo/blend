@@ -88,7 +88,19 @@ namespace Blend
         public const string DefaultNyaaUrl = "https://feed.example/?page=rss&c=1_2&q={query}";
         public string NyaaUrl = "";                      // nyaaurl: editable RSS template; empty uses DefaultNyaaUrl when enabled
         public string EffectiveNyaaUrl => !string.IsNullOrWhiteSpace(NyaaUrl) ? NyaaUrl.Trim() : DefaultNyaaUrl;
-        public int StreamCacheMb = 128;                  // streamcache=64|128|256: TorrServer RAM cache size
+        public const int MinStreamCacheMb = 64, MaxStreamCacheMb = 5120, DefaultStreamCacheMb = 256;
+        public static readonly int[] StreamCachePresets = { 64, 128, 256, 512, 1024, 2048, 5120 };
+        public int StreamCacheMb = DefaultStreamCacheMb; // streamcache=64..5120 (MB): TorrServer RAM cache size
+
+        public static int ClampStreamCacheMb(int mb) => Math.Max(MinStreamCacheMb, Math.Min(MaxStreamCacheMb, mb));
+
+        public static string FormatStreamCache(int mb)
+        {
+            int c = ClampStreamCacheMb(mb);
+            return c >= 1024 && c % 1024 == 0
+                ? (c / 1024).ToString(CultureInfo.InvariantCulture) + " GB"
+                : c.ToString(CultureInfo.InvariantCulture) + " MB";
+        }
         public Rectangle StreamWindow = Rectangle.Empty; // streamwindow=x,y,w,h
         public readonly ShortcutMap Shortcuts = new ShortcutMap();  // key.<action>=Shift+Left,J (only changed ones are written)
 
@@ -109,7 +121,7 @@ namespace Blend
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
-            if (StreamCacheMb != 64 && StreamCacheMb != 128 && StreamCacheMb != 256) StreamCacheMb = 128;
+            StreamCacheMb = ClampStreamCacheMb(StreamCacheMb);
             Subs.Clamp();
         }
 

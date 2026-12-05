@@ -39,7 +39,7 @@ namespace Blend
             if (streaming)
             {
                 player.Set("cache", "yes");
-                player.Set("demuxer-max-bytes", st.StreamCacheMb.ToString(CultureInfo.InvariantCulture) + "MiB");
+                player.Set("demuxer-max-bytes", TorrEngine.MpvStreamCacheMb(st.StreamCacheMb).ToString(CultureInfo.InvariantCulture) + "MiB");
                 player.Set("force-seekable", "yes");
             }
             else

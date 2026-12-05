@@ -814,6 +814,10 @@ namespace Blend
             gestures.HoldEnabled = st.Hold2x;
             toast.HoldSeconds = skipToast.HoldSeconds = volumeHud.HoldSeconds = st.OsdSeconds;
             if (emptyView.ShowStream != st.Streaming) { emptyView.ShowStream = st.Streaming; emptyView.Invalidate(); }
+            if (torrEngine != null && torrEngine.IsRunning)
+                _ = torrEngine.UpdateCacheSizeAsync(st.StreamCacheMb);
+            if (IsStream && player != null)
+                ApplyMpvStreamOptions(true);
             ApplyBarSettings();
             if (player == null) return;
             Subtitles.Apply(player, st.Subs);

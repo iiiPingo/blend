@@ -13,22 +13,60 @@ namespace Blend
     {
         static void BlendStream_()
         {
-            // 1. Settings defaults: Streaming is OFF by default, cache defaults to 128 MB
+            // 1. Settings defaults: Streaming is OFF by default, cache defaults to 256 MB
             var defSt = new Settings();
             Ok(!defSt.Streaming, "streaming is OFF by default");
-            Eq(128, defSt.StreamCacheMb, "stream cache defaults to 128 MB");
+            Eq(256, defSt.StreamCacheMb, "stream cache defaults to 256 MB");
             Eq(Settings.DefaultNyaaUrl, defSt.EffectiveNyaaUrl, "effective nyaa url falls back to default");
 
             string sf = Path.Combine(sandbox, "stream-settings.ini");
-            var st1 = new Settings { Streaming = true, StreamCacheMb = 256, NyaaUrl = "https://mirror.example/?page=rss&c=1_2&q={query}" };
+            var st1 = new Settings { Streaming = true, StreamCacheMb = 5120, NyaaUrl = "https://mirror.example/?page=rss&c=1_2&q={query}" };
             st1.Save(sf);
             var st2 = Settings.Load(sf);
             Ok(st2.Streaming, "streaming flag round-trips");
-            Eq(256, st2.StreamCacheMb, "stream cache 256 round-trips");
+            Eq(5120, st2.StreamCacheMb, "stream cache 5120 (5 GB) round-trips");
             Eq("https://mirror.example/?page=rss&c=1_2&q={query}", st2.NyaaUrl, "custom nyaa url round-trips");
-            File.WriteAllText(sf, "streaming=0\nstreamcache=999\n");
-            var st3 = Settings.Load(sf);
-            Ok(!st3.Streaming && st3.StreamCacheMb == 128, "invalid stream cache clamps to 128 MB");
+
+            // RAM cache clamping (64 MB to 5120 MB)
+            File.WriteAllText(sf, "streaming=0\nstreamcache=16\n");
+            var stLow = Settings.Load(sf);
+            Ok(!stLow.Streaming && stLow.StreamCacheMb == 64, "below-minimum stream cache clamps to 64 MB");
+            File.WriteAllText(sf, "streaming=0\nstreamcache=99999\n");
+            var stHigh = Settings.Load(sf);
+            Eq(5120, stHigh.StreamCacheMb, "above-maximum stream cache clamps to 5120 MB");
+            Eq(64, Settings.ClampStreamCacheMb(-100), "negative stream cache clamps to 64 MB");
+            Eq(2048, Settings.ClampStreamCacheMb(2048), "2048 MB stays 2048 MB");
+            Eq("64 MB", Settings.FormatStreamCache(64), "formats 64 MB");
+            Eq("256 MB", Settings.FormatStreamCache(256), "formats 256 MB");
+            Eq("1 GB", Settings.FormatStreamCache(1024), "formats 1024 MB as 1 GB");
+            Eq("2 GB", Settings.FormatStreamCache(2048), "formats 2048 MB as 2 GB");
+            Eq("5 GB", Settings.FormatStreamCache(5120), "formats 5120 MB as 5 GB");
+
+            // 64-bit byte math (zero 32-bit int overflow) and dynamic PreloadCache scaling
+            Eq(67108864L, TorrEngine.CacheSizeBytes(64), "64 MB in bytes");
+            Eq(2147483648L, TorrEngine.CacheSizeBytes(2048), "2 GB in bytes uses 64-bit long with zero overflow");
+            Eq(5368709120L, TorrEngine.CacheSizeBytes(5120), "5 GB in bytes uses 64-bit long with zero overflow");
+            Eq(25, TorrEngine.ComputePreloadCachePercent(64), "64 MB preload is 25% (16 MB)");
+            Eq(25, TorrEngine.ComputePreloadCachePercent(128), "128 MB preload is 25% (32 MB)");
+            Eq(13, TorrEngine.ComputePreloadCachePercent(256), "256 MB preload scales down to 13%");
+            Eq(7, TorrEngine.ComputePreloadCachePercent(512), "512 MB preload scales down to 7%");
+            Eq(4, TorrEngine.ComputePreloadCachePercent(1024), "1 GB preload scales down to 4%");
+            Eq(0, TorrEngine.ComputePreloadCachePercent(2048), "2 GB preload is 0% for instant startup");
+            Eq(0, TorrEngine.ComputePreloadCachePercent(5120), "5 GB preload is 0% for instant startup (never multi-GB)");
+            foreach (int preset in Settings.StreamCachePresets)
+            {
+                long preloadBytes = TorrEngine.CacheSizeBytes(preset) * TorrEngine.ComputePreloadCachePercent(preset) / 100L;
+                Ok(preloadBytes <= 48L * 1024L * 1024L, "preload stays modest for " + preset + " MB preset");
+            }
+            string payload5g = TorrEngine.BuildSettingsPayload(5120);
+            Ok(payload5g.Contains("\"CacheSize\":5368709120") &&
+               payload5g.Contains("\"PreloadCache\":0") &&
+               payload5g.Contains("\"ReaderReadAHead\":95") &&
+               payload5g.Contains("\"UseDisk\":false") &&
+               payload5g.Contains("\"RemoveCacheOnDrop\":true"),
+               "TorrServer 5 GB payload uses 64-bit bytes, 0 preload, RAM-only, and RemoveCacheOnDrop");
+            Eq(128, TorrEngine.MpvStreamCacheMb(128), "libmpv cache stays 128 MiB for 128 MB");
+            Eq(256, TorrEngine.MpvStreamCacheMb(5120), "libmpv cache caps at 256 MiB for 5 GB");
 
             // 2. TorrEngine URL / link detection + speed formatting
             Ok(TorrEngine.IsMagnet("magnet:?xt=urn:btih:0123456789abcdef"), "detects magnet link");
@@ -462,6 +500,11 @@ namespace Blend
                 Eq("128MiB", fp.Get("demuxer-max-bytes"), "libmpv demuxer-max-bytes set from StreamCacheMb");
                 Eq("yes", fp.Get("force-seekable"), "libmpv force-seekable=yes for stream");
 
+                // Raising RAM cache to 5 GB caps libmpv demuxer-max-bytes at 256MiB on live apply
+                st.StreamCacheMb = 5120;
+                f.ApplySettingsForTest();
+                Eq("256MiB", fp.Get("demuxer-max-bytes"), "libmpv demuxer-max-bytes stays capped at 256MiB for 5 GB RAM cache");
+
                 // Discord receives real episode filename, not 127.0.0.1 URL
                 var card = rpc.WantedForTest;
                 Ok(card != null && card.Active && card.Title.Contains("Solo Leveling") && card.Episode == 1,
@@ -505,19 +548,24 @@ namespace Blend
                 Pump(60);
                 sf.Page = "streaming";
                 Pump(30);
-                Ok(sf.Hits.ContainsKey("streaming") && sf.Hits.ContainsKey("streamcache:64") && sf.Hits.ContainsKey("streamcache:128") && sf.Hits.ContainsKey("streamcache:256"),
-                    "Streaming page has toggle and all 3 RAM cache pills");
+                Ok(sf.Hits.ContainsKey("streaming") && sf.Hits.ContainsKey("streamcache"),
+                    "Streaming page has toggle and RAM cache dropdown pill");
+                var cacheItems = sf.StreamCachePage();
+                Eq(7, cacheItems.Count, "RAM cache dropdown has all 7 options (64 MB to 5 GB)");
+                Eq("64 MB", cacheItems[0].Text, "first option is 64 MB");
+                Eq("256 MB (default)", cacheItems[2].Text, "default 256 MB option is marked");
+                Eq("5 GB", cacheItems[6].Text, "last option is 5 GB");
                 sf.Press("streaming");
                 Ok(sSet.Streaming && sSet.NyaaUrl == Settings.DefaultNyaaUrl, "enabling Streaming prefills RSS search URL cleanly");
-                sf.Press("streamcache:256");
-                Eq(256, sSet.StreamCacheMb, "clicking 256 MB pill updates StreamCacheMb");
+                cacheItems[6].Click();
+                Eq(5120, sSet.StreamCacheMb, "picking 5 GB in dropdown updates StreamCacheMb to 5120");
                 sf.Press("streaming:remove");
                 Ok(!ready, "Remove engine button invokes removal callback");
                 foreach (var kw in new[] { "torrent", "stream", "rss", "magnet", "stremio", "cache" })
                 {
                     sf.SearchQuery = kw;
                     Pump(20);
-                    Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("nyaaurl") || sf.Hits.ContainsKey("streamcache:128"),
+                    Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("nyaaurl") || sf.Hits.ContainsKey("streamcache"),
                         "Settings search finds streaming setting for keyword: " + kw);
                 }
 

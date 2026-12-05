@@ -139,7 +139,7 @@ namespace Blend
 
         static Row Toggle_(string key, string label, string hint = null, Func<bool> off = null) => new Row { Kind = RowKind.Switch, Key = key, Label = label, Hint = hint, Off = off };
         static Row Slide(string key, string label, Func<string> value) => new Row { Kind = RowKind.Slider, Key = key, Label = label, Value = value };
-        static Row Pick(string key, string label, Func<string> value) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value };
+        static Row Pick(string key, string label, Func<string> value, string hint = null) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value, Hint = hint };
         static Row Input(string key, string label, Func<string> value, Action<string> set, string hint = null) =>
             new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint };
         static Row Note(Func<string> text, string key = null, bool prominent = false) => new Row { Kind = RowKind.Note, Key = key, Value = text, Prominent = prominent };
@@ -264,8 +264,8 @@ namespace Blend
                     var streamCard = Card("Torrent streaming",
                         Toggle_("streaming", "Enable torrent streaming (Experimental)",
                             "Streams .torrent files and magnet links locally in RAM with no leftover files. Direct P2P shares your IP with peers."),
-                        Segments("streamcache", "RAM cache size", 76, () => st.StreamCacheMb.ToString(CultureInfo.InvariantCulture),
-                            Pair("64", "64 MB"), Pair("128", "128 MB"), Pair("256", "256 MB")),
+                        Pick("streamcache", "RAM cache size", () => Settings.FormatStreamCache(st.StreamCacheMb),
+                            "Held in RAM while streaming and freed immediately when you close the video."),
                         Note(() => IsTorrReady()
                             ? "Streaming engine: Ready (downloaded in Blend's tools folder; runs locally in RAM only when streaming)."
                             : "Streaming engine: Not downloaded (downloaded automatically on first use when streaming is enabled).", "streamstatus"),

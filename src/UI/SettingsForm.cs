@@ -307,9 +307,10 @@ namespace Blend
                 if (double.TryParse(key.Substring(11), NumberStyles.Float, CultureInfo.InvariantCulture, out double osd)) { st.OsdSeconds = osd; Applied(); }
             }
             else if (key.StartsWith("anime4k:")) { st.Anime4K = Anime4K.Parse(key.Substring(8)); Applied(); }
+            else if (key == "streamcache") OpenPicker(key, StreamCachePage());
             else if (key.StartsWith("streamcache:"))
             {
-                if (int.TryParse(key.Substring(12), out int mb)) { st.StreamCacheMb = mb; Applied(); }
+                if (int.TryParse(key.Substring(12), out int mb)) { st.StreamCacheMb = Settings.ClampStreamCacheMb(mb); Applied(); }
             }
             else if (key == "streaming:remove")
             {
@@ -349,6 +350,18 @@ namespace Blend
                 if (!string.IsNullOrWhiteSpace(url))
                     Log.Safe(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }));
             }
+        }
+
+        public List<PopupItem> StreamCachePage()
+        {
+            return Settings.StreamCachePresets.Select(mb => new PopupItem
+            {
+                Text = mb == Settings.DefaultStreamCacheMb
+                    ? Settings.FormatStreamCache(mb) + " (default)"
+                    : Settings.FormatStreamCache(mb),
+                Selected = st.StreamCacheMb == mb,
+                Click = () => { st.StreamCacheMb = mb; Applied(); },
+            }).ToList();
         }
 
         public List<PopupItem> LanguagePage(string key)
@@ -635,7 +648,11 @@ namespace Blend
                         if (r.Hint == null) return S(40);
                         int hintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(Math.Max(S(80), width - S(92)), int.MaxValue), NoteFlags).Height;
                         return Math.Max(S(52), S(32) + hintH + S(6));
-                    case RowKind.Segments: case RowKind.Pick: case RowKind.Accents: return S(40);
+                    case RowKind.Segments: case RowKind.Accents: return S(40);
+                    case RowKind.Pick:
+                        if (r.Hint == null) return S(40);
+                        int pickHintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(Math.Max(S(80), width - S(224)), int.MaxValue), NoteFlags).Height;
+                        return Math.Max(S(54), S(32) + pickHintH + S(6));
                     case RowKind.Input: return r.Hint != null ? S(82) : S(64);
                     case RowKind.Slider: return S(52);
                     case RowKind.Swatches: return S(58);
@@ -691,7 +708,7 @@ namespace Blend
                         foreach (var o in r.Options) { hits[r.Key + ":" + o.Key] = new Rectangle(px, at.Y + S(5), each, S(30)); px += each; }
                         break;
                     }
-                    case RowKind.Pick: hits[r.Key] = new Rectangle(at.Right - S(16) - S(180), at.Y + S(5), S(180), S(30)); break;
+                    case RowKind.Pick: hits[r.Key] = new Rectangle(at.Right - S(16) - S(180), at.Y + (at.Height - S(30)) / 2, S(180), S(30)); break;
                     case RowKind.Input: hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), at.Width - S(32), S(32)); break;
                     case RowKind.Slider: hits[r.Key] = new Rectangle(at.X + S(10), at.Y + S(28), at.Width - S(20), S(20)); break;
                     case RowKind.Swatches:
@@ -867,8 +884,17 @@ namespace Blend
                     }
                     case RowKind.Pick:
                     {
-                        TextRenderer.DrawText(g, r.Label, fBody, label, Theme.Sub, Ux.L);
                         var box = hits[r.Key];
+                        int textW = Math.Max(S(80), box.X - label.X - S(12));
+                        if (r.Hint != null)
+                        {
+                            TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y + S(6), textW, S(22)), Theme.Text, Ux.L);
+                            TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), textW, at.Height - S(30)), Theme.Dim, NoteFlags);
+                        }
+                        else
+                        {
+                            TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y, textW, at.Height), Theme.Sub, Ux.L);
+                        }
                         Box(g, box, hover == r.Key ? Theme.CardHover : Theme.CardHi, S(8));
                         TextRenderer.DrawText(g, r.Value(), fBody, new Rectangle(box.X + S(12), box.Y, box.Width - S(40), box.Height), Theme.Text, Ux.L);
                         Theme.Glyph(g, "", fGlyph, new Rectangle(box.Right - S(28), box.Y, S(22), box.Height), Theme.Sub);
