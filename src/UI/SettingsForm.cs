@@ -283,7 +283,7 @@ namespace Blend
                 s = form.s;
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
                 BuildFonts();
-                sc = new SmoothScroller(this, () => contentHeight - CardsArea.Height) { S = v => S(v) };
+                sc = new SmoothScroller(this, () => contentHeight - CardsArea.Height) { S = v => S(v), TopInset = () => CardsArea.Y + S(2) };
                 searchBox = new TextBox
                 {
                     BorderStyle = BorderStyle.None,
@@ -423,12 +423,12 @@ namespace Blend
                     case RowKind.Swatches: return S(58);
                     case RowKind.Buttons: return S(44);
                     case RowKind.Shortcut: return S(34) + (listening == r.Key && warning != null ? NoteHeight(warning, width) : 0);
-                    default: return NoteHeight(r.Value(), width);
+                    default: return r.Prominent ? NoteHeight(r.Value(), width, fBody) + S(10) : NoteHeight(r.Value(), width);
                 }
             }
 
-            int NoteHeight(string text, int width) =>
-                TextRenderer.MeasureText(text ?? "", fSmall, new Size(Math.Max(S(80), width - S(32)), int.MaxValue), NoteFlags).Height + S(8);
+            int NoteHeight(string text, int width, Font font = null) =>
+                TextRenderer.MeasureText(text ?? "", font ?? fSmall, new Size(Math.Max(S(80), width - S(32)), int.MaxValue), NoteFlags).Height + S(8);
 
             const TextFormatFlags NoteFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
 
@@ -728,7 +728,16 @@ namespace Blend
                         break;
                     }
                     default:
-                        TextRenderer.DrawText(g, r.Value(), fSmall, new Rectangle(label.X, at.Y + S(2), label.Width, at.Height), f.note != null && r.Key == "playernote" ? Theme.Text : Theme.Dim, NoteFlags);
+                        if (r.Prominent)
+                        {
+                            using (var pen = new Pen(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, Math.Max(1, s)))
+                                g.DrawLine(pen, label.X, at.Y + S(2), label.Right, at.Y + S(2));
+                            TextRenderer.DrawText(g, r.Value(), fBody, new Rectangle(label.X, at.Y + S(10), label.Width, at.Height - S(10)), Theme.Text, NoteFlags);
+                        }
+                        else
+                        {
+                            TextRenderer.DrawText(g, r.Value(), fSmall, new Rectangle(label.X, at.Y + S(2), label.Width, at.Height), f.note != null && r.Key == "playernote" ? Theme.Text : Theme.Dim, NoteFlags);
+                        }
                         break;
                 }
             }

@@ -45,17 +45,21 @@ namespace Blend
             protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = down = false; Invalidate(); }
             protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); down = true; Invalidate(); }
             protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); down = false; Invalidate(); }
-            protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) OnClick(EventArgs.Empty); }
+            protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (Enabled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)) OnClick(EventArgs.Empty); }
+            protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+            protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+            protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
             protected override void OnPaint(PaintEventArgs e)
             {
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Theme.Card);
                 var r = new Rectangle(0, 0, Width - 1, Height - 1);
-                Theme.Fill(g, r, down || hover ? Theme.CardHover : Theme.CardHi, S(7));
-                Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-                Theme.Stroke(g, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), border, S(7), Math.Max(1, s));
-                TextRenderer.DrawText(g, Text, Font, r, Theme.Text, Ux.C);
+                Color bg = !Enabled ? Theme.CardSoft : (down || hover ? Theme.CardHover : Theme.CardHi);
+                Theme.Fill(g, r, bg, S(7));
+                Color border = Focused && Enabled ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+                Theme.Stroke(g, new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f)), border, S(7), Math.Max(1, s));
+                TextRenderer.DrawText(g, Text, Font, r, Enabled ? Theme.Text : Theme.Dim, Ux.C);
             }
             protected override void Dispose(bool disposing) { if (disposing) ownedFont?.Dispose(); base.Dispose(disposing); }
         }
@@ -264,10 +268,17 @@ namespace Blend
             }
         }
 
+        void FocusInput(TextBox tb)
+        {
+            tb.Visible = true;
+            tb.Focus();
+            Invalidate();
+        }
+
         void OpenSignIn()
         {
             string cid = idBox.Text.Trim();
-            if (cid.Length == 0) { idBox.Focus(); return; }
+            if (cid.Length == 0) { FocusInput(idBox); return; }
             string url = isAniList ? AniListTracker.SignInUrl(cid) : MalTracker.SignInUrl(cid, verifier);
             Log.Safe(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }));
         }
@@ -276,13 +287,14 @@ namespace Blend
         {
             if (busy || IsDisposed || Disposing) return;
             string cid = idBox.Text.Trim(), got = pasteBox.Text.Trim();
-            if (cid.Length == 0) { idBox.Focus(); return; }
-            if (got.Length == 0) { pasteBox.Focus(); return; }
+            if (cid.Length == 0) { FocusInput(idBox); return; }
+            if (got.Length == 0) { FocusInput(pasteBox); return; }
             try
             {
                 busy = true;
                 Cursor = Cursors.WaitCursor;
                 connectBtn.Enabled = false;
+                openBtn.Enabled = false;
                 if (isAniList)
                 {
                     int at = got.IndexOf("access_token=", StringComparison.Ordinal);
@@ -316,7 +328,7 @@ namespace Blend
             finally
             {
                 busy = false;
-                if (!IsDisposed && !Disposing) { Cursor = Cursors.Default; connectBtn.Enabled = true; }
+                if (!IsDisposed && !Disposing) { Cursor = Cursors.Default; connectBtn.Enabled = true; openBtn.Enabled = true; }
             }
         }
 
@@ -468,7 +480,7 @@ namespace Blend
                         "Browser says it can't connect after Allow: that is expected. Copy the full address from the browser address bar (it has ?code=...).",
                     };
 
-                sc = new SmoothScroller(this, () => contentHeight - ScrollArea.Height) { S = v => S(v) };
+                sc = new SmoothScroller(this, () => contentHeight - ScrollArea.Height) { S = v => S(v), TopInset = () => ScrollArea.Y + S(2) };
             }
 
             public string AllText => string.Join("\n", new[] { devUrl, "Common fixes" }.Concat(copyItems.Select(x => x.Item2 + " " + x.Item3)).Concat(steps).Concat(fixes));
@@ -730,6 +742,214 @@ namespace Blend
                 if (disposing) { sc.Dispose(); fTitle?.Dispose(); fHead?.Dispose(); fBody?.Dispose(); fSmall?.Dispose(); fBold?.Dispose(); fMono?.Dispose(); }
                 base.Dispose(disposing);
             }
+        }
+    }
+
+    // Modern dark/OLED dialog for configuring the Discord Application ID (matches TrackerConnectForm).
+    sealed class DiscordSetupForm : Form
+    {
+        const int FormW = 456, FormH = 264;
+        const string DevUrl = "https://discord.com/developers/applications";
+
+        float s;
+        readonly TextBox idBox;
+        readonly FlatBtn cancelBtn, saveBtn;
+        Font fTitle, fSub, fLabel, fInput, fSmall;
+        Rectangle cardRect, linkRect, idRect;
+        bool linkHover;
+
+        public string ClientId => (idBox.Text ?? "").Trim();
+
+        public DiscordSetupForm(float scale, string currentId)
+        {
+            s = scale > 0.25f ? scale : Dpi.Primary;
+            Text = "Discord setup";
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = MinimizeBox = false;
+            ShowInTaskbar = false;
+            ShowIcon = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+            BuildFonts();
+
+            string val = currentId ?? "";
+            idBox = new TextBox
+            {
+                Text = val,
+                BorderStyle = BorderStyle.None,
+                BackColor = Theme.CardSoft,
+                ForeColor = Theme.Text,
+                Font = fInput,
+                Visible = val.Length > 0,
+            };
+            idBox.GotFocus += (o, e) => { idBox.Visible = true; Invalidate(); };
+            idBox.LostFocus += (o, e) => { if (idBox.Text.Length == 0) idBox.Visible = false; Invalidate(); };
+            idBox.TextChanged += (o, e) =>
+            {
+                if (idBox.Text.Length > 0 && !idBox.Visible) idBox.Visible = true;
+                UpdateSave();
+                Invalidate();
+            };
+
+            cancelBtn = new FlatBtn("Cancel", s) { BackColor = Theme.Bg };
+            cancelBtn.Click += (o, e) => { DialogResult = DialogResult.Cancel; Close(); };
+
+            saveBtn = new FlatBtn("Save", s, true) { BackColor = Theme.Bg };
+            saveBtn.Click += (o, e) => Accept();
+
+            Controls.AddRange(new Control[] { idBox, cancelBtn, saveBtn });
+            ClientSize = new Size(S(FormW), S(FormH));
+            LayoutControls();
+            UpdateSave();
+        }
+
+        int S(float v) => (int)Math.Round(v * s);
+
+        void BuildFonts()
+        {
+            var o1 = fTitle; var o2 = fSub; var o3 = fLabel; var o4 = fInput; var o5 = fSmall;
+            fTitle = Theme.UiSemi(13f, s);
+            fSub = Theme.Ui(8.75f, s);
+            fLabel = Theme.UiSemi(9.25f, s);
+            fInput = Theme.Ui(9.5f, s);
+            fSmall = Theme.Ui(8.5f, s);
+            o1?.Dispose(); o2?.Dispose(); o3?.Dispose(); o4?.Dispose(); o5?.Dispose();
+            if (idBox != null) idBox.Font = fInput;
+        }
+
+        void UpdateSave() => saveBtn.Enabled = ClientId.Length > 0;
+
+        void Accept()
+        {
+            if (ClientId.Length == 0) { idBox.Visible = true; idBox.Focus(); Invalidate(); return; }
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+
+        void LayoutControls()
+        {
+            int pad = S(20), w = ClientSize.Width - pad * 2;
+            cardRect = new Rectangle(pad, S(68), w, S(124));
+            int cx = cardRect.X + S(16), cw = cardRect.Width - S(32);
+            linkRect = new Rectangle(cx, cardRect.Y + S(34), cw, S(20));
+            idRect = new Rectangle(cx, cardRect.Y + S(74), cw, S(34));
+            int bh = idBox.PreferredHeight;
+            idBox.SetBounds(idRect.X + S(12), idRect.Y + (idRect.Height - bh) / 2, Math.Max(S(40), idRect.Width - S(24)), bh);
+
+            int fy = cardRect.Bottom + S(18);
+            saveBtn.Size = new Size(S(88), S(34));
+            saveBtn.Location = new Point(ClientSize.Width - pad - saveBtn.Width, fy);
+            cancelBtn.Size = new Size(S(88), S(34));
+            cancelBtn.Location = new Point(saveBtn.Left - S(10) - cancelBtn.Width, fy);
+        }
+
+        public void SetScale(float newScale)
+        {
+            if (newScale <= 0.25f || Math.Abs(s - newScale) < 0.001f) return;
+            s = newScale;
+            BuildFonts();
+            cancelBtn.SetScale(s);
+            saveBtn.SetScale(s);
+            ClientSize = new Size(S(FormW), S(FormH));
+            LayoutControls();
+            Invalidate();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (Owner != null) SetScale(Dpi.ForWindow(Handle));
+            Theme.ApplyTitleBar(Handle);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            idBox.Visible = true;
+            idBox.Focus();
+            idBox.SelectAll();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Dpi.WM_DPICHANGED)
+            {
+                float ns = Dpi.FromMessage(m.WParam);
+                var sug = Dpi.SuggestedRect(m.LParam);
+                SetScale(ns);
+                var target = SizeFromClientSize(new Size(S(FormW), S(FormH)));
+                SetBounds(sug.X, sug.Y, target.Width, target.Height);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); return true; }
+            if (keyData == Keys.Enter && idBox.Focused) { Accept(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool on = linkRect.Contains(e.Location);
+            if (on != linkHover) { linkHover = on; Cursor = on ? Cursors.Hand : Cursors.Default; Invalidate(); }
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (linkHover) { linkHover = false; Cursor = Cursors.Default; Invalidate(); } }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (idRect.Contains(e.Location)) { idBox.Visible = true; idBox.Focus(); Invalidate(); }
+            else if (linkRect.Contains(e.Location)) Log.Safe(() => Process.Start(new ProcessStartInfo(DevUrl) { UseShellExecute = true }));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.Bg);
+
+            int pad = S(20), w = ClientSize.Width - pad * 2;
+            TextRenderer.DrawText(g, "Discord setup", fTitle, new Rectangle(pad, S(14), w, S(24)), Theme.Text, Ux.L);
+            TextRenderer.DrawText(g, "Show what you're watching on your Discord profile", fSub, new Rectangle(pad, S(39), w, S(18)), Theme.Dim, Ux.L);
+
+            Theme.Fill(g, cardRect, Theme.Card, S(10));
+            Theme.Stroke(g, new RectangleF(cardRect.X + 0.5f, cardRect.Y + 0.5f, cardRect.Width - 1, cardRect.Height - 1),
+                Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
+
+            int cx = cardRect.X + S(16), cw = cardRect.Width - S(32);
+            TextRenderer.DrawText(g, "Create an application in the Discord Developer Portal:", fLabel, new Rectangle(cx, cardRect.Y + S(14), cw, S(20)), Theme.Sub, Ux.L);
+            TextRenderer.DrawText(g, DevUrl, fSmall, linkRect, linkHover ? Theme.AccentHover : Theme.Accent, Ux.L);
+            if (linkHover)
+            {
+                int lw = Math.Min(linkRect.Width, TextRenderer.MeasureText(DevUrl, fSmall, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width);
+                using (var pen = new Pen(Theme.AccentHover, Math.Max(1, s)))
+                    g.DrawLine(pen, linkRect.X, linkRect.Bottom - S(2), linkRect.X + lw, linkRect.Bottom - S(2));
+            }
+
+            Theme.Fill(g, idRect, Theme.CardSoft, S(8));
+            Color border = idBox.Focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Theme.Stroke(g, new RectangleF(idRect.X + 0.5f, idRect.Y + 0.5f, idRect.Width - 1, idRect.Height - 1), border, S(8), Math.Max(1, idBox.Focused ? s * 1.4f : s));
+            if (idBox.Text.Length == 0 && !idBox.Focused)
+                TextRenderer.DrawText(g, "Paste your Discord Application ID", fSmall, new Rectangle(idRect.X + S(12), idRect.Y, idRect.Width - S(24), idRect.Height), Theme.Dim, Ux.L);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { fTitle?.Dispose(); fSub?.Dispose(); fLabel?.Dispose(); fInput?.Dispose(); fSmall?.Dispose(); }
+            base.Dispose(disposing);
         }
     }
 }

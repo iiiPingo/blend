@@ -347,7 +347,7 @@ namespace Blend
             Ok(outcome.Failed.Count == 1 && outcome.Failed[0].Contains("MAL") && outcome.Failed[0].Contains("reconnect"),
                 "TrackerSync reports MAL reconnect message (" + string.Join(", ", outcome.Failed) + ")");
 
-            // 4. AnimePickerForm uses custom-drawn controls (zero ListView / ComboBox) and rescales on DPI change
+            // 4. AnimePickerForm uses custom-drawn controls (zero ListView / ComboBox / Button / FixedSingle TextBox) and rescales on DPI change
             Touch(v1);
             var svc = new AniSkipService(Path.Combine(sandbox, "b12-picker-skip.ini")) { Folders = new AnimeFolderStore(Path.Combine(sandbox, "b12-picker-folders.ini")) };
             using (var pf = new AnimePickerForm(1f, svc, new Settings(), rDir, PickerMode.Rename))
@@ -355,9 +355,20 @@ namespace Blend
                 var all = AllControls(pf).ToList();
                 Eq(0, all.OfType<ListView>().Count(), "AnimePickerForm has zero native ListView controls");
                 Eq(0, all.OfType<ComboBox>().Count(), "AnimePickerForm has zero native ComboBox controls");
+                Eq(0, all.OfType<Button>().Count(), "AnimePickerForm has zero native Button controls");
+                Eq(0, all.OfType<TextBox>().Count(tb => tb.BorderStyle != BorderStyle.None), "AnimePickerForm has zero boxy FixedSingle TextBoxes");
                 int w1 = pf.ClientSize.Width;
                 pf.SetScaleForTest(1.5f);
                 Ok(pf.ClientSize.Width > w1 + 200, "AnimePickerForm rescales cleanly on DPI change (" + w1 + " -> " + pf.ClientSize.Width + ")");
+            }
+            using (var ds = new DiscordSetupForm(1f, ""))
+            {
+                var all = AllControls(ds).ToList();
+                Eq(0, all.OfType<Button>().Count(), "DiscordSetupForm has zero native Button controls");
+                Eq(0, all.OfType<TextBox>().Count(tb => tb.BorderStyle != BorderStyle.None), "DiscordSetupForm has zero boxy FixedSingle TextBoxes");
+                int dw1 = ds.ClientSize.Width;
+                ds.SetScale(1.5f);
+                Ok(ds.ClientSize.Width > dw1 + 150, "DiscordSetupForm rescales cleanly on DPI change (" + dw1 + " -> " + ds.ClientSize.Width + ")");
             }
         }
 

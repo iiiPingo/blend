@@ -38,6 +38,7 @@ namespace Blend
             public Func<Color> Picked;
             public Button_[] Buttons;
             public Func<bool> Off;                           // greyed out: shown dim, can't be clicked
+            public bool Prominent;                           // Note row: drawn in Theme.Text with a subtle top divider
         }
 
         sealed class Group
@@ -134,7 +135,7 @@ namespace Blend
         static Row Toggle_(string key, string label, string hint = null, Func<bool> off = null) => new Row { Kind = RowKind.Switch, Key = key, Label = label, Hint = hint, Off = off };
         static Row Slide(string key, string label, Func<string> value) => new Row { Kind = RowKind.Slider, Key = key, Label = label, Value = value };
         static Row Pick(string key, string label, Func<string> value) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value };
-        static Row Note(Func<string> text, string key = null) => new Row { Kind = RowKind.Note, Key = key, Value = text };
+        static Row Note(Func<string> text, string key = null, bool prominent = false) => new Row { Kind = RowKind.Note, Key = key, Value = text, Prominent = prominent };
         static Row Segments(string key, string label, int width, Func<string> chosen, params KeyValuePair<string, string>[] options) =>
             new Row { Kind = RowKind.Segments, Key = key, Label = label, SegmentWidth = width, Value = chosen, Options = options };
         static Row Buttons(params Button_[] b) => new Row { Kind = RowKind.Buttons, Buttons = b };
@@ -155,78 +156,11 @@ namespace Blend
 
         void PromptDiscordClientId()
         {
-            const string DevUrl = "https://discord.com/developers/applications";
-            using (var dlg = new Form
+            using (var dlg = new DiscordSetupForm(s, st.DiscordClientId) { TopMost = TopMost })
             {
-                Text = "Discord setup",
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                ShowInTaskbar = false,
-                ShowIcon = false,
-                StartPosition = FormStartPosition.CenterParent,
-                AutoScaleMode = AutoScaleMode.None,
-                BackColor = Theme.Bg,
-                ForeColor = Theme.Text,
-                ClientSize = new Size(S(420), S(186)),
-                TopMost = TopMost,
-            })
-            using (var fBody = Theme.Ui(9.5f, s))
-            using (var fSmall = Theme.Ui(8.75f, s))
-            using (var fBtn = Theme.UiSemi(9.25f, s))
-            {
-                dlg.HandleCreated += (o, e) => Theme.ApplyTitleBar(dlg.Handle);
-
-                var lbl = new Label
-                {
-                    Text = "Paste your Discord Application ID below. You can create one at:",
-                    Font = fBody, ForeColor = Theme.Text, BackColor = Theme.Bg,
-                    Location = new Point(S(18), S(16)), Size = new Size(S(384), S(24)),
-                };
-                var link = new LinkLabel
-                {
-                    Text = DevUrl,
-                    Font = fSmall, BackColor = Theme.Bg,
-                    LinkColor = Theme.Accent, ActiveLinkColor = Theme.AccentHover, VisitedLinkColor = Theme.Accent,
-                    LinkBehavior = LinkBehavior.HoverUnderline,
-                    Location = new Point(S(18), S(42)), Size = new Size(S(384), S(22)),
-                };
-                link.LinkClicked += (o, e) => Log.Safe(() => Process.Start(new ProcessStartInfo(DevUrl) { UseShellExecute = true }));
-
-                var box = new TextBox
-                {
-                    Text = st.DiscordClientId ?? "",
-                    Font = fBody, BackColor = Theme.Card, ForeColor = Theme.Text,
-                    BorderStyle = BorderStyle.FixedSingle,
-                    Location = new Point(S(18), S(78)), Width = S(384),
-                };
-
-                var btnCancel = new Button
-                {
-                    Text = "Cancel", DialogResult = DialogResult.Cancel,
-                    Font = fBtn, FlatStyle = FlatStyle.Flat, BackColor = Theme.CardHi, ForeColor = Theme.Text,
-                    Location = new Point(S(230), S(132)), Size = new Size(S(82), S(32)), Cursor = Cursors.Hand,
-                };
-                btnCancel.FlatAppearance.BorderColor = Theme.Hairline;
-                btnCancel.FlatAppearance.MouseOverBackColor = Theme.CardHover;
-
-                var btnSave = new Button
-                {
-                    Text = "Save", DialogResult = DialogResult.OK,
-                    Font = fBtn, FlatStyle = FlatStyle.Flat, BackColor = Theme.Accent, ForeColor = Theme.Ink,
-                    Location = new Point(S(320), S(132)), Size = new Size(S(82), S(32)), Cursor = Cursors.Hand,
-                };
-                btnSave.FlatAppearance.BorderSize = 0;
-                btnSave.FlatAppearance.MouseOverBackColor = Theme.AccentHover;
-
-                dlg.Controls.AddRange(new Control[] { lbl, link, box, btnCancel, btnSave });
-                dlg.AcceptButton = btnSave;
-                dlg.CancelButton = btnCancel;
-                dlg.Shown += (o, e) => { box.Focus(); box.SelectAll(); };
-
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
-                    string id = (box.Text ?? "").Trim();
+                    string id = dlg.ClientId;
                     if (!string.IsNullOrEmpty(id))
                     {
                         st.DiscordClientId = id;

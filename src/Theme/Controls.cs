@@ -123,6 +123,11 @@ namespace Blend
             old?.Dispose();
         }
         protected override void OnScaleChanged() => BuildFont();
+        public void FitWidth(int minWidth = 82, int padX = 28)
+        {
+            int tw = TextRenderer.MeasureText(Text ?? "", Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            Size = new Size(Math.Max(S(minWidth), tw + S(padX)), S(34));
+        }
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = down = false; Invalidate(); }
         protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); down = true; Invalidate(); }
@@ -137,13 +142,21 @@ namespace Blend
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
             var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            var sr = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
             Color bg, fg;
             if (!Enabled) { bg = Theme.CardSoft; fg = Theme.Dim; }
             else if (Primary) { bg = hover ? Theme.AccentHover : Theme.Accent; fg = Theme.Ink; }
             else { bg = down ? Theme.CardHover : hover ? Theme.CardHi : Theme.Card; fg = Theme.Text; }
-            Theme.Fill(g, r, bg, S(6));
-            if (!Primary && Theme.Hairline != Color.Empty) Theme.Stroke(g, r, Theme.Hairline, S(6), Math.Max(1, s));
-            if (Focused && !Primary && Enabled) Theme.Stroke(g, r, Theme.Sub, S(6), Math.Max(1, s));
+            Theme.Fill(g, r, bg, S(7));
+            if (!Primary || !Enabled)
+            {
+                Color edge = Focused && Enabled ? Theme.Accent : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                Theme.Stroke(g, sr, edge, S(7), Math.Max(1, s));
+            }
+            else if (Focused && Enabled)
+            {
+                Theme.Stroke(g, sr, Theme.Text, S(7), Math.Max(1, s));
+            }
             TextRenderer.DrawText(g, Text, Font, r, fg, Ux.C);
         }
         protected override void Dispose(bool disposing)
@@ -194,17 +207,20 @@ namespace Blend
 
         // ---- scroll bar: drawn by the owner via DrawBar, dragged or clicked through the Mouse* calls
         public Func<float, int> S = v => (int)Math.Round(v);
+        public Func<int> TopInset = () => 0;
         bool drag, barHover;
         int grab;
         public bool Dragging => drag;
-        int ContentH => Math.Max(0, max()) + owner.Height;
+        int BarTop => Math.Max(0, TopInset());
+        int BarH => Math.Max(1, owner.Height - BarTop);
+        int ContentH => Math.Max(0, max()) + BarH;
         bool HasBar => max() > 0;
-        Rectangle Zone => new Rectangle(owner.Width - S(12), 0, S(12), owner.Height);
+        Rectangle Zone => new Rectangle(owner.Width - S(12), BarTop, S(12), BarH);
 
         Rectangle Thumb()
         {
-            int h = owner.Height, th = Math.Max(S(30), (int)((long)h * h / Math.Max(1, ContentH)));
-            int ty = (int)((long)(h - th) * Value / Math.Max(1, max()));
+            int top = BarTop, h = BarH, th = Math.Max(S(30), (int)((long)h * h / Math.Max(1, ContentH)));
+            int ty = top + (int)((long)(h - th) * Value / Math.Max(1, max()));
             return new Rectangle(owner.Width - S(12), ty, S(12), th);
         }
 
@@ -220,7 +236,7 @@ namespace Blend
         void DragTo(int y)
         {
             var t = Thumb();
-            float f = Math.Max(0, Math.Min(1, (y - grab) / (float)Math.Max(1, owner.Height - t.Height)));
+            float f = Math.Max(0, Math.Min(1, (y - BarTop - grab) / (float)Math.Max(1, BarH - t.Height)));
             timer.Stop();
             target = pos = from = Clamp(f * max());
             owner.Invalidate();
@@ -308,6 +324,11 @@ namespace Blend
         }
 
         protected override void OnScaleChanged() => BuildFont();
+        public void FitWidth(int minWidth = 82, int padX = 28)
+        {
+            int tw = TextRenderer.MeasureText(Text ?? "", Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            Size = new Size(Math.Max(S(minWidth), tw + S(padX)), S(34));
+        }
 
         public void SetItems(string[] items)
         {
@@ -372,12 +393,13 @@ namespace Blend
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent?.BackColor ?? Theme.Bg);
             var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            var sr = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
             Color bg = !Enabled ? Theme.CardSoft : down ? Theme.CardHover : hover ? Theme.CardHi : Theme.Card;
-            Theme.Fill(g, r, bg, S(5));
+            Theme.Fill(g, r, bg, S(8));
             Color edge = Focused ? Theme.Accent : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-            Theme.Stroke(g, r, edge, S(5), Math.Max(1, s));
+            Theme.Stroke(g, sr, edge, S(8), Math.Max(1, s));
             string text = selectedIndex >= 0 && selectedIndex < labels.Length ? labels[selectedIndex] : "";
-            var tr = new Rectangle(S(9), 0, Math.Max(0, Width - S(28)), Height);
+            var tr = new Rectangle(S(11), 0, Math.Max(0, Width - S(30)), Height);
             TextRenderer.DrawText(g, text, Font, tr, Enabled ? Theme.Text : Theme.Dim, Ux.L);
             // small downward chevron
             float cx = Width - S(13), cy = Height / 2f;
@@ -401,9 +423,9 @@ namespace Blend
         float s;
         readonly string bodyText;
         readonly MessageBoxButtons kind;
-        readonly Label body = new Label();
         readonly List<FlatBtn> btns = new List<FlatBtn>();
         Font fBody;
+        Rectangle cardRect, bodyRect;
 
         int S(float v) => (int)Math.Round(v * s);
 
@@ -413,7 +435,7 @@ namespace Blend
             bodyText = text ?? "";
             kind = buttons;
             Text = string.IsNullOrWhiteSpace(title) ? "Blend" : title;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = MinimizeBox = false;
             ShowInTaskbar = false;
             ShowIcon = false;
@@ -421,18 +443,15 @@ namespace Blend
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
+            DoubleBuffered = true;
             KeyPreview = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
             fBody = Theme.Ui(9.75f, s);
-            body.Text = bodyText;
-            body.Font = fBody;
-            body.ForeColor = Theme.Text;
-            body.BackColor = Theme.Bg;
-            Controls.Add(body);
 
             void AddBtn(string label, DialogResult res, bool primary)
             {
-                var b = new FlatBtn(label, s, primary) { Tag = res };
+                var b = new FlatBtn(label, s, primary) { Tag = res, BackColor = Theme.Bg };
                 b.Click += (o, e) => { DialogResult = res; Close(); };
                 btns.Add(b);
                 Controls.Add(b);
@@ -466,27 +485,43 @@ namespace Blend
             s = newScale;
             var old = fBody;
             fBody = Theme.Ui(9.75f, s);
-            body.Font = fBody;
             old?.Dispose();
             foreach (var b in btns) b.SetScale(s);
             Layout_();
+            Invalidate();
         }
+
+        const TextFormatFlags BodyFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
 
         void Layout_()
         {
-            int w = S(440), pad = S(20), inner = w - 2 * pad;
-            int bh = Math.Max(S(36), TextRenderer.MeasureText(bodyText, fBody, new Size(inner, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + S(4));
-            body.SetBounds(pad, pad, inner, bh);
-            int y = body.Bottom + S(18);
-            int btnW = S(88), btnH = S(32), gap = S(8);
+            int w = S(452), pad = S(20), cardPad = S(16), inner = w - 2 * pad - 2 * cardPad;
+            int bh = Math.Max(S(26), TextRenderer.MeasureText(bodyText, fBody, new Size(inner, int.MaxValue), BodyFlags).Height + S(4));
+            cardRect = new Rectangle(pad, pad, w - 2 * pad, bh + 2 * cardPad);
+            bodyRect = new Rectangle(cardRect.X + cardPad, cardRect.Y + cardPad, inner, bh);
+            int y = cardRect.Bottom + S(18);
+            int btnH = S(34), gap = S(8);
             int x = w - pad;
             for (int i = btns.Count - 1; i >= 0; i--)
             {
-                x -= btnW;
-                btns[i].SetBounds(x, y, btnW, btnH);
+                btns[i].FitWidth(88, 28);
+                int bw = btns[i].Width;
+                x -= bw;
+                btns[i].SetBounds(x, y, bw, btnH);
                 x -= gap;
             }
             ClientSize = new Size(w, y + btnH + pad);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.Bg);
+            Theme.Fill(g, cardRect, Theme.Card, S(10));
+            Theme.Stroke(g, new RectangleF(cardRect.X + 0.5f, cardRect.Y + 0.5f, cardRect.Width - 1, cardRect.Height - 1),
+                Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
+            TextRenderer.DrawText(g, bodyText, fBody, bodyRect, Theme.Text, BodyFlags);
         }
 
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.ApplyTitleBar(Handle); }
@@ -527,6 +562,9 @@ namespace Blend
             if (disposing) { fBody?.Dispose(); fBody = null; }
             base.Dispose(disposing);
         }
+
+        internal static BlendDialog CreateForRender(float scale, string text, string title, MessageBoxButtons buttons) =>
+            new BlendDialog(scale, text, title, buttons);
 
         public static DialogResult Show(IWin32Window owner, string text, string title = "Blend", MessageBoxButtons buttons = MessageBoxButtons.OK, float scale = 0)
         {

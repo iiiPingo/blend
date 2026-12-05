@@ -53,7 +53,7 @@ namespace Blend
             {
                 var f = fixList[i];
                 string line = FolderLabel(f.Folder) + "  →  " + (f.Anime == null ? "Not recognized" + (string.IsNullOrEmpty(f.Seen) ? "" : " (\"" + f.Seen + "\")") : f.Anime.Name + (f.Anime.Detail.Length > 0 ? " (" + f.Anime.Detail + ")" : "") + (f.Manual ? ", picked by you" : ""));
-                fix.Rows.Add(Note(() => line));
+                fix.Rows.Add(Note(() => line, null, true));
                 fix.Rows.Add(Buttons(Btn("fm:change:" + i, f.Anime == null ? "Pick anime..." : "Change..."), new Button_ { Key = "fm:reset:" + i, Text = "Reset", Enabled = () => f.Anime != null }));
             }
             fix.Rows.Add(Buttons(new Button_ { Key = "fm:add", Text = "Add folder...", Enabled = () => Anime != null }));

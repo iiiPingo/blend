@@ -170,6 +170,52 @@ namespace Blend
             var guideMalEnd = new TrackerGuideForm(Dpi, false) { ShowInTaskbar = false, Opacity = 0 };
             guideMalEnd.ScrollTo(1000);
             Snap(guideMalEnd, dir, t + "-connect-mal-guide-end.png");
+
+            var discordDlg = new DiscordSetupForm(Dpi, "") { ShowInTaskbar = false, Opacity = 0 };
+            Snap(discordDlg, dir, t + "-discord-setup.png");
+
+            var blendDlg = BlendDialog.CreateForRender(Dpi,
+                "Blend already updated your list for this folder as Frieren.\n\nYes: fix it on your list (put the old anime back as it was, move the progress to Frieren Season 2).\nNo: leave the earlier progress alone.",
+                "Change the match", MessageBoxButtons.YesNoCancel);
+            blendDlg.ShowInTaskbar = false;
+            blendDlg.Opacity = 0;
+            Snap(blendDlg, dir, t + "-blend-dialog.png");
+
+            // AnimePickerForm (Rename, Ask, Pick) + populated Settings > Anime & Tracking
+            string pDir = Path.Combine(sandbox, "pic-frieren-" + t);
+            Directory.CreateDirectory(pDir);
+            File.WriteAllBytes(Path.Combine(pDir, "[SubGroup] Frieren - 01 (1080p).mkv"), new byte[] { 0 });
+            File.WriteAllBytes(Path.Combine(pDir, "[SubGroup] Frieren - 02 (1080p).mkv"), new byte[] { 0 });
+            File.WriteAllBytes(Path.Combine(pDir, "[SubGroup] Frieren - 03 (1080p).mkv"), new byte[] { 0 });
+            var pSvc = new AniSkipService(Path.Combine(pDir, "skip.json")) { Folders = new AnimeFolderStore(Path.Combine(pDir, "folders.json")) };
+            var c1 = new JikanCandidate { Title = "Frieren: Beyond Journey's End", Year = 2023, Episodes = 28, MalId = 52991, AniListId = 154587 };
+            var c2 = new JikanCandidate { Title = "Frieren: Beyond Journey's End Season 2", Year = 2026, MalId = 59978, AniListId = 182255 };
+            var cands = new List<JikanCandidate> { c1, c2 };
+
+            var pRen = new AnimePickerForm(Dpi, pSvc, new Settings(), pDir, PickerMode.Rename) { ShowInTaskbar = false, Opacity = 0 };
+            pRen.SetResultsForTest(cands, 0);
+            Snap(pRen, dir, t + "-picker-rename.png");
+
+            var pAsk = new AnimePickerForm(Dpi, pSvc, new Settings(), pDir, PickerMode.Ask) { ShowInTaskbar = false, Opacity = 0 };
+            pAsk.SetResultsForTest(cands, -1);
+            Snap(pAsk, dir, t + "-picker-ask.png");
+
+            var pPick = new AnimePickerForm(Dpi, pSvc, new Settings(), pDir, PickerMode.Pick,
+                "Before Blend updates your list: is this folder Frieren: Beyond Journey's End? Pick it again to confirm, or search for the right one.", c1) { ShowInTaskbar = false, Opacity = 0 };
+            pPick.SetResultsForTest(cands, 0);
+            Snap(pPick, dir, t + "-picker-pick.png");
+
+            pSvc.Override(pDir, c1);
+            var pTs = new TrackerSync(new Settings(), new TokenVault(Path.Combine(pDir, "trackers.dat")), Path.Combine(pDir, "queue.json"));
+            var sfPop = new SettingsForm(Dpi, new Settings(), () => registered, on => { }, () => { }) { ShowInTaskbar = false, Opacity = 0, Anime = pSvc, Trackers = pTs };
+            sfPop.Page = "anime";
+            Handles(sfPop);
+            Snap(sfPop, dir, t + "-settings-anime-populated.png");
+            var sfPopEnd = new SettingsForm(Dpi, new Settings(), () => registered, on => { }, () => { }) { ShowInTaskbar = false, Opacity = 0, Anime = pSvc, Trackers = pTs };
+            sfPopEnd.Page = "anime";
+            Handles(sfPopEnd);
+            sfPopEnd.ScrollTo(sfPopEnd.ContentHeight);
+            Snap(sfPopEnd, dir, t + "-settings-anime-populated-end.png");
         }
 
         // the volume bar and the skip note over the video, with no control bars
