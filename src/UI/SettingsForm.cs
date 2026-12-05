@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Blend
@@ -26,6 +29,14 @@ namespace Blend
 
         public Func<bool> TorrServerReady;
         public Func<bool> RemoveTorrServer;
+        public Action PrepareForRestart;
+
+        enum UpdateState { Idle, Checking, UpToDate, Available, Downloading, Error }
+        UpdateState updateState = UpdateState.Idle;
+        ReleaseInfo availableRelease;
+        int updateProgress;
+        string updateError;
+        CancellationTokenSource updateCts;
 
         bool IsTorrReady()
         {
@@ -70,6 +81,22 @@ namespace Blend
         public void ScrollTo(int y) => view.ScrollTo(y);
         public void HoverForTest(string key) => view.HoverForTest(key);
         public float ScaleForTest => s;
+
+        public void SetUpdateAvailableForTest(string version, string releaseUrl = null, string zipUrl = null)
+        {
+            updateState = UpdateState.Available;
+            availableRelease = new ReleaseInfo
+            {
+                TagName = version.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? version : "v" + version,
+                VersionText = AppUpdater.CleanTagVersion(version),
+                HtmlUrl = releaseUrl ?? AppUpdater.ReleasesPageUrl,
+                ZipUrl = zipUrl ?? "https://example.com/Blend-" + AppUpdater.CleanTagVersion(version) + ".zip",
+                AssetName = "Blend-" + AppUpdater.CleanTagVersion(version) + ".zip",
+            };
+            updateError = null;
+            updateProgress = 0;
+            view.Invalidate();
+        }
 
         public void SetScale(float newScale)
         {
@@ -147,6 +174,93 @@ namespace Blend
         {
             base.OnDeactivate(e);
             view.StopListening();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            CancelUpdateWork();
+        }
+
+        void CancelUpdateWork()
+        {
+            var c = updateCts;
+            updateCts = null;
+            if (c != null) { try { c.Cancel(); } catch { } c.Dispose(); }
+        }
+
+        async Task CheckForUpdatesAsync()
+        {
+            if (updateState == UpdateState.Checking || updateState == UpdateState.Downloading) return;
+            CancelUpdateWork();
+            var cts = new CancellationTokenSource();
+            updateCts = cts;
+            updateState = UpdateState.Checking;
+            updateError = null;
+            view.Invalidate();
+
+            try
+            {
+                var info = await AppUpdater.CheckLatestAsync(Version, cts.Token);
+                if (cts.IsCancellationRequested || IsDisposed) return;
+                if (AppUpdater.IsNewer(Version, info.TagName))
+                {
+                    availableRelease = info;
+                    updateState = UpdateState.Available;
+                }
+                else
+                {
+                    availableRelease = info;
+                    updateState = UpdateState.UpToDate;
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                if (cts.IsCancellationRequested || IsDisposed) return;
+                Log.Note("update check: " + ex.Message);
+                updateState = UpdateState.Error;
+                updateError = "Could not check for updates";
+            }
+            if (!IsDisposed) view.Invalidate();
+        }
+
+        async Task DownloadAndApplyUpdateAsync()
+        {
+            if (updateState == UpdateState.Downloading || availableRelease == null || string.IsNullOrEmpty(availableRelease.ZipUrl)) return;
+            CancelUpdateWork();
+            var cts = new CancellationTokenSource();
+            updateCts = cts;
+            updateState = UpdateState.Downloading;
+            updateProgress = 0;
+            updateError = null;
+            view.Invalidate();
+
+            var ui = SynchronizationContext.Current;
+            try
+            {
+                await AppUpdater.DownloadAndApplyAsync(
+                    availableRelease.ZipUrl,
+                    Version,
+                    pct => ui?.Post(_ => { if (!IsDisposed && updateState == UpdateState.Downloading) { updateProgress = pct; view.Invalidate(); } }, null),
+                    () => ui?.Send(_ => { Log.Safe(() => PrepareForRestart?.Invoke()); }, null),
+                    cts.Token);
+
+                if (!IsDisposed)
+                {
+                    Close();
+                    Application.Exit();
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                if (cts.IsCancellationRequested || IsDisposed) return;
+                Log.Crash(ex);
+                updateState = UpdateState.Error;
+                updateError = "Update failed. Previous version kept.";
+                view.Invalidate();
+            }
         }
 
         // a key pressed while listening: Esc cancels, Backspace clears, a taken key asks to be pressed again
@@ -227,6 +341,14 @@ namespace Blend
             else if (key == "register") { setRegistered(true); note = "Done. Pick Blend for each type in Default apps."; view.Invalidate(); }
             else if (key == "unregister") { setRegistered(false); note = "Blend was removed from Open with and Default apps, and stays that way."; view.Invalidate(); }
             else if (key == "defaults") FileAssoc.OpenDefaultApps();
+            else if (key == "update:check") _ = CheckForUpdatesAsync();
+            else if (key == "update:download") _ = DownloadAndApplyUpdateAsync();
+            else if (key == "update:notes")
+            {
+                string url = availableRelease?.HtmlUrl;
+                if (!string.IsNullOrWhiteSpace(url))
+                    Log.Safe(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }));
+            }
         }
 
         public List<PopupItem> LanguagePage(string key)

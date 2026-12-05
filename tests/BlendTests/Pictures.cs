@@ -161,6 +161,11 @@ namespace Blend
             searched.SearchQuery = "skip";
             Snap(searched, dir, t + "-settings-search.png");
 
+            var updAvail = Make("general");
+            updAvail.SetUpdateAvailableForTest("1.3.0");
+            updAvail.ScrollTo(updAvail.ContentHeight);
+            Snap(updAvail, dir, t + "-settings-general-update-available.png");
+
             var streamSamples = new List<NyaaItem>
             {
                 new NyaaItem

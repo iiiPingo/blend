@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -334,6 +336,101 @@ namespace Blend
             Eq("1k", NyaaClient.FormatCompactCount(1000), "formats 1000 as 1k");
             Eq("125k", NyaaClient.FormatCompactCount(125400), "formats 125400 as 125k");
             Eq("1.3M", NyaaClient.FormatCompactCount(1250000), "formats 1250000 as 1.3M");
+
+            // 10. AppUpdater: version comparisons, GitHub release JSON parsing, zip extraction & rollback
+            Ok(!AppUpdater.IsNewer("1.2.0.0", "v1.2.0"), "v1.2.0 is equal to 1.2.0.0");
+            Ok(!AppUpdater.IsNewer("v1.2.0", "1.2.0.0"), "1.2.0.0 is equal to v1.2.0");
+            Ok(AppUpdater.IsNewer("1.2.0", "v1.2.1"), "v1.2.1 is newer than 1.2.0");
+            Ok(!AppUpdater.IsNewer("1.2.1", "v1.2.0"), "v1.2.0 is not newer than 1.2.1");
+            Ok(AppUpdater.IsNewer("1.2.0-beta", "v1.2.0"), "stable v1.2.0 is newer than 1.2.0-beta");
+            Ok(!AppUpdater.IsNewer("1.2.0-beta", "v1.2.0-beta"), "same beta version is not newer");
+            Ok(!AppUpdater.IsNewer("1.2.0", "v1.2.0-beta"), "beta is not newer than stable");
+            Ok(AppUpdater.IsNewer("1.2.9", "v1.10.0"), "v1.10.0 is newer than 1.2.9");
+            Ok(!AppUpdater.IsNewer("", "v1.2.1"), "empty current version returns false safely");
+            Ok(!AppUpdater.IsNewer("1.2.0", "not-a-version"), "invalid latest tag returns false safely");
+
+            string ghJson = @"{
+                ""tag_name"": ""v1.3.0"",
+                ""html_url"": ""https://github.com/iiiPingo/blend/releases/tag/v1.3.0"",
+                ""assets"": [
+                    { ""name"": ""SHA256SUMS.txt"", ""browser_download_url"": ""https://example.com/SHA256SUMS.txt"" },
+                    { ""name"": ""Blend-Setup-1.3.0.exe"", ""browser_download_url"": ""https://example.com/Blend-Setup-1.3.0.exe"" },
+                    { ""name"": ""other.zip"", ""browser_download_url"": ""https://example.com/other.zip"" },
+                    { ""name"": ""Blend-1.3.0.zip"", ""browser_download_url"": ""https://example.com/Blend-1.3.0.zip"" }
+                ]
+            }";
+            var rel = AppUpdater.ParseLatestRelease(ghJson);
+            Ok(rel != null, "parses valid GitHub release JSON");
+            Eq("v1.3.0", rel.TagName, "reads tag_name");
+            Eq("1.3.0", rel.VersionText, "cleans leading v from tag_name");
+            Eq("https://github.com/iiiPingo/blend/releases/tag/v1.3.0", rel.HtmlUrl, "reads html_url");
+            Eq("https://example.com/Blend-1.3.0.zip", rel.ZipUrl, "finds Blend-*.zip and ignores unrelated assets");
+            Eq("Blend-1.3.0.zip", rel.AssetName, "records matched zip asset name");
+
+            var relNoZip = AppUpdater.ParseLatestRelease(@"{""tag_name"":""v1.3.1"",""assets"":[{""name"":""notes.txt"",""browser_download_url"":""https://example.com/notes.txt""}]}");
+            Ok(relNoZip != null && relNoZip.ZipUrl == null && relNoZip.VersionText == "1.3.1", "handles release without Blend-*.zip safely");
+            Ok(AppUpdater.ParseLatestRelease("{broken json") == null, "malformed GitHub JSON returns null safely");
+            Ok(AppUpdater.ParseLatestRelease("") == null, "empty GitHub JSON returns null safely");
+
+            // Zip extraction, renamed-exe swap, rollback on failure, and CleanupOldExe in temp sandbox
+            string updDir = Path.Combine(sandbox, "updater-test");
+            Directory.CreateDirectory(updDir);
+            string zipPath = Path.Combine(updDir, "Blend-1.3.0.zip");
+            using (var za = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                var e1 = za.CreateEntry("Blend/Blend.exe");
+                using (var w = new BinaryWriter(e1.Open())) w.Write(Encoding.ASCII.GetBytes("NEW-BLEND-EXE-BYTES"));
+                var e2 = za.CreateEntry("Blend/Blend.exe.config");
+                using (var w = new BinaryWriter(e2.Open())) w.Write(Encoding.ASCII.GetBytes("<new-config/>"));
+                var e3 = za.CreateEntry("Blend/README.txt");
+                using (var w = new BinaryWriter(e3.Open())) w.Write(Encoding.ASCII.GetBytes("readme"));
+            }
+
+            string extractDir = Path.Combine(updDir, "extract");
+            var extracted = AppUpdater.ExtractReleaseZip(zipPath, extractDir);
+            Ok(File.Exists(extracted.ExePath) && File.ReadAllText(extracted.ExePath) == "NEW-BLEND-EXE-BYTES", "extracts Blend.exe from top folder in zip");
+            Ok(File.Exists(extracted.ConfigPath) && File.ReadAllText(extracted.ConfigPath) == "<new-config/>", "extracts Blend.exe.config when present");
+
+            // Test rollback when relaunch fails on a renamed exe (Blend (2).exe)
+            string renamedExe = Path.Combine(updDir, "Blend (2).exe");
+            string renamedCfg = renamedExe + ".config";
+            File.WriteAllText(renamedExe, "OLD-BLEND-EXE-BYTES");
+            File.WriteAllText(renamedCfg, "<old-config/>");
+
+            bool threw = false;
+            try
+            {
+                AppUpdater.SwapExecutableAndLaunch(renamedExe, extracted.ExePath, extracted.ConfigPath, _ => false);
+            }
+            catch { threw = true; }
+            Ok(threw, "SwapExecutableAndLaunch throws when relaunch fails");
+            Eq("OLD-BLEND-EXE-BYTES", File.ReadAllText(renamedExe), "rollback restores original renamed exe bytes");
+            Eq("<old-config/>", File.ReadAllText(renamedCfg), "rollback restores original config bytes");
+            Ok(!File.Exists(renamedExe + ".old.exe"), "rollback leaves no .old.exe behind");
+
+            // Test successful swap on renamed exe
+            string launchedPath = null;
+            AppUpdater.SwapExecutableAndLaunch(renamedExe, extracted.ExePath, extracted.ConfigPath, p => { launchedPath = p; return true; });
+            Eq(renamedExe, launchedPath, "launches the exact renamed exe path written");
+            Eq("NEW-BLEND-EXE-BYTES", File.ReadAllText(renamedExe), "replaces renamed exe with new bytes");
+            Eq("<new-config/>", File.ReadAllText(renamedCfg), "replaces config with new bytes");
+            Ok(File.Exists(renamedExe + ".old.exe"), "keeps .old.exe backup until next startup");
+
+            AppUpdater.CleanupOldExe(renamedExe);
+            Ok(!File.Exists(renamedExe + ".old.exe") && !File.Exists(renamedExe + ".old.config"), "CleanupOldExe removes leftover .old backup files");
+            Eq("NEW-BLEND-EXE-BYTES", File.ReadAllText(renamedExe), "CleanupOldExe never touches the active exe");
+
+            // Zip without Blend.exe throws cleanly
+            string badZip = Path.Combine(updDir, "empty.zip");
+            using (var za = ZipFile.Open(badZip, ZipArchiveMode.Create))
+            {
+                var e = za.CreateEntry("Blend/README.txt");
+                using (var w = new BinaryWriter(e.Open())) w.Write(Encoding.ASCII.GetBytes("only readme"));
+            }
+            bool badThrew = false;
+            try { AppUpdater.ExtractReleaseZip(badZip, Path.Combine(updDir, "extract-bad")); }
+            catch { badThrew = true; }
+            Ok(badThrew, "ExtractReleaseZip rejects zip without Blend.exe");
         }
 
         static void BlendStreamWindow_()
@@ -423,6 +520,28 @@ namespace Blend
                     Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("nyaaurl") || sf.Hits.ContainsKey("streamcache:128"),
                         "Settings search finds streaming setting for keyword: " + kw);
                 }
+
+                // Settings > General Updates card + smart search + update-available state
+                sf.ClearSearch();
+                sf.Page = "general";
+                sf.ScrollTo(sf.ContentHeight);
+                Pump(30);
+                Ok(sf.Hits.ContainsKey("update:check"), "Settings > General has Check for updates button");
+
+                foreach (var kw in new[] { "update", "version", "download", "latest", "upgrade" })
+                {
+                    sf.SearchQuery = kw;
+                    Pump(20);
+                    Ok(sf.Hits.ContainsKey("update:check"), "Settings search finds Updates row for keyword: " + kw);
+                }
+
+                sf.ClearSearch();
+                sf.Page = "general";
+                sf.SetUpdateAvailableForTest("1.3.0");
+                sf.ScrollTo(sf.ContentHeight);
+                Pump(30);
+                Ok(sf.Hits.ContainsKey("update:download") && sf.Hits.ContainsKey("update:notes"),
+                    "Update available state shows Download & update button and Release notes button");
             }
             rpc.Dispose();
         }

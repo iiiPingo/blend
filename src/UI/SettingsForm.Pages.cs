@@ -320,8 +320,66 @@ namespace Blend
                         Toggle_("foldermenu", "Add to the folder right-click menu", "\"Identify and rename episodes with Blend\" (Show more options on Windows 11)"));
                     player.Badge = () => isRegistered() ? "Registered" : "Not registered";
                     yield return player;
+                    yield return BuildUpdatesCard();
                     break;
             }
+        }
+
+        Group BuildUpdatesCard()
+        {
+            string statusText()
+            {
+                string ver = "Blend " + DisplayVersion;
+                switch (updateState)
+                {
+                    case UpdateState.Checking: return ver + " · Checking for updates...";
+                    case UpdateState.UpToDate: return ver + " · Up to date";
+                    case UpdateState.Available: return ver + " · Update available: " + (availableRelease?.VersionText ?? "");
+                    case UpdateState.Downloading:
+                        return "Downloading Blend " + (availableRelease?.VersionText ?? "") +
+                               (updateProgress > 0 ? " (" + updateProgress.ToString(CultureInfo.InvariantCulture) + "%)" : "...");
+                    case UpdateState.Error: return ver + " · " + (updateError ?? "Could not check for updates");
+                    default: return ver;
+                }
+            }
+
+            Button_[] actionButtons()
+            {
+                switch (updateState)
+                {
+                    case UpdateState.Checking:
+                        return new[] { new Button_ { Key = "update:check", Text = "Checking...", Enabled = () => false } };
+                    case UpdateState.Available:
+                        return new[]
+                        {
+                            new Button_ { Key = "update:download", Text = "Download & update", Primary = true, Enabled = () => !string.IsNullOrEmpty(availableRelease?.ZipUrl) },
+                            Btn("update:notes", "Release notes"),
+                        };
+                    case UpdateState.Downloading:
+                        string dlLabel = updateProgress > 0
+                            ? "Downloading " + updateProgress.ToString(CultureInfo.InvariantCulture) + "%..."
+                            : "Downloading...";
+                        return new[]
+                        {
+                            new Button_ { Key = "update:download", Text = dlLabel, Primary = true, Enabled = () => false },
+                            Btn("update:notes", "Release notes"),
+                        };
+                    case UpdateState.Error:
+                        return new[] { Btn("update:check", "Retry") };
+                    default:
+                        return new[] { Btn("update:check", "Check for updates") };
+                }
+            }
+
+            var card = Card("Updates",
+                Note(statusText, "update:status"),
+                Buttons(actionButtons()));
+            if (updateState == UpdateState.Available && availableRelease != null)
+            {
+                card.Badge = () => "Update available";
+                card.BadgeActive = () => true;
+            }
+            return card;
         }
 
         // Lightweight in-memory synonyms for live Settings search
@@ -395,6 +453,10 @@ namespace Blend
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
             ["nyaaurl"] = "torrent stream streaming nyaa rss url mirror search stremio magnet",
             ["streaming:reseturl"] = "torrent stream streaming rss rss url reset",
+            ["update:check"] = "update updates version download latest upgrade release check",
+            ["update:download"] = "update updates version download latest upgrade release",
+            ["update:notes"] = "update updates version release notes changelog",
+            ["update:status"] = "update updates version download latest upgrade check",
         };
 
         public static bool SearchMatches(string query, string haystack)

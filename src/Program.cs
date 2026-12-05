@@ -55,6 +55,7 @@ namespace Blend
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Startup.PrepareUiThread();
+                AppUpdater.CleanupOldExe();
                 try
                 {
                     // a sandboxed run (tests, trials) never writes the real registry
