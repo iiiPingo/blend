@@ -16,7 +16,7 @@ namespace Blend
         string text = "", actionText;
         Action action;
         int actionW;
-        bool hot;
+        bool hot, sticky;
         DateTime shownAt;
         const double ActionHoldMs = 5000, FadeMs = 350;
         public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
@@ -81,6 +81,7 @@ namespace Blend
         // show near the bottom centre of the video area (screen rect)
         public void Pop(Form owner, Rectangle videoScreenRect, string message, string actionLabel = null, Action run = null)
         {
+            sticky = false;
             BackColor = Theme.Card;
             Prepare(message, actionLabel, run);
             Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
@@ -90,6 +91,20 @@ namespace Blend
             if (IsHandleCreated) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
             Invalidate();
             timer.Start();
+        }
+
+        // stays visible without auto-fading until Dismiss() or action click (used for stream buffering status)
+        public void PopSticky(Form owner, Rectangle videoScreenRect, string message, string actionLabel = null, Action run = null)
+        {
+            sticky = true;
+            timer.Stop();
+            BackColor = Theme.Card;
+            Prepare(message, actionLabel, run);
+            Location = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
+            Opacity = 0.97;
+            if (!Visible) { Owner = owner; Show(owner); }
+            if (IsHandleCreated) Theme.RoundCorners(Handle, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
+            Invalidate();
         }
 
         // run the action, as a click on it does
@@ -102,6 +117,7 @@ namespace Blend
 
         public void Dismiss()
         {
+            sticky = false;
             timer.Stop();
             action = null;
             if (Visible) Hide();
@@ -109,6 +125,7 @@ namespace Blend
 
         void Step()
         {
+            if (sticky) return;
             if (action != null && Bounds.Contains(Cursor.Position)) { shownAt = DateTime.UtcNow; Opacity = 0.97; return; }
             double holdMs = Math.Max(Settings.MinOsdSeconds, Math.Min(Settings.MaxOsdSeconds, HoldSeconds)) * 1000.0;
             double hold = action != null ? Math.Max(ActionHoldMs, holdMs) : holdMs;

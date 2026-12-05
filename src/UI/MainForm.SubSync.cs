@@ -66,6 +66,7 @@ namespace Blend
 
         void AddFolderOffsetRows(List<PopupItem> list, double delay)
         {
+            if (IsStream) return;
             string folder = player?.State.HasFile == true ? SubOffsetStore.FolderOf(player.State.Path) : null;
             if (folder == null) return;
             if (Shifted(delay))
@@ -110,6 +111,7 @@ namespace Blend
 
         async Task SyncSubtitles(bool manual)
         {
+            if (IsStream) { if (manual) ShowToast("Not available while streaming"); return; }
             if (player == null || closing) return;
             if (syncCts != null) { if (manual) ShowToast("Already syncing subtitles"); return; }
             string path = player.State.Path;

@@ -84,6 +84,12 @@ namespace Blend
         public int ExportResCap = 0;                     // exportcap: 0 | 1080 | 720 | 480
         public string ExportEncoder = "auto";            // exportenc: auto | nvenc | qsv | amf | x264
         public int ClipSizeMb = ClipMath.DefaultPreset;  // clipsize=10|25|50|100|500|original: size limit for Copy clip
+        public bool Streaming;                           // streaming=1: experimental torrent streaming (off by default)
+        public const string DefaultNyaaUrl = "https://feed.example/?page=rss&c=1_2&q={query}";
+        public string NyaaUrl = "";                      // nyaaurl: editable RSS template; empty uses DefaultNyaaUrl when enabled
+        public string EffectiveNyaaUrl => !string.IsNullOrWhiteSpace(NyaaUrl) ? NyaaUrl.Trim() : DefaultNyaaUrl;
+        public int StreamCacheMb = 128;                  // streamcache=64|128|256: TorrServer RAM cache size
+        public Rectangle StreamWindow = Rectangle.Empty; // streamwindow=x,y,w,h
         public readonly ShortcutMap Shortcuts = new ShortcutMap();  // key.<action>=Shift+Left,J (only changed ones are written)
 
         public void Clamp()
@@ -103,6 +109,7 @@ namespace Blend
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
+            if (StreamCacheMb != 64 && StreamCacheMb != 128 && StreamCacheMb != 256) StreamCacheMb = 128;
             Subs.Clamp();
         }
 
@@ -205,6 +212,10 @@ namespace Blend
                         case "exportcap": if (int.TryParse(v, out int cap)) s.ExportResCap = cap; break;
                         case "exportenc": s.ExportEncoder = v; break;
                         case "clipsize": s.ClipSizeMb = ClipMath.Parse(v); break;
+                        case "streaming": s.Streaming = v == "1"; break;
+                        case "nyaaurl": s.NyaaUrl = v; break;
+                        case "streamcache": if (int.TryParse(v, out int sc)) s.StreamCacheMb = sc; break;
+                        case "streamwindow": s.StreamWindow = Rect(v); break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
                         case "mini": s.Mini = v == "1"; break;
                         case "pinstay": s.PinStayInPlace = v != "0"; break;
@@ -314,6 +325,8 @@ namespace Blend
                 ["exportcap"] = ExportResCap.ToString(CultureInfo.InvariantCulture),
                 ["exportenc"] = ExportEncoder,
                 ["clipsize"] = ClipMath.Stored(ClipSizeMb),
+                ["streaming"] = Flag(Streaming),
+                ["streamcache"] = StreamCacheMb.ToString(CultureInfo.InvariantCulture),
                 ["watch"] = TrackPicker.ModeName(Watch),
                 ["audiolang"] = AudioLang,
                 ["sublang"] = SubLang,
@@ -328,6 +341,8 @@ namespace Blend
             };
             if (!Window.IsEmpty) m["window"] = Rect(Window);
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
+            if (!StreamWindow.IsEmpty) m["streamwindow"] = Rect(StreamWindow);
+            if (!string.IsNullOrWhiteSpace(NyaaUrl)) m["nyaaurl"] = NyaaUrl.Trim();
             if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) m["barhide"] = HideDelay.ToString("0.###", CultureInfo.InvariantCulture);
             if (!string.IsNullOrWhiteSpace(ExportFolder)) m["exportfolder"] = ExportFolder;
             if (!string.IsNullOrWhiteSpace(LastFolder)) m["lastfolder"] = LastFolder;
@@ -348,7 +363,7 @@ namespace Blend
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "streamcache", "streamwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

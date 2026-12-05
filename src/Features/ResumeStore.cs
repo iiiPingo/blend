@@ -35,8 +35,15 @@ namespace Blend
 
         public int Count { get { lock (gate) return entries.Count; } }
 
+        public static bool IsStreamKey(string path) =>
+            !string.IsNullOrEmpty(path) && path.StartsWith("stream:", StringComparison.OrdinalIgnoreCase);
+
+        public static string StreamKey(string infoHash, int fileId) =>
+            string.IsNullOrWhiteSpace(infoHash) ? null : "stream:" + infoHash.Trim().ToLowerInvariant() + ":" + fileId.ToString(CultureInfo.InvariantCulture);
+
         static long DefaultSize(string path)
         {
+            if (IsStreamKey(path)) return 0;
             try
             {
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) return -1;
@@ -49,6 +56,7 @@ namespace Blend
         {
             string p = (path ?? "").Trim();
             if (p.Length == 0) return "";
+            if (IsStreamKey(p)) return p.ToLowerInvariant();
             try { p = Path.GetFullPath(p); } catch { }
             return p.ToLowerInvariant();
         }

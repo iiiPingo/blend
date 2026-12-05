@@ -71,6 +71,7 @@ namespace Blend
             setup?.SetScale(s);
             toast?.SetScale(s);
             skipToast?.SetScale(s);
+            streamToast?.SetScale(s);
             volumeHud?.SetScale(s);
             cropOverlay?.SetScale(s);
             ApplyIcon();

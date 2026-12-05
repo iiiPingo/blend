@@ -85,12 +85,13 @@ namespace Blend
             bool wantSkips = st.AniSkip && !(ch.Any(x => x.Kind == SkipKind.Intro) && ch.Any(x => x.Kind == SkipKind.Outro));
             var cts = new CancellationTokenSource();
             aniSkipCts = cts;
+            string lookupPath = IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? CurrentDisplayName : path;
             try
             {
                 AnimeResolve id;
                 if (wantSkips)
                 {
-                    var found = await aniSkip.LookupFullAsync(path, duration, cts.Token);
+                    var found = await aniSkip.LookupFullAsync(lookupPath, duration, cts.Token);
                     if (closing || IsDisposed || Disposing || cts.IsCancellationRequested || player?.State.Path != path) return;
                     id = found.Identity;
                     if (found.Segments.Count > 0)
@@ -101,7 +102,7 @@ namespace Blend
                 }
                 else
                 {
-                    id = await aniSkip.ResolveAsync(path, cts.Token);
+                    id = await aniSkip.ResolveAsync(lookupPath, cts.Token);
                     if (closing || IsDisposed || Disposing || cts.IsCancellationRequested || player?.State.Path != path) return;
                 }
                 currentAnime = id;
@@ -134,6 +135,7 @@ namespace Blend
         // why the "which anime is this?" pop-up stays away, or null to show it (written to the log every time)
         string AskSkipReason(AnimeResolve id)
         {
+            if (IsStream) return "streaming has no local folder";
             if (!st.AniSkip) return "AniSkip is off";
             if (!st.AniSkipAsk) return "the pop-up setting is off";
             if (id.Failure == IdFailure.Offline) return "offline or the lookup failed";
@@ -215,16 +217,24 @@ namespace Blend
 
         string PlayingFile => player?.State.HasFile == true ? player.State.Path : null;
 
-        public void IdentifyCurrent() => ShowPicker(PlayingFolder, PickerMode.Pick, "Which anime is " + System.IO.Path.GetFileName(PlayingFolder) + "? Your pick is used for skip times, Discord and your lists.", PlayingFile);
-        public void RenameCurrentFolder() => ShowPicker(PlayingFolder, PickerMode.Rename, null, PlayingFile);
+        public void IdentifyCurrent()
+        {
+            if (IsStream) { ShowToast("Not available while streaming"); return; }
+            ShowPicker(PlayingFolder, PickerMode.Pick, "Which anime is " + System.IO.Path.GetFileName(PlayingFolder) + "? Your pick is used for skip times, Discord and your lists.", PlayingFile);
+        }
+        public void RenameCurrentFolder()
+        {
+            if (IsStream) { ShowToast("Not available while streaming"); return; }
+            ShowPicker(PlayingFolder, PickerMode.Rename, null, PlayingFile);
+        }
 
         List<PopupItem> AnimeMenuItems(Action back)
         {
             var list = new List<PopupItem>
             {
                 Title("Anime", back),
-                new PopupItem { Text = CurrentMatch != null ? "Wrong anime? (" + CurrentMatch.Name + ")" : "Identify this anime...", Click = () => BeginInvoke((Action)IdentifyCurrent) },
-                new PopupItem { Text = "Rename episodes in this folder...", Click = () => BeginInvoke((Action)RenameCurrentFolder) },
+                new PopupItem { Text = CurrentMatch != null ? "Wrong anime? (" + CurrentMatch.Name + ")" : "Identify this anime...", Disabled = IsStream, Click = () => BeginInvoke((Action)IdentifyCurrent) },
+                new PopupItem { Text = "Rename episodes in this folder...", Disabled = IsStream, Click = () => BeginInvoke((Action)RenameCurrentFolder) },
             };
             if (trackers.AnyOn) list.Add(new PopupItem { Text = "Sync this episode to my list", Click = () => BeginInvoke((Action)(() => SyncCurrent(true))) });
             return list;

@@ -113,6 +113,7 @@ namespace Blend
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };
             toast = new Toast(s) { HoldSeconds = st.OsdSeconds };
             skipToast = new Toast(s, true) { HoldSeconds = st.OsdSeconds };
+            streamToast = new Toast(s, true);
             volumeHud = new VolumeHud(s) { HoldSeconds = st.OsdSeconds };
             Controls.Add(video);
             Controls.Add(emptyView);
@@ -253,7 +254,9 @@ namespace Blend
                 if (ps.Path != shownPath) { shownPath = ps.Path; EndBoost(); ResetTimelineForPath(ps.Duration); ResetAnimeForFile(); }
                 else if (ps.Duration > 0 && Math.Abs(timeline.TotalDuration - ps.Duration) > 0.5 && !timeline.IsTrimmed)
                     timeline.Reset(ps.Duration);
-                string name = ps.HasFile ? ps.Title ?? Path.GetFileName(ps.Path) : null;
+                string name = ps.HasFile
+                    ? (IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? CurrentDisplayName : (ps.Title ?? Path.GetFileName(ps.Path)))
+                    : null;
                 bar.HasFile = ps.HasFile;
                 bar.Paused = ps.Paused || ps.Eof;
                 if (!bar.Seeking && !scrubber.Settling) bar.Position = ps.Position;
@@ -274,7 +277,9 @@ namespace Blend
                 KeepAwake.Set(ps.Playing);
                 smtc?.SetStatus(Smtc.StatusFor(ps));
                 thumbs?.Update(ThumbNow());
-                smtc?.SetTitle(ps.HasFile ? ps.Title ?? Path.GetFileNameWithoutExtension(ps.Path) : null);
+                smtc?.SetTitle(ps.HasFile
+                    ? (IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? Path.GetFileNameWithoutExtension(CurrentDisplayName) : (ps.Title ?? Path.GetFileNameWithoutExtension(ps.Path)))
+                    : null);
                 if (editMode && ps.Playing && !bar.Dragging)
                 {
                     var skipTo = timeline.PreviewSkipTarget(prevEditPos, ps.Position);
@@ -294,7 +299,7 @@ namespace Blend
             TryApplyPendingResume();
             if (fileLoadedForCurrent && ps.HasFile && !string.IsNullOrEmpty(ps.Path))
             {
-                if (st.SeekPreview && ps.Duration >= SeekThumbCache.MinDuration &&
+                if (!IsStream && st.SeekPreview && ps.Duration >= SeekThumbCache.MinDuration &&
                     !string.Equals(seekThumbsStartedPath, ps.Path, StringComparison.OrdinalIgnoreCase) && seekThumbCts == null)
                     StartSeekThumbs(ps.Path, ps.Duration);
                 if (WantsIdentity && ps.Duration >= 60 &&
@@ -305,7 +310,9 @@ namespace Blend
             {
                 string dp, dt; bool dh, dpa; double dpos, ddur, dspeed;
                 lock (ps) { dp = ps.Path; dt = ps.Title; dh = ps.HasFile; dpa = ps.Paused || ps.Eof; dpos = ps.Position; ddur = ps.Duration; dspeed = ps.Speed; }
-                discordRpc.Update(dp, dt, dh, dpa, dpos, CurrentMatch, st.DiscordPoster, ddur, dspeed, EpisodeTitleNow, DiscordLinkSite);
+                string discordPath = IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? CurrentDisplayName : dp;
+                string discordTitle = IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? CurrentDisplayName : dt;
+                discordRpc.Update(discordPath, discordTitle, dh, dpa, dpos, CurrentMatch, st.DiscordPoster, ddur, dspeed, EpisodeTitleNow, DiscordLinkSite);
             }
             bool nowPaused = ps.Paused || ps.Eof;
             if (!lastPaused && nowPaused && ps.HasFile) SaveResumeProgress();
@@ -332,13 +339,14 @@ namespace Blend
             var ps = player.State;
             string path; double pos, dur;
             lock (ps) { path = ps.Path; pos = ps.Position; dur = ps.Duration; }
-            if (string.IsNullOrEmpty(path)) return;
+            string key = IsStream ? ResumeStore.StreamKey(CurrentStreamHash, CurrentStreamFileId) : path;
+            if (string.IsNullOrEmpty(key)) return;
             if (forceFinished)
             {
-                resumeStore.MarkFinished(path);
+                resumeStore.MarkFinished(key);
                 markedFinishedForCurrent = true;
             }
-            else if (resumeStore.RecordProgress(path, pos, dur, Segments()))
+            else if (resumeStore.RecordProgress(key, pos, dur, Segments()))
             {
                 markedFinishedForCurrent = true;
             }
@@ -357,15 +365,15 @@ namespace Blend
             bool recovered = recoveringFromLoadError;
             recoveringFromLoadError = false;
             lastResumeSaveMs = Now;
-            StartSeekThumbs(loadedPath, player.State.Duration);
+            if (!IsStream) StartSeekThumbs(loadedPath, player.State.Duration);
             ResetTimelineForPath(player.State.Duration);
             queue.SetCurrent(loadedPath, player.State.Duration);
             RefreshQueuePopup();
-            if (editMode) _ = LoadKeyframesAsync(loadedPath);
+            if (editMode && !IsStream) _ = LoadKeyframesAsync(loadedPath);
             autoSkip.Arm(loadedPath);
             var subs = pendingSubs;
             pendingSubs = new List<string>();
-            if (subs.Count == 0 && !Tracks("sub").Any(t => t.External))
+            if (!IsStream && subs.Count == 0 && !Tracks("sub").Any(t => t.External))
             {
                 string matched = SubtitleMatcher.FindForVideo(loadedPath);
                 if (matched != null)
@@ -379,8 +387,8 @@ namespace Blend
             int mainSub = ApplyTrackPreference();
             if (subs.Count > 0) AddSubtitles(subs);        // dropped subtitles win over the preference
             CarrySecondarySub(mainSub);
-            bool folderOffset = ApplyFolderSubOffset(loadedPath);
-            if (st.AutoSyncSubs && !folderOffset) _ = AutoSyncAfterLoad(loadedPath);     // a saved offset is the user's choice
+            bool folderOffset = !IsStream && ApplyFolderSubOffset(loadedPath);
+            if (!IsStream && st.AutoSyncSubs && !folderOffset) _ = AutoSyncAfterLoad(loadedPath);     // a saved offset is the user's choice
             pendingResumePath = null;
             pendingResumeFromSave = false;
             if (!string.IsNullOrEmpty(pendingSaveReopenPath) && string.Equals(loadedPath, pendingSaveReopenPath, StringComparison.OrdinalIgnoreCase))
@@ -400,7 +408,8 @@ namespace Blend
             }
             else if (st.ResumePlayback && !string.IsNullOrEmpty(loadedPath))
             {
-                double? savedPos = resumeStore.GetPosition(loadedPath);
+                string rKey = EffectiveResumeKey;
+                double? savedPos = !string.IsNullOrEmpty(rKey) ? resumeStore.GetPosition(rKey) : null;
                 if (savedPos.HasValue && savedPos.Value >= ResumeStore.MinSaveSeconds &&
                     (player.State.Duration <= 0 || savedPos.Value < player.State.Duration - 1))
                 {
@@ -411,7 +420,7 @@ namespace Blend
             OnState();
             TryApplyPendingResume();
             StartAniSkipLookup(loadedPath, player.State.Duration);
-            if (bars != null && bars.On)
+            if (!IsStream && bars != null && bars.On)
             {
                 // video size arrives just after file-loaded; give it a moment
                 await Task.Delay(400);
@@ -425,6 +434,7 @@ namespace Blend
         {
             if (closing || player == null) return;
             playbackRestartedForCurrent = true;
+            OnStreamPlaybackRestart();
             TryApplyPendingResume();
         }
 
@@ -465,7 +475,8 @@ namespace Blend
                     () =>
                     {
                         if (player?.State.Path == rp) player.Command("seek", "0", "absolute+exact");
-                        resumeStore.ClearPosition(rp);
+                        string rk = IsStream ? ResumeStore.StreamKey(CurrentStreamHash, CurrentStreamFileId) : rp;
+                        if (!string.IsNullOrEmpty(rk)) resumeStore.ClearPosition(rk);
                     });
             }
         }
@@ -528,7 +539,7 @@ namespace Blend
         async void StartSeekThumbs(string path, double duration)
         {
             CancelSeekThumbs();
-            if (closing || PlayerFactory != null || !st.SeekPreview || string.IsNullOrEmpty(path) || duration < SeekThumbCache.MinDuration) return;
+            if (closing || IsStream || PlayerFactory != null || !st.SeekPreview || string.IsNullOrEmpty(path) || duration < SeekThumbCache.MinDuration) return;
             seekThumbsStartedPath = path;
             var cts = new CancellationTokenSource();
             seekThumbCts = cts;
@@ -591,7 +602,8 @@ namespace Blend
             queue.SetCurrent(cur, player.State.Duration);
             var next = queue.Next(cur);
             if (next == null) return;
-            Open(next.Path);
+            if (queue.IsStreamMode) OpenFromQueue(next.Path);
+            else Open(next.Path);
             ShowToast("Playing next: " + next.Title);
         }
 
@@ -607,7 +619,11 @@ namespace Blend
         {
             queue.SetCurrent(player.State.Path, player.State.Duration);
             string next = StepTarget(dir);
-            if (next != null) Open(next);
+            if (next != null)
+            {
+                if (queue.IsStreamMode) OpenFromQueue(next);
+                else Open(next);
+            }
             else ShowToast(dir > 0 ? "This is the last video in the queue" : "This is the first video in the queue");
         }
 
@@ -634,6 +650,13 @@ namespace Blend
         public bool OpenFromQueue(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
+            if (queue.IsStreamMode || TorrEngine.IsStreamUrl(path))
+            {
+                var item = queue.Items.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
+                if (item == null) return false;
+                StartStreamEpisode(item.Path, item.VirtualFileName ?? item.Title, CurrentStreamHash, item.StreamFileId);
+                return true;
+            }
             if (!FileExists(path))
             {
                 queue.Remove(path);
@@ -650,7 +673,20 @@ namespace Blend
         {
             if (string.IsNullOrEmpty(path)) return;
             if (player == null) { pendingFile = path; return; }
+            if (TorrEngine.IsMagnet(path) || TorrEngine.IsTorrentFile(path) || TorrEngine.IsTorrentUrl(path))
+            {
+                _ = OpenTorrentAsync(path);
+                return;
+            }
             if (FolderList.IsSubtitle(path)) { AddSubtitles(new[] { path }); return; }
+            if (IsStream) ResetStreamState(dropTorrent: true);
+            ApplyMpvStreamOptions(false);
+            OpenInternal(path, isStreamLoad: false);
+        }
+
+        void OpenInternal(string path, bool isStreamLoad)
+        {
+            if (string.IsNullOrEmpty(path) || player == null) return;
             if (!recoveringFromLoadError && player.State.HasFile &&
                 !string.Equals(player.State.Path, path, StringComparison.OrdinalIgnoreCase))
             {
@@ -659,6 +695,7 @@ namespace Blend
             }
             loadingPath = path;
             SaveResumeProgress();
+            if (isStreamLoad && editMode) SetEditMode(false);
             StopShapeAnim();
             shapeAnimTimer?.Dispose();
             scrubber.Cancel(player);
@@ -701,6 +738,8 @@ namespace Blend
             CancelSubSync();
             CancelAndDispose(ref probeCts);
             CancelAndDispose(ref thumbCts);
+            if (IsStream) ResetStreamState(dropTorrent: true);
+            ApplyMpvStreamOptions(false);
             pendingResumePath = null;
             pendingSaveReopenPath = null;
             fileLoadedForCurrent = false;
@@ -748,6 +787,8 @@ namespace Blend
         // a drop or a pick of several files: the video first, its subtitles once it has loaded
         public void OpenFiles(IList<string> files)
         {
+            var tor = files.FirstOrDefault(TorrEngine.IsTorrentFile);
+            if (tor != null) { Open(tor); return; }
             var vids = files.Where(FolderList.IsVideo).ToList();
             var vid = vids.FirstOrDefault() ?? files.FirstOrDefault(f => !FolderList.IsSubtitle(f));
             var subs = files.Where(FolderList.IsSubtitle).ToList();
@@ -997,7 +1038,11 @@ namespace Blend
             anime.SetMode(m);
         }
 
-        void ToggleBlackBars() { if (bars != null) SetBlackBars(!bars.On); }
+        void ToggleBlackBars()
+        {
+            if (IsStream) { ShowToast("Not available while streaming"); return; }
+            if (bars != null) SetBlackBars(!bars.On);
+        }
 
         async void SetBlackBars(bool on)
         {
@@ -1217,6 +1262,7 @@ namespace Blend
 
         void SetEditMode(bool on)
         {
+            if (on && IsStream) { ShowToast("Not available while streaming"); return; }
             if (editMode == on) return;
             if (on && player?.State.HasFile != true) return;
             editMode = on;
@@ -1240,6 +1286,7 @@ namespace Blend
 
         void ToggleEditMode()
         {
+            if (IsStream) { ShowToast("Not available while streaming"); return; }
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
             SetEditMode(!editMode);
         }
@@ -1306,7 +1353,11 @@ namespace Blend
             queue.SetRepeat(st.QueueRepeat);
             queue.SetCurrent(player.State.Path, player.State.Duration);
             queue.Rescan();
-            foreach (var it in queue.Items) it.Watched = resumeStore.IsWatched(it.Path);
+            foreach (var it in queue.Items)
+            {
+                string rk = ResumeKeyForQueueItem(it);
+                it.Watched = !string.IsNullOrEmpty(rk) && resumeStore.IsWatched(rk);
+            }
 
             var pop = new QueuePopup(s, queue, () => st.AutoPlayNext, () => { st.AutoPlayNext = !st.AutoPlayNext; SaveSoon(); })
             {
@@ -1315,7 +1366,12 @@ namespace Blend
             };
             pop.PlayVideo += path => OpenFromQueue(path);
             pop.RemoveVideo += path => { queue.Remove(path); };
-            pop.MarkUnwatched += path => { resumeStore.MarkUnwatched(path); };
+            pop.MarkUnwatched += path =>
+            {
+                var it = queue.Items.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
+                string rk = ResumeKeyForQueueItem(it) ?? path;
+                resumeStore.MarkUnwatched(rk);
+            };
             pop.OrderChanged += SetQueueOrder;
             pop.ShuffleToggled += ToggleShuffle;
             pop.RepeatCycled += CycleRepeat;
@@ -1324,7 +1380,7 @@ namespace Blend
             queuePop = pop;
             pop.OpenAt(bar, anchor, "queue");
 
-            if (PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(pop);
+            if (!IsStream && PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(pop);
         }
 
         bool QueuePopupOpen => queuePop != null && !queuePop.IsClosingOrDisposed;
@@ -1333,9 +1389,13 @@ namespace Blend
         void RefreshQueuePopup()
         {
             if (!QueuePopupOpen) return;
-            foreach (var it in queue.Items) it.Watched = resumeStore.IsWatched(it.Path);
+            foreach (var it in queue.Items)
+            {
+                string rk = ResumeKeyForQueueItem(it);
+                it.Watched = !string.IsNullOrEmpty(rk) && resumeStore.IsWatched(rk);
+            }
             queuePop.CurrentChanged();
-            if (PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(queuePop);
+            if (!IsStream && PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(queuePop);
         }
 
         // the bars moved or changed width: keep the popup on the queue button
@@ -1491,6 +1551,7 @@ namespace Blend
 
         void ToggleCropMode()
         {
+            if (IsStream) { ShowToast("Not available while streaming"); return; }
             if (player?.State.HasFile != true) return;
             if (cropMode) { CloseCropMode(); return; }
             if (!editMode) SetEditMode(true);
@@ -1550,6 +1611,7 @@ namespace Blend
         // ---------------------------------------------------------------- the edits (each one undoable)
         bool ReadyToEdit()
         {
+            if (IsStream) { ShowToast("Not available while streaming"); return false; }
             if (player?.State.HasFile != true) return false;
             if (!editMode) SetEditMode(true);
             EnsureTimelineInitialized();
@@ -1705,6 +1767,7 @@ namespace Blend
 
         async void OpenExport()
         {
+            if (IsStream) { ShowToast("Not available while streaming"); return; }
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
             if (exportPreparing) return;
             if (ExportOpener != null) { ExportOpener(); return; }
@@ -1874,6 +1937,7 @@ namespace Blend
                 DeleteSelectedPart();
                 return true;
             }
+            if (keyData == (Keys.Control | Keys.V) && TryOpenClipboardStream()) return true;
             string action = st.Shortcuts.Find(keyData);
             if (action == null) return false;
             if (action == "fullscreen") { ToggleFullscreen(); return true; }
@@ -1985,7 +2049,8 @@ namespace Blend
             SetEditMode(false);      // never saved: Blend always opens as the player
             CloseCropMode();
             PopupMenu.CloseCurrent();
-            toast.Dismiss(); skipToast.Dismiss(); volumeHud.Dismiss();
+            toast.Dismiss(); skipToast.Dismiss(); streamToast?.Dismiss(); volumeHud.Dismiss();
+            DisposeStreaming();
             try
             {
                 SaveWindow();
@@ -2018,7 +2083,8 @@ namespace Blend
                 DisposeBlankCursor();
                 bars?.Dispose();
                 thumbCache?.Dispose();
-                setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();
+                setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); streamToast?.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();
+                DisposeStreaming();
             }
             base.Dispose(disposing);
             if (disposing && ownedIcon != null) { try { ownedIcon.Dispose(); } catch { } ownedIcon = null; }

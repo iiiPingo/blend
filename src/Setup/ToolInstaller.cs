@@ -74,6 +74,30 @@ namespace Blend
         public static string PourFfprobe => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pour", "bin", "ffprobe.exe");
         public string OwnFfmpeg => Path.Combine(Dir, "ffmpeg.exe");
         public string OwnFfprobe => Path.Combine(Dir, "ffprobe.exe");
+        public const string TorrServerUrl = "https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-windows-amd64.exe";
+        public string TorrServerPath => Path.Combine(Dir, "torrserver.exe");
+        public bool TorrServerReady => File.Exists(TorrServerPath) && new FileInfo(TorrServerPath).Length > 1024 * 1024;
+
+        public async Task<string> EnsureTorrServerAsync(Action<SetupProgress> progress, CancellationToken ct)
+        {
+            if (TorrServerReady) return TorrServerPath;
+            Directory.CreateDirectory(Dir);
+            var report = progress ?? (_ => { });
+            await Retry(async () =>
+            {
+                await Download(TorrServerUrl, TorrServerPath, "Getting streaming engine", report, ct);
+                if (!TorrServerReady) throw new InvalidOperationException("streaming engine download looks incomplete");
+            }, ct);
+            report(new SetupProgress { Text = "Streaming engine ready", Fraction = 1 });
+            return TorrServerPath;
+        }
+
+        public bool RemoveTorrServer()
+        {
+            TryDelete(TorrServerPath);
+            TryDelete(TorrServerPath + ".part");
+            return !File.Exists(TorrServerPath);
+        }
 
         public string FindFfmpeg() => FindTool("ffmpeg.exe", OwnFfmpeg, PourFfmpeg);
 

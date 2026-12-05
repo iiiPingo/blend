@@ -226,7 +226,7 @@ namespace Blend
             if (!bar.Shows("anime4k")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             if (file)
             {
-                list.Add(new PopupItem { Text = "Export or shrink...", Detail = st.Shortcuts.Text("export"), Click = () => BeginInvoke((Action)OpenExport) });
+                list.Add(new PopupItem { Text = "Export or shrink...", Detail = st.Shortcuts.Text("export"), Disabled = IsStream, Click = () => BeginInvoke((Action)OpenExport) });
                 list.Add(PopupItem.Line());
                 list.Add(new PopupItem
                 {
@@ -235,7 +235,7 @@ namespace Blend
                 });
                 list.Add(AudioSync());
             }
-            list.Add(PopupItem.Switch("Remove black bars", () => bars?.On ?? st.BlackBars, ToggleBlackBars));
+            if (!IsStream) list.Add(PopupItem.Switch("Remove black bars", () => bars?.On ?? st.BlackBars, ToggleBlackBars));
             if (file && !bar.Shows("copy"))
             {
                 list.Add(new PopupItem { Text = "Copy frame", Detail = st.Shortcuts.Text("copy"), Click = () => CopyFrame(false) });
@@ -275,7 +275,7 @@ namespace Blend
             {
                 Title("Video", back),
                 PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, backVideo))),
-                Row("Remove black bars", "blackbars", ToggleBlackBars, true, bars?.On ?? st.BlackBars),
+                Row("Remove black bars", "blackbars", ToggleBlackBars, !IsStream, !IsStream && (bars?.On ?? st.BlackBars)),
                 new PopupItem { Text = "Smooth motion", Selected = st.SmoothMotion, KeepOpen = true, Click = () => { ToggleSmoothMotion(); turn(VideoPage(turn, back), true); } },
                 new PopupItem { Text = "Lock window to video shape", Selected = st.LockVideoShape, KeepOpen = true, Click = () => { ToggleLockVideoShape(); turn(VideoPage(turn, back), true); } },
                 PopupItem.Line(),
@@ -365,7 +365,7 @@ namespace Blend
             list.Add(PopupItem.Link("Seek", null, () => turn(SeekPage(back))));
             list.Add(PopupItem.Link("Auto-skip", null, () => turn(AutoSkipPage(turn, back))));
             list.Add(PopupItem.Line());
-            list.Add(Row("Open editor", "edit", () => SetEditMode(true)));
+            list.Add(Row("Open editor", "edit", () => SetEditMode(true), !IsStream));
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
             list.Add(PopupItem.Line());
             list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));

@@ -20,6 +20,7 @@ namespace Blend
         public static string CrashLog => Path.Combine(Dir, "crash.log");
         public static string LibMpv => Path.Combine(Tools, "libmpv-2.dll");
         public static string Shaders => Path.Combine(Tools, "anime4k");
+        public static string TorrServer => Path.Combine(Tools, "torrserver.exe");
         // finished "Copy clip" files wait here to be pasted
         public static string Clips => Sandbox != null ? Path.Combine(Sandbox, "clips") : Path.Combine(Path.GetTempPath(), "Blend", "clips");
     }

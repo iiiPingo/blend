@@ -24,8 +24,8 @@ namespace Blend
             // --rename "<folder>": Explorer's folder right-click entry, its own small window (works beside an open Blend)
             int ri = Array.FindIndex(args, a => a.Equals("--rename", StringComparison.OrdinalIgnoreCase));
             if (ri >= 0) return RenameFolder(ri + 1 < args.Length ? args[ri + 1] : null);
-            string file = args.FirstOrDefault(a => !a.StartsWith("--") && File.Exists(a));
-            if (file != null) file = Path.GetFullPath(file);
+            string file = args.FirstOrDefault(a => !a.StartsWith("--") && (TorrEngine.IsMagnet(a) || File.Exists(a)));
+            if (file != null && !TorrEngine.IsMagnet(file)) file = Path.GetFullPath(file);
 
             var st = Settings.Load();
             Mutex mutex = null;

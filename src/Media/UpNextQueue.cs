@@ -130,6 +130,8 @@ namespace Blend
         public string Path;
         public string Title;
         public string Badge;
+        public string VirtualFileName;
+        public int StreamFileId;
         public double Duration;
         public Image Thumbnail;
         public bool IsCurrent;
@@ -215,6 +217,7 @@ namespace Blend
         bool cleared;
 
         public string CurrentPath { get; private set; }
+        public bool IsStreamMode { get; private set; }
         public QueueOrder Order { get; private set; } = QueueOrder.Auto;
         public bool Shuffle { get; private set; }
         public RepeatMode Repeat { get; private set; } = RepeatMode.Off;
@@ -223,6 +226,7 @@ namespace Blend
 
         public void Sync(string currentPath, IEnumerable<string> folderFilesOverride = null)
         {
+            IsStreamMode = false;
             CurrentPath = currentPath;
             cleared = false;
             if (folderFilesOverride == null && !string.IsNullOrEmpty(currentPath))
@@ -233,8 +237,40 @@ namespace Blend
             Rebuild(currentPath, folderFilesOverride, null);
         }
 
+        public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId)> streamFiles)
+        {
+            IsStreamMode = true;
+            baseFolder = null;
+            cleared = false;
+            extraPaths.Clear();
+            removedPaths.Clear();
+            CurrentPath = currentUrl;
+            Items.Clear();
+            if (streamFiles != null)
+            {
+                foreach (var f in streamFiles)
+                {
+                    if (string.IsNullOrEmpty(f.Url)) continue;
+                    var parsed = EpisodeParser.Parse(f.FileName ?? f.Url);
+                    Items.Add(new QueueItem
+                    {
+                        Path = f.Url,
+                        VirtualFileName = f.FileName,
+                        StreamFileId = f.FileId,
+                        Title = parsed.CleanTitle,
+                        Badge = parsed.Badge,
+                        IsCurrent = !string.IsNullOrEmpty(currentUrl) && string.Equals(f.Url, currentUrl, StringComparison.OrdinalIgnoreCase),
+                        DatesLoaded = true,
+                    });
+                }
+            }
+            if (Shuffle) ApplyShuffle();
+            else ApplyOrder();
+        }
+
         public void Rescan(IEnumerable<string> folderFilesOverride = null, Func<string, bool> existsCheck = null)
         {
+            if (IsStreamMode) return;
             if (cleared && Items.Count == 0 && extraPaths.Count == 0) return;
             string dir = !string.IsNullOrEmpty(baseFolder) ? baseFolder : null;
             if (string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(CurrentPath))
@@ -421,8 +457,8 @@ namespace Blend
 
         int CompareItems(QueueItem a, QueueItem b)
         {
-            string fa = Path.GetFileName(a.Path ?? "") ?? "";
-            string fb = Path.GetFileName(b.Path ?? "") ?? "";
+            string fa = !string.IsNullOrEmpty(a.VirtualFileName) ? a.VirtualFileName : (Path.GetFileName(a.Path ?? "") ?? "");
+            string fb = !string.IsNullOrEmpty(b.VirtualFileName) ? b.VirtualFileName : (Path.GetFileName(b.Path ?? "") ?? "");
             int c = 0;
             switch (Order)
             {
@@ -481,6 +517,7 @@ namespace Blend
 
         public void Clear()
         {
+            IsStreamMode = false;
             Items.Clear();
             extraPaths.Clear();
             removedPaths.Clear();
@@ -503,6 +540,13 @@ namespace Blend
 
         public void SetCurrent(string currentPath, double duration = 0)
         {
+            if (IsStreamMode)
+            {
+                CurrentPath = currentPath;
+                foreach (var it in Items) it.IsCurrent = string.Equals(it.Path, currentPath, StringComparison.OrdinalIgnoreCase);
+                if (duration > 0) UpdateMetadata(currentPath, duration, null);
+                return;
+            }
             if (!string.IsNullOrEmpty(currentPath)) removedPaths.Remove(currentPath);
             if (cleared && string.Equals(CurrentPath, currentPath, StringComparison.OrdinalIgnoreCase))
                 return;
