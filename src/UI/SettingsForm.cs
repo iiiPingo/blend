@@ -540,6 +540,7 @@ namespace Blend
             Font fTitle, fHead, fBody, fSmall, fBold, fGlyph, fNav;
             string hover, pressed, drag, listening, warning, searchQuery = "";
             readonly Dictionary<string, float> toggleT = new Dictionary<string, float>();
+            readonly Dictionary<string, float> sliderHotT = new Dictionary<string, float>();
             readonly Dictionary<string, float> segX = new Dictionary<string, float>();
             readonly Dictionary<string, float> segW = new Dictionary<string, float>();
             float navIndY = -1f, navHoverY, navHoverAlpha;
@@ -565,7 +566,7 @@ namespace Blend
                 searchBox = TextInputs.Enhance(new TextBox
                 {
                     BorderStyle = BorderStyle.None,
-                    BackColor = Theme.Card,
+                    BackColor = Theme.FieldBottom,
                     ForeColor = Theme.Text,
                     Font = fBody,
                     Visible = false,
@@ -612,7 +613,7 @@ namespace Blend
                 if (p == null || !hits.TryGetValue(key, out var box)) return;
                 activeInputKey = key;
                 activeInputSetter = p.Row.SetText;
-                inputBox.BackColor = Theme.CardSoft;
+                inputBox.BackColor = Theme.FieldBottom;
                 inputBox.ForeColor = Theme.Text;
                 inputBox.Font = fSmall;
                 inputBox.Text = p.Row.Value?.Invoke() ?? "";
@@ -656,8 +657,8 @@ namespace Blend
 
             public void SyncSearchTheme()
             {
-                if (searchBox != null) { searchBox.BackColor = Theme.Card; searchBox.ForeColor = Theme.Text; }
-                if (inputBox != null) { inputBox.BackColor = Theme.CardSoft; inputBox.ForeColor = Theme.Text; }
+                if (searchBox != null) { searchBox.BackColor = Theme.FieldBottom; searchBox.ForeColor = Theme.Text; }
+                if (inputBox != null) { inputBox.BackColor = Theme.FieldBottom; inputBox.ForeColor = Theme.Text; }
             }
 
             public void FocusSearch()
@@ -886,9 +887,7 @@ namespace Blend
                 {
                     var c = cards[i];
                     if (c.Bottom < ca.Y || c.Top > Height) continue;
-                    Theme.Fill(g, c, Theme.Card, S(10));
-                    Theme.DrawTopHighlight(g, c, S(10));
-                    Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1), Theme.Hairline, S(10), Math.Max(1, s));
+                    Surface.DrawElevatedCard(g, c, S(10), s);
                     if (shown[i].Title == null) continue;
                     TextRenderer.DrawText(g, shown[i].Title, fHead, new Rectangle(c.X + S(16), c.Y + S(8), c.Width - S(150), S(24)), Theme.Text, Ux.L);
                     if (shown[i].SectionLabel != null)
@@ -933,7 +932,7 @@ namespace Blend
                 {
                     if (navIndY < 0f) navIndY = selNavR.Y;
                     else if (Math.Abs(navIndY - selNavR.Y) > 0.5f)
-                        Motion.To(this, "navInd", navIndY, selNavR.Y, Motion.SlideMs, v => { navIndY = v; Invalidate(); }, Motion.EaseInOut);
+                        Motion.SpringTo(this, "navInd", navIndY, selNavR.Y, v => { navIndY = v; Invalidate(); }, naturalFreq: 32f, dampingRatio: 0.86f, epsilon: 0.2f);
                     var indR = new RectangleF(selNavR.X, navIndY, selNavR.Width, selNavR.Height);
                     Theme.Fill(g, indR, Theme.AccentSoft, S(8));
                     Theme.DrawTopHighlight(g, indR, S(8));
@@ -958,12 +957,7 @@ namespace Blend
                 bool focused = searchBox.Focused;
                 float focusT = TextInputs.FocusAmount(searchBox);
                 bool hasText = !string.IsNullOrEmpty(searchQuery);
-                var sr = new RectangleF(searchRect.X + 0.5f, searchRect.Y + 0.5f, searchRect.Width - 1, searchRect.Height - 1);
-                Theme.Fill(g, searchRect, Theme.Card, S(9));
-                Theme.DrawTopHighlight(g, searchRect, S(9));
-                Color baseEdge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-                Theme.Stroke(g, sr, baseEdge, S(9), Math.Max(1, s));
-                if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(9), focusT, s);
+                Surface.DrawRecessedField(g, searchRect, S(9), s, TextInputs.HoverAmount(searchBox), focusT);
 
                 // vector magnifying glass icon
                 float ix = searchRect.X + S(12), iy = searchRect.Y + searchRect.Height / 2f - S(6);
@@ -1037,9 +1031,9 @@ namespace Blend
                             if (!segX.TryGetValue(r.Key, out float sx)) { sx = activeBox.X; segX[r.Key] = sx; }
                             if (!segW.TryGetValue(r.Key, out float sw)) { sw = activeBox.Width; segW[r.Key] = sw; }
                             if (Math.Abs(sx - activeBox.X) > 0.5f)
-                                Motion.To(this, "segx:" + r.Key, sx, activeBox.X, Motion.SlideMs, v => { segX[r.Key] = v; Invalidate(); }, Motion.EaseInOut);
+                                Motion.SpringTo(this, "segx:" + r.Key, sx, activeBox.X, v => { segX[r.Key] = v; Invalidate(); }, naturalFreq: 32f, dampingRatio: 0.86f, epsilon: 0.2f);
                             if (Math.Abs(sw - activeBox.Width) > 0.5f)
-                                Motion.To(this, "segw:" + r.Key, sw, activeBox.Width, Motion.SlideMs, v => { segW[r.Key] = v; Invalidate(); }, Motion.EaseInOut);
+                                Motion.SpringTo(this, "segw:" + r.Key, sw, activeBox.Width, v => { segW[r.Key] = v; Invalidate(); }, naturalFreq: 32f, dampingRatio: 0.86f, epsilon: 0.2f);
                             Theme.FillAccent(g, new RectangleF(segX[r.Key], activeBox.Y, segW[r.Key], activeBox.Height), S(8), topHighlight: true);
                         }
                         foreach (var o in r.Options)
@@ -1074,9 +1068,8 @@ namespace Blend
                         TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y + S(2), label.Width, S(22)), Theme.Sub, Ux.L);
                         var box = hits[r.Key];
                         bool focused = activeInputKey == r.Key && inputBox.Visible;
-                        Theme.Fill(g, box, Theme.CardSoft, S(8));
-                        Color edge = focused ? Theme.Accent : (hover == r.Key ? Theme.Sub : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border));
-                        Theme.Stroke(g, new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1), edge, S(8), Math.Max(1, focused ? s * 1.4f : s));
+                        float inpFocus = focused ? Math.Max(0.85f, TextInputs.FocusAmount(inputBox)) : 0f;
+                        Surface.DrawRecessedField(g, box, S(8), s, hover == r.Key ? 1f : 0f, inpFocus);
                         if (!focused)
                             TextRenderer.DrawText(g, r.Value() ?? "", fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), Theme.Text, Ux.L);
                         if (r.Hint != null)
@@ -1111,20 +1104,12 @@ namespace Blend
                         TextRenderer.DrawText(g, r.Label, fBody, head, Theme.Sub, Ux.L);
                         TextRenderer.DrawText(g, r.Value(), fBold, head, Theme.Text, Ux.R);
                         var t = hits[r.Key];
-                        var line = new RectangleF(t.X + S(6), t.Y + t.Height / 2f - S(2), t.Width - S(12), S(4));
                         float v = (float)Math.Max(0, Math.Min(1, (sl.Get() - sl.Min) / (sl.Max - sl.Min)));
-                        Theme.Fill(g, line, Theme.Track, line.Height / 2);
-                        if (sl.Centred)
-                        {
-                            float mid = line.X + line.Width / 2f, at0 = line.X + line.Width * v;
-                            Theme.Fill(g, new RectangleF(mid - Math.Max(1, s), line.Y - S(3), Math.Max(1, s) * 2, line.Height + S(6)), Theme.Dim, Math.Max(1, s));
-                            if (Math.Abs(at0 - mid) >= 1) Theme.FillAccent(g, new RectangleF(Math.Min(mid, at0), line.Y, Math.Abs(at0 - mid), line.Height), line.Height / 2, topHighlight: false);
-                        }
-                        else if (v > 0) Theme.FillAccent(g, new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * v), line.Height), line.Height / 2, topHighlight: false);
-                        var knobPt = new PointF(line.X + line.Width * v, line.Y + line.Height / 2);
-                        bool slHot = hover == r.Key || drag == r.Key;
-                        if (slHot) Theme.Disc(g, knobPt, S(9.5f), Color.FromArgb(56, Theme.Accent));
-                        Theme.Disc(g, knobPt, S(slHot ? 7 : 6), Theme.Text);
+                        float hotWant = (hover == r.Key || drag == r.Key) ? 1f : 0f;
+                        if (!sliderHotT.TryGetValue(r.Key, out float hotNow)) sliderHotT[r.Key] = hotNow = hotWant;
+                        else if (Math.Abs(hotNow - hotWant) > 0.005f)
+                            Motion.SpringTo(this, "slh:" + r.Key, hotNow, hotWant, val => { sliderHotT[r.Key] = val; Invalidate(); }, naturalFreq: 34f, dampingRatio: 0.86f);
+                        Surface.DrawSlider(g, t, v, sliderHotT[r.Key], sl.Centred, s);
                         break;
                     }
                     case RowKind.Swatches:
@@ -1216,22 +1201,10 @@ namespace Blend
                 }
                 else if (Math.Abs(t - target) > 0.001f)
                 {
-                    Motion.To(this, "tog:" + key, t, target, Motion.PopupMs, v => { toggleT[key] = v; Invalidate(); }, Motion.EaseInOut);
+                    Motion.SpringTo(this, "tog:" + key, t, target, v => { toggleT[key] = v; Invalidate(); }, naturalFreq: 30f, dampingRatio: 0.85f);
                     t = toggleT[key];
                 }
-
-                float rad = pill.Height / 2f;
-                if (t < 0.999f) Theme.Stroke(g, pill, off ? Theme.Dim : Theme.Sub, rad, Math.Max(1, s));
-                if (t > 0.001f)
-                {
-                    if (off) Theme.Fill(g, pill, Color.FromArgb((int)Math.Round(255 * t), Theme.Dim), rad);
-                    else if (t >= 0.999f) Theme.FillAccent(g, pill, rad, topHighlight: true);
-                    else Theme.FillGradient(g, pill, Color.FromArgb((int)Math.Round(255 * t), Theme.AccentTop), Color.FromArgb((int)Math.Round(255 * t), Theme.AccentBottom), rad);
-                }
-                float d = Motion.Lerp(S(12), S(14), t);
-                float kx = Motion.Lerp(pill.X + S(4), pill.Right - S(3) - d, t);
-                Color knob = off ? Theme.Dim : Motion.Lerp(Theme.Sub, Theme.Ink, t);
-                g.FillEllipse(Theme.Brush(knob), kx, pill.Y + (pill.Height - d) / 2f, d, d);
+                Surface.DrawTogglePill(g, pill, t, hover == key ? 1f : 0f, pressed == key ? 1f : 0f, 0f, !off, s);
             }
 
             // ------------------------------------------------------------ picking a shortcut

@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Windows.Forms;
 
 namespace Blend
@@ -8,10 +9,22 @@ namespace Blend
     {
         static void BlendPolish_()
         {
-            // ---- Motion easing and lerp
-            Ok(Math.Abs(Motion.EaseOut(0f)) < 1e-6f, "EaseOut(0) == 0");
-            Ok(Math.Abs(Motion.EaseOut(1f) - 1f) < 1e-6f, "EaseOut(1) == 1");
-            Ok(Motion.EaseOut(0.5f) > 0.5f, "EaseOut(0.5) > 0.5 (cubic ease-out)");
+            // ---- Quintic & S-curve easing bounds and monotonicity
+            Ok(Math.Abs(Motion.EaseOutQuint(0f)) < 1e-6f, "EaseOutQuint(0) == 0");
+            Ok(Math.Abs(Motion.EaseOutQuint(1f) - 1f) < 1e-6f, "EaseOutQuint(1) == 1");
+            Ok(Motion.EaseOutQuint(-0.5f) == 0f && Motion.EaseOutQuint(1.5f) == 1f, "EaseOutQuint clamps outside [0,1]");
+            Ok(Motion.EaseOutQuint(0.2f) > 0.67f, "EaseOutQuint immediate response in first 20% (> 0.67)");
+            Ok(Motion.EaseOut(0.5f) > 0.95f, "Default Motion.EaseOut uses Quintic curve");
+            float prevE = 0f;
+            bool monotonic = true;
+            for (int i = 1; i <= 20; i++)
+            {
+                float cur = Motion.EaseOutQuint(i / 20f);
+                if (cur < prevE - 1e-6f) monotonic = false;
+                prevE = cur;
+            }
+            Ok(monotonic, "EaseOutQuint strictly monotonic across [0,1]");
+
             Ok(Math.Abs(Motion.EaseInOut(0f)) < 1e-6f, "EaseInOut(0) == 0");
             Ok(Math.Abs(Motion.EaseInOut(0.5f) - 0.5f) < 1e-6f, "EaseInOut(0.5) == 0.5");
             Ok(Math.Abs(Motion.EaseInOut(1f) - 1f) < 1e-6f, "EaseInOut(1) == 1");
@@ -21,7 +34,40 @@ namespace Blend
             var lc = Motion.Lerp(Color.FromArgb(0, 100, 50, 0), Color.FromArgb(200, 200, 150, 100), 0.5f);
             Ok(lc.A == 100 && lc.R == 150 && lc.G == 100 && lc.B == 50, "Lerp Color RGBA");
 
-            // ---- Reduced motion (SPI_GETCLIENTAREAANIMATION = false) snaps instantly with zero timer
+            // ---- Analytical SpringFloat solver: convergence, dt-clamping, and mid-flight momentum preservation
+            var sp = SpringFloat.Responsive(0f, 0.001f);
+            Ok(sp.IsAtRest && sp.Value == 0f, "SpringFloat starts at rest");
+            sp.SetTarget(100f);
+            Ok(!sp.IsAtRest, "SpringFloat wakes on new target");
+
+            // Huge lag-spike dt (2.5s) is clamped safely to <= 50ms without exploding or overshooting wildly
+            bool stillMovingAfterSpike = sp.Step(2.5f);
+            Ok(stillMovingAfterSpike && sp.Value > 0f && sp.Value < 110f && !float.IsNaN(sp.Value), "SpringFloat clamps large dt spike safely");
+
+            // Mid-flight retargeting preserves exact live Value and positive Velocity
+            float midVal = sp.Value;
+            float midVel = sp.Velocity;
+            Ok(midVel > 0f, "SpringFloat builds forward velocity");
+            sp.SetTarget(40f);
+            Ok(Math.Abs(sp.Value - midVal) < 1e-5f && Math.Abs(sp.Velocity - midVel) < 1e-5f, "SpringFloat retargeting preserves live Value and Velocity");
+
+            int steps = 0;
+            while (sp.Step(1f / 120f) && steps < 600) steps++;
+            Ok(sp.IsAtRest && Math.Abs(sp.Value - 40f) < 1e-4f && sp.Velocity == 0f && steps < 180,
+                "SpringFloat converges cleanly to retargeted value within ~1.5s at 120Hz (steps=" + steps + ")");
+
+            // Critically damped spring never overshoots its target from 0 velocity
+            var crit = SpringFloat.CriticallyDamped(0f, 0.0005f);
+            crit.SetTarget(1f);
+            bool overshot = false;
+            for (int i = 0; i < 200; i++)
+            {
+                if (!crit.Step(1f / 120f)) break;
+                if (crit.Value > 1.0005f) overshot = true;
+            }
+            Ok(!overshot && Math.Abs(crit.Value - 1f) < 1e-5f, "Critically damped SpringFloat converges with zero overshoot");
+
+            // ---- Reduced motion (SPI_GETCLIENTAREAANIMATION = false) snaps both Motion.To and Motion.SpringTo instantly
             var prevOverride = Motion.AnimationsEnabledOverride;
             try
             {
@@ -30,30 +76,46 @@ namespace Blend
                 float val = 0f;
                 bool done = false;
                 Motion.To(owner, "x", 0f, 1f, Motion.HoverMs, v => val = v, Motion.EaseOut, () => done = true);
-                Ok(Math.Abs(val - 1f) < 1e-5f, "reduced motion snaps value immediately");
-                Ok(done, "reduced motion invokes done immediately");
-                Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning, "reduced motion never starts timer");
+                Ok(Math.Abs(val - 1f) < 1e-5f && done, "reduced motion snaps Motion.To immediately");
+                Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning && Motion.HighResPeriodBalance == 0,
+                    "reduced motion Motion.To never starts timer or timeBeginPeriod");
 
-                // ---- Active animation runs timer and stops cleanly when finished (0% CPU at rest)
+                float spVal = 5f;
+                bool spDone = false;
+                Motion.SpringTo(owner, "sx", 5f, 80f, v => spVal = v, onDone: () => spDone = true);
+                Ok(Math.Abs(spVal - 80f) < 1e-5f && spDone, "reduced motion snaps Motion.SpringTo immediately");
+                Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning && Motion.HighResPeriodBalance == 0,
+                    "reduced motion Motion.SpringTo never starts timer or timeBeginPeriod");
+
+                // ---- 120Hz timer & paired timeBeginPeriod(1) / timeEndPeriod(1) lifecycle
                 Motion.AnimationsEnabledOverride = true;
                 val = 0f;
                 done = false;
-                Motion.To(owner, "hover", 0f, 1f, 60, v => val = v, Motion.EaseOut, () => done = true);
-                Ok(Motion.ActiveCount == 1 && Motion.TimerRunning, "animation starts shared timer");
+                Motion.To(owner, "hover", 0f, 1f, 80, v => val = v, Motion.EaseOut, () => done = true);
+                Ok(Motion.ActiveCount == 1 && Motion.TimerRunning && Motion.HighResTimerActive && Motion.HighResPeriodBalance == 1,
+                    "active animation enables ~120fps timer and single paired timeBeginPeriod(1)");
                 Pump(35);
                 float mid = val;
                 Ok(mid > 0f && mid <= 1f, "animation progresses smoothly (" + mid.ToString("F2") + ")");
 
                 // ---- Mid-way retargeting continues from current value (no jump back to 0 or 1)
                 float firstAfterReverse = -1f;
-                Motion.To(owner, "hover", 1f, 0f, 60, v => { if (firstAfterReverse < 0f) firstAfterReverse = v; val = v; }, Motion.EaseOut);
+                Motion.To(owner, "hover", 1f, 0f, 70, v => { if (firstAfterReverse < 0f) firstAfterReverse = v; val = v; }, Motion.EaseOut);
                 Pump(25);
                 Ok(firstAfterReverse <= mid + 0.05f, "mid-way reverse continues from current value without jumping back");
-                Pump(120);
+                Pump(140);
                 Ok(Math.Abs(val) < 1e-4f, "reversed animation finishes at target 0");
-                Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning, "shared timer stops itself when all animations finish");
+                Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning && !Motion.HighResTimerActive && Motion.HighResPeriodBalance == 0,
+                    "timer stops and timeEndPeriod(1) releases immediately when active count hits 0");
 
-                // ---- Repeated Motion.To calls with the same target (e.g. from OnPaint) must NOT reset duration
+                // ---- Cancel also releases timeBeginPeriod(1) immediately
+                Motion.SpringTo(owner, "glide", 0f, 250f, v => spVal = v, naturalFreq: 24f, dampingRatio: 0.85f);
+                Ok(Motion.ActiveCount == 1 && Motion.HighResPeriodBalance == 1, "Motion.SpringTo acquires high-res period");
+                Motion.Cancel(owner);
+                Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning && Motion.HighResPeriodBalance == 0,
+                    "Motion.Cancel immediately stops timer and pairs timeEndPeriod(1)");
+
+                // ---- Repeated Motion.To & Motion.SpringTo calls with the same target (OnPaint regression) must NOT reset
                 float slide = 0f;
                 for (int step = 0; step < 6; step++)
                 {
@@ -61,13 +123,22 @@ namespace Blend
                     Pump(20);
                 }
                 Ok(Math.Abs(slide - 100f) < 0.01f && Motion.ActiveCount == 0, "repeated Motion.To with same target finishes on time");
+
+                float springSlide = 0f;
+                for (int step = 0; step < 12; step++)
+                {
+                    Motion.SpringTo(owner, "spslide", springSlide, 100f, v => springSlide = v, naturalFreq: 38f, dampingRatio: 0.9f, epsilon: 0.1f);
+                    Pump(22);
+                }
+                Ok(Math.Abs(springSlide - 100f) < 0.15f && Motion.ActiveCount == 0 && Motion.HighResPeriodBalance == 0,
+                    "repeated Motion.SpringTo with same target preserves momentum and settles cleanly");
             }
             finally
             {
                 Motion.AnimationsEnabledOverride = prevOverride;
             }
 
-            // ---- Theme depth tokens derived from accent & background
+            // ---- Theme depth tokens, smoked-glass Surface contrast, shadow feathering, and GDI caches
             var prevMode = Theme.Mode;
             var prevAccent = Theme.Accent;
             try
@@ -75,20 +146,69 @@ namespace Blend
                 foreach (var mode in new[] { ThemeMode.Dark, ThemeMode.Oled })
                 {
                     Theme.SetMode(mode);
-                    Ok(Theme.TopHighlight.A >= 12 && Theme.TopHighlight.A <= 26, mode + " TopHighlight subtle 6-8% white");
+                    if (mode == ThemeMode.Oled)
+                        Ok(Theme.Bg.R == 0 && Theme.Bg.G == 0 && Theme.Bg.B == 0, "OLED canvas stays true #000000");
+                    Ok(Theme.TopHighlight.A >= 12 && Theme.TopHighlight.A <= 26, mode + " TopHighlight subtle white");
+                    Ok(Theme.GlassRimTop.A >= 38 && Theme.GlassRimTop.A <= 50 && Theme.GlassRimBottom.A >= 8 && Theme.GlassRimBottom.A <= 16 &&
+                       Theme.GlassRimTop.A > Theme.GlassRimBottom.A * 2, mode + " directional specular glass rim (~16-18% top -> ~4-5% bottom)");
+                    Ok(Theme.GlassTop.R > Theme.GlassBottom.R, mode + " smoked-glass top sheen brighter than bottom body");
                     Ok(Theme.Shadow.A >= 100 && Theme.ShadowSoft.A > 0 && Theme.ShadowSoft.A < Theme.Shadow.A, mode + " Shadow tokens valid");
                     Ok(Theme.CardPress.R < Theme.Card.R || Theme.Card.R == 0, mode + " CardPress slightly darker than Card");
+
+                    // Verify Surface.DrawFeatheredShadow leaves interior completely clean (alpha == 0) while feathering outward
+                    using (var bmp = new Bitmap(200, 120, PixelFormat.Format32bppArgb))
+                    {
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.Clear(Color.Transparent);
+                            Surface.DrawFeatheredShadow(g, new RectangleF(30, 24, 140, 64), 14f, 18f, 5f, 1f);
+                        }
+                        Color centerPx = bmp.GetPixel(100, 56);
+                        Color nearRimPx = bmp.GetPixel(100, 90);
+                        Color farBottomPx = bmp.GetPixel(100, 102);
+                        Ok(centerPx.A == 0, mode + " feathered shadow keeps glass interior clean (A=0)");
+                        Ok(nearRimPx.A > farBottomPx.A && farBottomPx.A > 0, mode + " feathered shadow tapers smoothly outward");
+                    }
+
+                    // Verify Surface.DrawSmokedGlass renders translucent pixels and directional sheen
+                    using (var bmp = new Bitmap(160, 80, PixelFormat.Format32bppArgb))
+                    {
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.Clear(Color.Transparent);
+                            Surface.DrawSmokedGlass(g, new RectangleF(10, 10, 140, 60), 14f, 228, 1f);
+                        }
+                        Color cornerOut = bmp.GetPixel(2, 2);
+                        Color upperBody = bmp.GetPixel(80, 20);
+                        Color upperNeighbor = bmp.GetPixel(81, 20);
+                        Color lowerBody = bmp.GetPixel(80, 58);
+                        Ok(cornerOut.A == 0 && upperBody.A >= 220 && upperBody.R > lowerBody.R && upperBody.ToArgb() == upperNeighbor.ToArgb(),
+                            mode + " smoked glass has transparent corners, true vertical sheen, and zero 1px striping");
+                    }
                 }
-                foreach (var accent in new[] { Theme.DefaultAccent, Color.FromArgb(76, 168, 255), Color.FromArgb(242, 193, 78), Color.FromArgb(120, 40, 180) })
+
+                // Verify WCAG contrast readability of Theme.Ink across all presets + custom dark/bright accents
+                var testAccents = new Color[Theme.Presets.Length + 3];
+                Array.Copy(Theme.Presets, testAccents, Theme.Presets.Length);
+                testAccents[Theme.Presets.Length] = Color.FromArgb(120, 40, 180);     // deep custom purple
+                testAccents[Theme.Presets.Length + 1] = Color.FromArgb(245, 235, 95); // bright custom lemon
+                testAccents[Theme.Presets.Length + 2] = Color.FromArgb(24, 62, 118);  // dark custom navy
+
+                foreach (var accent in testAccents)
                 {
                     Theme.SetAccent(accent);
                     Ok(Theme.AccentTop.R >= Theme.Accent.R && Theme.AccentTop.G >= Theme.Accent.G && Theme.AccentTop.B >= Theme.Accent.B, "AccentTop brighter than Accent");
                     Ok(Theme.AccentBottom.R <= Theme.Accent.R && Theme.AccentBottom.G <= Theme.Accent.G && Theme.AccentBottom.B <= Theme.Accent.B, "AccentBottom deeper than Accent");
                     Ok(Theme.FocusGlow.A > 0 && Theme.FocusGlow.R == accent.R && Theme.FocusGlow.G == accent.G && Theme.FocusGlow.B == accent.B, "FocusGlow derives from Accent");
                     Ok(Theme.KnobGlow.A > 0 && Theme.KnobGlow.R == accent.R && Theme.KnobGlow.G == accent.G && Theme.KnobGlow.B == accent.B, "KnobGlow derives from Accent");
-                    // Brush & Pen cache reuse
+                    double ratio = ContrastRatio(accent, Theme.Ink);
+                    Ok(ratio >= 4.5, "ContrastInk readable (>= 4.5:1) on " + Theme.Hex(accent) + " (got " + ratio.ToString("F2") + ")");
                     Ok(ReferenceEquals(Theme.Brush(accent), Theme.Brush(accent)), "Theme.Brush caches SolidBrush");
                     Ok(ReferenceEquals(Theme.CachedPen(accent, 1.5f), Theme.CachedPen(accent, 1.5f)), "Theme.CachedPen caches Pen");
+                    Ok(ReferenceEquals(
+                        Theme.CachedVerticalGrad(Theme.AccentTop, Theme.AccentBottom, 0, 34),
+                        Theme.CachedVerticalGrad(Theme.AccentTop, Theme.AccentBottom, 12, 34)),
+                        "Theme.CachedVerticalGrad reuses cached gradient across Y offsets");
                 }
             }
             finally
@@ -96,6 +216,22 @@ namespace Blend
                 Theme.SetMode(prevMode);
                 Theme.SetAccent(prevAccent);
             }
+        }
+
+        static double ContrastRatio(Color a, Color b)
+        {
+            double RelLum(Color c)
+            {
+                double Lin(int ch)
+                {
+                    double v = ch / 255.0;
+                    return v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+                }
+                return 0.2126 * Lin(c.R) + 0.7152 * Lin(c.G) + 0.0722 * Lin(c.B);
+            }
+            double l1 = RelLum(a), l2 = RelLum(b);
+            double hi = Math.Max(l1, l2), lo = Math.Min(l1, l2);
+            return (hi + 0.05) / (lo + 0.05);
         }
     }
 }

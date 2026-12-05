@@ -38,20 +38,29 @@ namespace Blend
         public static Color AccentHover { get; private set; } = Mix(DefaultAccent, Color.White, 0.22f);
         public static Color AccentSoft { get; private set; } = Color.FromArgb(40, DefaultAccent);
 
-        // Depth tokens derived from the active accent and theme surface
+        // Depth & smoked-glass tokens derived from the active accent and theme surface
         public static Color TopHighlight => P.TopHighlight;
-        public static Color TopHighlightAccent { get; private set; } = Color.FromArgb(38, 255, 255, 255);
+        public static Color GlassTop => P.GlassTop;
+        public static Color GlassBottom => P.GlassBottom;
+        public static Color GlassRimTop => P.GlassRimTop;
+        public static Color GlassRimBottom => P.GlassRimBottom;
+        public static Color CardTop => P.CardTop;
+        public static Color CardBottom => P.CardBottom;
+        public static Color FieldTop => P.FieldTop;
+        public static Color FieldBottom => P.FieldBottom;
+        public static Color TopHighlightAccent { get; private set; } = Color.FromArgb(48, 255, 255, 255);
         public static Color Shadow => P.Shadow;
         public static Color ShadowSoft => P.ShadowSoft;
         public static Color CardPress => P.CardPress;
         public static Color BorderHover => P.BorderHover;
-        public static Color AccentTop { get; private set; } = Mix(DefaultAccent, Color.White, 0.12f);
-        public static Color AccentBottom { get; private set; } = Mix(DefaultAccent, Color.Black, 0.08f);
-        public static Color AccentHoverTop { get; private set; } = Mix(Mix(DefaultAccent, Color.White, 0.22f), Color.White, 0.08f);
-        public static Color AccentHoverBottom { get; private set; } = Mix(Mix(DefaultAccent, Color.White, 0.22f), Color.Black, 0.06f);
-        public static Color AccentPress { get; private set; } = Mix(DefaultAccent, Color.Black, 0.12f);
-        public static Color AccentPressTop { get; private set; } = Mix(Mix(DefaultAccent, Color.Black, 0.12f), Color.White, 0.06f);
-        public static Color AccentPressBottom { get; private set; } = Mix(Mix(DefaultAccent, Color.Black, 0.12f), Color.Black, 0.10f);
+        public static Color AccentTop { get; private set; } = Mix(DefaultAccent, Color.White, 0.15f);
+        public static Color AccentBottom { get; private set; } = Mix(DefaultAccent, Color.Black, 0.10f);
+        public static Color AccentHoverTop { get; private set; } = Mix(Mix(DefaultAccent, Color.White, 0.22f), Color.White, 0.10f);
+        public static Color AccentHoverBottom { get; private set; } = Mix(Mix(DefaultAccent, Color.White, 0.22f), Color.Black, 0.08f);
+        public static Color AccentPress { get; private set; } = Mix(DefaultAccent, Color.Black, 0.13f);
+        public static Color AccentPressTop { get; private set; } = Mix(Mix(DefaultAccent, Color.Black, 0.13f), Color.White, 0.05f);
+        public static Color AccentPressBottom { get; private set; } = Mix(Mix(DefaultAccent, Color.Black, 0.13f), Color.Black, 0.11f);
+        public static Color AccentGlow { get; private set; } = Color.FromArgb(56, DefaultAccent);
         public static Color FocusGlow { get; private set; } = Color.FromArgb(68, DefaultAccent);
         public static Color KnobGlow { get; private set; } = Color.FromArgb(84, DefaultAccent);
         public static bool IsWin11 => Environment.OSVersion.Version.Build >= 22000;
@@ -94,16 +103,18 @@ namespace Blend
             Accent = c;
             AccentHover = Mix(c, Color.White, 0.22f);
             AccentSoft = Color.FromArgb(40, c);
-            AccentTop = Mix(c, Color.White, 0.12f);
-            AccentBottom = Mix(c, Color.Black, 0.08f);
-            AccentHoverTop = Mix(AccentHover, Color.White, 0.08f);
-            AccentHoverBottom = Mix(AccentHover, Color.Black, 0.06f);
-            AccentPress = Mix(c, Color.Black, 0.12f);
-            AccentPressTop = Mix(AccentPress, Color.White, 0.06f);
-            AccentPressBottom = Mix(AccentPress, Color.Black, 0.10f);
+            AccentTop = Mix(c, Color.White, 0.15f);
+            AccentBottom = Mix(c, Color.Black, 0.10f);
+            AccentHoverTop = Mix(AccentHover, Color.White, 0.10f);
+            AccentHoverBottom = Mix(AccentHover, Color.Black, 0.08f);
+            AccentPress = Mix(c, Color.Black, 0.13f);
+            AccentPressTop = Mix(AccentPress, Color.White, 0.05f);
+            AccentPressBottom = Mix(AccentPress, Color.Black, 0.11f);
+            AccentGlow = Color.FromArgb(56, c);
             FocusGlow = Color.FromArgb(68, c);
             KnobGlow = Color.FromArgb(84, c);
             Ink = ContrastInk(c);
+            TopHighlightAccent = Color.FromArgb(Ink.R < 128 ? 56 : 44, 255, 255, 255);
             Logo.SetColours(c);
         }
 
@@ -241,9 +252,29 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- cached GDI+ resources & drawing helpers
+        struct GradKey : IEquatable<GradKey>
+        {
+            public readonly int Top, Bottom, Height;
+            public GradKey(int top, int bottom, int height) { Top = top; Bottom = bottom; Height = height; }
+            public bool Equals(GradKey o) => Top == o.Top && Bottom == o.Bottom && Height == o.Height;
+            public override bool Equals(object obj) => obj is GradKey o && Equals(o);
+            public override int GetHashCode()
+            {
+                unchecked { return ((Top * 397) ^ Bottom) * 397 ^ Height; }
+            }
+        }
+
+        sealed class CachedGrad : IDisposable
+        {
+            public readonly LinearGradientBrush Brush;
+            public readonly Matrix BaseMatrix;
+            public CachedGrad(LinearGradientBrush brush, Matrix baseMatrix) { Brush = brush; BaseMatrix = baseMatrix; }
+            public void Dispose() { BaseMatrix.Dispose(); Brush.Dispose(); }
+        }
+
         static readonly Dictionary<int, SolidBrush> brushCache = new Dictionary<int, SolidBrush>();
         static readonly Dictionary<long, Pen> penCache = new Dictionary<long, Pen>();
-        static readonly Dictionary<long, LinearGradientBrush> gradCache = new Dictionary<long, LinearGradientBrush>();
+        static readonly Dictionary<GradKey, CachedGrad> gradCache = new Dictionary<GradKey, CachedGrad>();
 
         public static SolidBrush Brush(Color c)
         {
@@ -278,26 +309,27 @@ namespace Blend
             return p;
         }
 
-        static LinearGradientBrush CachedVerticalGrad(Color top, Color bottom, float y, float h)
+        internal static LinearGradientBrush CachedVerticalGrad(Color top, Color bottom, float y, float h)
         {
             int ih = Math.Max(2, (int)Math.Round(h));
-            long key = ((long)(uint)top.ToArgb() << 32) ^ ((long)(uint)bottom.ToArgb() << 12) ^ (uint)ih;
-            if (!gradCache.TryGetValue(key, out var b))
+            var key = new GradKey(top.ToArgb(), bottom.ToArgb(), ih);
+            if (!gradCache.TryGetValue(key, out var entry))
             {
-                if (gradCache.Count > 64)
+                if (gradCache.Count > 192)
                 {
                     foreach (var v in gradCache.Values) v.Dispose();
                     gradCache.Clear();
                 }
-                b = new LinearGradientBrush(new PointF(0, 0), new PointF(0, ih), top, bottom)
+                var lgb = new LinearGradientBrush(new PointF(0, 0), new PointF(0, ih), top, bottom)
                 {
                     WrapMode = WrapMode.TileFlipXY,
                 };
-                gradCache[key] = b;
+                entry = new CachedGrad(lgb, lgb.Transform);
+                gradCache[key] = entry;
             }
-            b.ResetTransform();
-            b.TranslateTransform(0, y);
-            return b;
+            entry.Brush.Transform = entry.BaseMatrix;
+            entry.Brush.TranslateTransform(0, y, MatrixOrder.Append);
+            return entry.Brush;
         }
 
         public static GraphicsPath Round(RectangleF r, float rad)
@@ -328,21 +360,12 @@ namespace Blend
         }
 
         /// <summary>
-        /// Fills a rounded rect with Blend's soft accent gradient (slightly brighter at top) and optional
-        /// 1px top inner highlight, smoothly blending hover and press states.
+        /// Fills a rounded rect with Blend's luminous primary accent gradient and directional top specular catch-light,
+        /// smoothly blending hover and press states (never used on the seekbar).
         /// </summary>
         public static void FillAccent(Graphics g, RectangleF r, float rad, float hoverT = 0f, float pressT = 0f, bool topHighlight = true)
         {
-            if (r.Width < 1 || r.Height < 1) return;
-            Color top = Motion.Lerp(AccentTop, AccentHoverTop, hoverT);
-            Color bot = Motion.Lerp(AccentBottom, AccentHoverBottom, hoverT);
-            if (pressT > 0.001f)
-            {
-                top = Motion.Lerp(top, AccentPressTop, pressT);
-                bot = Motion.Lerp(bot, AccentPressBottom, pressT);
-            }
-            FillGradient(g, r, top, bot, rad);
-            if (topHighlight) DrawTopHighlight(g, r, rad, TopHighlightAccent);
+            Surface.DrawPrimaryAccent(g, r, rad, hoverT, pressT, 1f, topHighlight);
         }
 
         /// <summary>
@@ -403,6 +426,8 @@ namespace Blend
         public ThemeMode Mode;
         public Color Bg, Bar, Card, CardSoft, CardHi, CardHover, CardPress, Border, BorderHover, Hairline, Text, Sub, Dim, Track, Red, MenuBack, MenuHi;
         public Color TopHighlight, Shadow, ShadowSoft;
+        public Color GlassTop, GlassBottom, GlassRimTop, GlassRimBottom;
+        public Color CardTop, CardBottom, FieldTop, FieldBottom;
 
         static Color G(int v) => Color.FromArgb(v, v, v);
         static Color H(int rgb) => Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
@@ -411,22 +436,38 @@ namespace Blend
         {
             Mode = ThemeMode.Dark,
             Bg = G(32), Bar = G(27), Card = G(45), CardSoft = G(39), CardHi = G(52), CardHover = G(58), CardPress = G(37),
-            Border = G(62), BorderHover = G(82), Hairline = Color.Empty,
+            Border = G(62), BorderHover = G(84), Hairline = Color.Empty,
             Text = G(242), Sub = G(170), Dim = G(120), Track = G(88), Red = Color.FromArgb(240, 96, 96), MenuBack = G(40), MenuHi = G(60),
-            TopHighlight = Color.FromArgb(19, 255, 255, 255),
-            Shadow = Color.FromArgb(128, 0, 0, 0),
-            ShadowSoft = Color.FromArgb(44, 0, 0, 0),
+            TopHighlight = Color.FromArgb(20, 255, 255, 255),
+            Shadow = Color.FromArgb(136, 0, 0, 0),
+            ShadowSoft = Color.FromArgb(48, 0, 0, 0),
+            GlassTop = Color.FromArgb(255, 40, 41, 46),
+            GlassBottom = Color.FromArgb(255, 22, 23, 27),
+            GlassRimTop = Color.FromArgb(45, 255, 255, 255),
+            GlassRimBottom = Color.FromArgb(12, 255, 255, 255),
+            CardTop = Color.FromArgb(255, 48, 48, 51),
+            CardBottom = Color.FromArgb(255, 42, 42, 44),
+            FieldTop = Color.FromArgb(255, 26, 26, 28),
+            FieldBottom = Color.FromArgb(255, 32, 32, 34),
         };
 
         public static readonly Palette Oled = new Palette
         {
             Mode = ThemeMode.Oled,
             Bg = H(0x000000), Bar = H(0x000000), Card = H(0x131316), CardSoft = H(0x0D0D10), CardHi = H(0x1A1A1E), CardHover = H(0x202026), CardPress = H(0x0E0E11),
-            Border = H(0x1F1F24), BorderHover = H(0x32323A), Hairline = H(0x1F1F24), Text = G(242), Sub = G(170), Dim = G(120), Track = H(0x2A2A30),
+            Border = H(0x1F1F24), BorderHover = H(0x34343D), Hairline = H(0x1F1F24), Text = G(242), Sub = G(170), Dim = G(120), Track = H(0x2A2A30),
             Red = Color.FromArgb(240, 96, 96), MenuBack = H(0x0D0D10), MenuHi = H(0x1C1C21),
-            TopHighlight = Color.FromArgb(16, 255, 255, 255),
-            Shadow = Color.FromArgb(170, 0, 0, 0),
-            ShadowSoft = Color.FromArgb(64, 0, 0, 0),
+            TopHighlight = Color.FromArgb(17, 255, 255, 255),
+            Shadow = Color.FromArgb(178, 0, 0, 0),
+            ShadowSoft = Color.FromArgb(68, 0, 0, 0),
+            GlassTop = Color.FromArgb(255, 23, 23, 28),
+            GlassBottom = Color.FromArgb(255, 9, 9, 12),
+            GlassRimTop = Color.FromArgb(42, 255, 255, 255),
+            GlassRimBottom = Color.FromArgb(11, 255, 255, 255),
+            CardTop = Color.FromArgb(255, 22, 22, 27),
+            CardBottom = Color.FromArgb(255, 15, 15, 18),
+            FieldTop = Color.FromArgb(255, 8, 8, 11),
+            FieldBottom = Color.FromArgb(255, 13, 13, 16),
         };
     }
 

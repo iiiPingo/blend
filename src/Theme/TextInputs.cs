@@ -1,12 +1,13 @@
 using System;
+using System.Drawing;
 using System.Runtime.CompilerServices;
 using System.Windows.Forms;
 
 namespace Blend
 {
-    // Shared shortcuts for all single-line WinForms TextBoxes in Blend:
+    // Shared shortcuts and animated focus/hover field chrome for single-line WinForms TextBoxes in Blend:
     // fixes Ctrl+Backspace inserting 0x7F (DEL) empty boxes, adds Ctrl+Delete word deletion,
-    // and suppresses the system beep on Ctrl+A / Ctrl+Backspace / Ctrl+Delete.
+    // suppresses the system beep on Ctrl+A / Ctrl+Backspace / Ctrl+Delete, and drives smooth focus/hover glow.
     static class TextInputs
     {
         const int WM_CHAR = 0x0102;
@@ -17,6 +18,20 @@ namespace Blend
             if (box == null) return 0f;
             if (Attached.TryGetValue(box, out var filter)) return filter.FocusT;
             return box.Focused ? 1f : 0f;
+        }
+
+        public static float HoverAmount(TextBox box)
+        {
+            if (box == null) return 0f;
+            if (Attached.TryGetValue(box, out var filter)) return filter.HoverT;
+            return 0f;
+        }
+
+        public static void DrawFieldChrome(Graphics g, TextBox box, Rectangle bounds, float radius, float scale, float extraHoverT = 0f)
+        {
+            float focusT = FocusAmount(box);
+            float hoverT = Math.Max(HoverAmount(box), extraHoverT);
+            Surface.DrawRecessedField(g, bounds, radius, scale, hoverT, focusT);
         }
 
         public static TextBox Enhance(TextBox box)
@@ -31,6 +46,8 @@ namespace Blend
             box.KeyPress += OnKeyPress;
             box.GotFocus += OnFocusChanged;
             box.LostFocus += OnFocusChanged;
+            box.MouseEnter += OnMouseEnter;
+            box.MouseLeave += OnMouseLeave;
             return box;
         }
 
@@ -43,7 +60,29 @@ namespace Blend
                 filter.FocusT = v;
                 var p = box.Parent;
                 if (p != null && !p.IsDisposed) p.Invalidate();
-            }, Motion.EaseOut);
+            }, Motion.EaseOut, allowHidden: true);
+        }
+
+        static void OnMouseEnter(object sender, EventArgs e)
+        {
+            if (!(sender is TextBox box) || !Attached.TryGetValue(box, out var filter)) return;
+            Motion.To(box, "hover", filter.HoverT, 1f, Motion.HoverMs, v =>
+            {
+                filter.HoverT = v;
+                var p = box.Parent;
+                if (p != null && !p.IsDisposed) p.Invalidate();
+            }, Motion.EaseOut, allowHidden: true);
+        }
+
+        static void OnMouseLeave(object sender, EventArgs e)
+        {
+            if (!(sender is TextBox box) || !Attached.TryGetValue(box, out var filter)) return;
+            Motion.To(box, "hover", filter.HoverT, 0f, Motion.HoverMs, v =>
+            {
+                filter.HoverT = v;
+                var p = box.Parent;
+                if (p != null && !p.IsDisposed) p.Invalidate();
+            }, Motion.EaseOut, allowHidden: true);
         }
 
         static void OnKeyDown(object sender, KeyEventArgs e)
@@ -144,6 +183,7 @@ namespace Blend
         {
             readonly TextBox box;
             public float FocusT;
+            public float HoverT;
 
             public DelCharFilter(TextBox target)
             {
@@ -172,6 +212,8 @@ namespace Blend
                 box.HandleCreated -= OnHandleCreated;
                 box.HandleDestroyed -= OnHandleDestroyed;
                 box.Disposed -= OnDisposed;
+                box.MouseEnter -= OnMouseEnter;
+                box.MouseLeave -= OnMouseLeave;
                 if (Handle != IntPtr.Zero) ReleaseHandle();
             }
 
