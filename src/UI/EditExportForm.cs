@@ -1229,8 +1229,11 @@ namespace Blend
                 var r = new Rectangle(x, y, width, S(30));
                 if (g != null)
                 {
+                    var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
                     Theme.Fill(g, r, Theme.CardSoft, S(7));
-                    Theme.Stroke(g, r, tb.Focused ? Theme.Accent : Theme.Border, S(7), Math.Max(1, s));
+                    Theme.Stroke(g, sr, Theme.Border, S(7), Math.Max(1, s));
+                    float ft = TextInputs.FocusAmount(tb);
+                    if (ft > 0.01f) Theme.DrawFocusRing(g, sr, S(7), ft, s);
                     TextRenderer.DrawText(g, tag, f.fSmall, new Rectangle(r.Right - S(28), r.Y, S(22), r.Height), Theme.Dim, Ux.R);
                 }
                 int tx = r.X + S(10), ty = r.Y + S(7), tw = Math.Max(S(24), r.Width - S(38));

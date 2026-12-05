@@ -56,8 +56,10 @@ namespace Blend
             hexWrap.Paint += (o, e) =>
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                Theme.Stroke(e.Graphics, new RectangleF(0.5f, 0.5f, hexWrap.Width - 1, hexWrap.Height - 1),
-                    hexBox.Focused ? Theme.Accent : Theme.Border, S(6), Math.Max(1, s));
+                var sr = new RectangleF(0.5f, 0.5f, hexWrap.Width - 1, hexWrap.Height - 1);
+                Theme.Stroke(e.Graphics, sr, Theme.Border, S(6), Math.Max(1, s));
+                float ft = TextInputs.FocusAmount(hexBox);
+                if (ft > 0.01f) Theme.DrawFocusRing(e.Graphics, sr, S(6), ft, s);
             };
             hexBox = TextInputs.Enhance(new TextBox
             {

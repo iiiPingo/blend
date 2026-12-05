@@ -449,21 +449,23 @@ namespace Blend
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Bg);
-            DrawInputShell(g, searchRect, search.Focused, search.Text.Length == 0 ? "Search AniList for an anime..." : null, true);
+            DrawInputShell(g, searchRect, search.Focused, TextInputs.FocusAmount(search), search.Text.Length == 0 ? "Search AniList for an anime..." : null, true);
             if (mode == PickerMode.Rename && !titleRect.IsEmpty)
-                DrawInputShell(g, titleRect, titleBox.Focused, titleBox.Text.Length == 0 ? "Anime title for episodes" : null, false);
+                DrawInputShell(g, titleRect, titleBox.Focused, TextInputs.FocusAmount(titleBox), titleBox.Text.Length == 0 ? "Anime title for episodes" : null, false);
         }
 
-        void DrawInputShell(Graphics g, Rectangle r, bool focused, string placeholder, bool searchIcon)
+        void DrawInputShell(Graphics g, Rectangle r, bool focused, float focusT, string placeholder, bool searchIcon)
         {
+            var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
             Theme.Fill(g, r, Theme.CardSoft, S(8));
-            Color border = focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-            Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), border, S(8), Math.Max(1, focused ? s * 1.4f : s));
+            Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+            Theme.Stroke(g, sr, border, S(8), Math.Max(1, s));
+            if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(8), focusT, s);
             int textX = r.X + S(12);
             if (searchIcon)
             {
                 float ix = r.X + S(12), iy = r.Y + r.Height / 2f - S(6);
-                using (var pen = new Pen(focused ? Theme.Accent : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var pen = new Pen(Motion.Lerp(Theme.Sub, Theme.Accent, focusT), Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
                     g.DrawEllipse(pen, ix, iy, S(9.5f), S(9.5f));
                     g.DrawLine(pen, ix + S(8.2f), iy + S(8.2f), ix + S(12), iy + S(12));

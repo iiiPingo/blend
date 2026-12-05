@@ -240,19 +240,21 @@ namespace Blend
 
             int cx = cardRect.X + S(16), cw = cardRect.Width - S(32);
             TextRenderer.DrawText(g, "Client ID", fLabel, new Rectangle(cx, cardRect.Y + S(14), cw, S(20)), Theme.Sub, Ux.L);
-            DrawInputShell(g, idRect, idBox.Focused, idBox.Text.Length == 0 ? "Paste your Client ID" : null);
+            DrawInputShell(g, idRect, idBox.Focused, TextInputs.FocusAmount(idBox), idBox.Text.Length == 0 ? "Paste your Client ID" : null);
 
             string pasteTitle = isAniList ? "Access token" : "Redirect URL";
             string pastePlaceholder = isAniList ? "Paste the token shown on AniList" : "Paste http://localhost/?code=... from your browser";
             TextRenderer.DrawText(g, pasteTitle, fLabel, new Rectangle(cx, openBtn.Bottom + S(12), cw, S(20)), Theme.Sub, Ux.L);
-            DrawInputShell(g, pasteRect, pasteBox.Focused, pasteBox.Text.Length == 0 ? pastePlaceholder : null);
+            DrawInputShell(g, pasteRect, pasteBox.Focused, TextInputs.FocusAmount(pasteBox), pasteBox.Text.Length == 0 ? pastePlaceholder : null);
         }
 
-        void DrawInputShell(Graphics g, Rectangle r, bool focused, string placeholder)
+        void DrawInputShell(Graphics g, Rectangle r, bool focused, float focusT, string placeholder)
         {
+            var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
             Theme.Fill(g, r, Theme.CardSoft, S(8));
-            Color border = focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-            Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), border, S(8), Math.Max(1, focused ? s * 1.4f : s));
+            Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+            Theme.Stroke(g, sr, border, S(8), Math.Max(1, s));
+            if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(8), focusT, s);
             if (placeholder != null && !focused)
                 TextRenderer.DrawText(g, placeholder, fSmall, new Rectangle(r.X + S(12), r.Y, r.Width - S(24), r.Height), Theme.Dim, Ux.L);
         }
@@ -939,9 +941,11 @@ namespace Blend
                     g.DrawLine(pen, linkRect.X, linkRect.Bottom - S(2), linkRect.X + lw, linkRect.Bottom - S(2));
             }
 
+            var idSr = new RectangleF(idRect.X + 0.5f, idRect.Y + 0.5f, idRect.Width - 1, idRect.Height - 1);
             Theme.Fill(g, idRect, Theme.CardSoft, S(8));
-            Color border = idBox.Focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-            Theme.Stroke(g, new RectangleF(idRect.X + 0.5f, idRect.Y + 0.5f, idRect.Width - 1, idRect.Height - 1), border, S(8), Math.Max(1, idBox.Focused ? s * 1.4f : s));
+            Theme.Stroke(g, idSr, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
+            float idFocusT = TextInputs.FocusAmount(idBox);
+            if (idFocusT > 0.01f) Theme.DrawFocusRing(g, idSr, S(8), idFocusT, s);
             if (idBox.Text.Length == 0 && !idBox.Focused)
                 TextRenderer.DrawText(g, "Paste your Discord Application ID", fSmall, new Rectangle(idRect.X + S(12), idRect.Y, idRect.Width - S(24), idRect.Height), Theme.Dim, Ux.L);
         }

@@ -39,6 +39,7 @@ namespace Blend
     class Toggle : MbControl
     {
         bool on;
+        float onT, hoverT, pressT, focusT;
         Font ownedFont, ownedHintFont;
         public event Action Changed;
         public string Hint = null;
@@ -65,15 +66,54 @@ namespace Blend
             BuildFonts();
             Height = S(28);
         }
-        public bool On { get => on; set { if (on != value) { on = value; Invalidate(); } } }
+        public bool On
+        {
+            get => on;
+            set
+            {
+                if (on == value) return;
+                on = value;
+                Motion.To(this, "on", onT, on ? 1f : 0f, Motion.PopupMs, v => { onT = v; Invalidate(); }, Motion.EaseInOut);
+            }
+        }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            Motion.To(this, "hover", hoverT, 1f, Motion.HoverMs, v => { hoverT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Motion.To(this, "hover", hoverT, 0f, Motion.HoverMs, v => { hoverT = v; Invalidate(); }, Motion.EaseOut);
+            Motion.To(this, "press", pressT, 0f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && Enabled)
+                Motion.To(this, "press", pressT, 1f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            Motion.To(this, "press", pressT, 0f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
         protected override void OnClick(EventArgs e) { base.OnClick(e); Focus(); if (!Enabled) return; On = !On; Changed?.Invoke(); }
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { On = !On; Changed?.Invoke(); e.Handled = true; }
         }
-        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Motion.To(this, "focus", focusT, 1f, Motion.HoverMs, v => { focusT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            Motion.To(this, "focus", focusT, 0f, Motion.HoverMs, v => { focusT = v; Invalidate(); }, Motion.EaseOut);
+        }
         protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -82,12 +122,45 @@ namespace Blend
             g.Clear(BackColor);
             int top = Hint != null ? S(2) : (Height - S(20)) / 2;
             var pill = new RectangleF(S(1), top, S(40), S(20));
-            if (on) Theme.Fill(g, pill, Enabled ? Theme.Accent : Theme.Dim, pill.Height / 2);
-            else Theme.Stroke(g, pill, Focused ? Theme.Text : Enabled ? Theme.Sub : Theme.Dim, pill.Height / 2, Math.Max(1, s));
-            float d = on ? S(14) : S(12);
-            float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
-            using (var b = new SolidBrush(on ? Theme.Ink : Enabled ? Theme.Sub : Theme.Dim))
-                g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+            float rad = pill.Height / 2f;
+
+            if (focusT > 0.01f && Enabled)
+                Theme.DrawFocusRing(g, pill, rad, focusT, s);
+
+            if (onT < 0.999f)
+            {
+                Color offBg = Enabled ? Motion.Lerp(Theme.CardSoft, Theme.CardHi, hoverT * 0.6f) : Theme.CardSoft;
+                if (pressT > 0.01f && Enabled) offBg = Motion.Lerp(offBg, Theme.CardPress, pressT);
+                Theme.Fill(g, pill, offBg, rad);
+                Color offEdge = Enabled ? Motion.Lerp(Theme.Sub, Theme.Text, Math.Max(hoverT * 0.4f, focusT)) : Theme.Dim;
+                Theme.Stroke(g, pill, offEdge, rad, Math.Max(1, s));
+            }
+            if (onT > 0.001f)
+            {
+                if (!Enabled)
+                {
+                    Theme.Fill(g, pill, Color.FromArgb((int)Math.Round(255 * onT), Theme.Dim), rad);
+                }
+                else if (onT >= 0.999f)
+                {
+                    Theme.FillAccent(g, pill, rad, hoverT, pressT, topHighlight: true);
+                }
+                else
+                {
+                    Color topC = Color.FromArgb((int)Math.Round(255 * onT), Motion.Lerp(Theme.AccentTop, Theme.AccentHoverTop, hoverT));
+                    Color botC = Color.FromArgb((int)Math.Round(255 * onT), Motion.Lerp(Theme.AccentBottom, Theme.AccentHoverBottom, hoverT));
+                    Theme.FillGradient(g, pill, topC, botC, rad);
+                    Theme.DrawTopHighlight(g, pill, rad, Color.FromArgb((int)Math.Round(Theme.TopHighlightAccent.A * onT), 255, 255, 255));
+                }
+            }
+
+            float d = Motion.Lerp(S(12), S(14), onT);
+            float offX = pill.X + S(4);
+            float onX = pill.Right - S(3) - d;
+            float kx = Motion.Lerp(offX, onX, onT);
+            Color knobCol = Enabled ? Motion.Lerp(Motion.Lerp(Theme.Sub, Theme.Text, hoverT * 0.4f), Theme.Ink, onT) : Theme.Dim;
+            g.FillEllipse(Theme.Brush(knobCol), kx, pill.Y + (pill.Height - d) / 2f, d, d);
+
             var tr = new Rectangle(S(52), (int)pill.Y - S(2), Width - S(52), S(24));
             TextRenderer.DrawText(g, Text, Font, tr, Enabled ? ForeColor : Theme.Dim, Ux.L);
             if (Hint != null)
@@ -96,7 +169,7 @@ namespace Blend
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { ownedFont?.Dispose(); ownedHintFont?.Dispose(); ownedFont = ownedHintFont = null; }
+            if (disposing) { Motion.Cancel(this); ownedFont?.Dispose(); ownedHintFont?.Dispose(); ownedFont = ownedHintFont = null; }
             base.Dispose(disposing);
         }
     }
@@ -104,7 +177,7 @@ namespace Blend
     class FlatBtn : MbControl
     {
         public bool Primary;
-        bool hover, down;
+        float hoverT, pressT, focusT;
         Font ownedFont;
         public FlatBtn(string text, float scale, bool primary = false) : base(scale)
         {
@@ -128,13 +201,39 @@ namespace Blend
             int tw = TextRenderer.MeasureText(Text ?? "", Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
             Size = new Size(Math.Max(S(minWidth), tw + S(padX)), S(34));
         }
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = down = false; Invalidate(); }
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); down = true; Invalidate(); }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); down = false; Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            Motion.To(this, "hover", hoverT, 1f, Motion.HoverMs, v => { hoverT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Motion.To(this, "hover", hoverT, 0f, Motion.HoverMs, v => { hoverT = v; Invalidate(); }, Motion.EaseOut);
+            Motion.To(this, "press", pressT, 0f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && Enabled)
+                Motion.To(this, "press", pressT, 1f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            Motion.To(this, "press", pressT, 0f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
         protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) OnClick(EventArgs.Empty); }
-        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Motion.To(this, "focus", focusT, 1f, Motion.HoverMs, v => { focusT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            Motion.To(this, "focus", focusT, 0f, Motion.HoverMs, v => { focusT = v; Invalidate(); }, Motion.EaseOut);
+        }
         protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -143,25 +242,40 @@ namespace Blend
             g.Clear(BackColor);
             var r = new Rectangle(0, 0, Width - 1, Height - 1);
             var sr = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
-            Color bg, fg;
-            if (!Enabled) { bg = Theme.CardSoft; fg = Theme.Dim; }
-            else if (Primary) { bg = hover ? Theme.AccentHover : Theme.Accent; fg = Theme.Ink; }
-            else { bg = down ? Theme.CardHover : hover ? Theme.CardHi : Theme.Card; fg = Theme.Text; }
-            Theme.Fill(g, r, bg, S(7));
-            if (!Primary || !Enabled)
+            float rad = S(7);
+            Color fg;
+            if (!Enabled)
             {
-                Color edge = Focused && Enabled ? Theme.Accent : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-                Theme.Stroke(g, sr, edge, S(7), Math.Max(1, s));
+                fg = Theme.Dim;
+                Theme.Fill(g, r, Theme.CardSoft, rad);
+                Color edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                Theme.Stroke(g, sr, edge, rad, Math.Max(1, s));
             }
-            else if (Focused && Enabled)
+            else if (Primary)
             {
-                Theme.Stroke(g, sr, Theme.Text, S(7), Math.Max(1, s));
+                fg = Theme.Ink;
+                Theme.FillAccent(g, r, rad, hoverT, pressT, topHighlight: true);
+                if (focusT > 0.01f)
+                    Theme.Stroke(g, sr, Color.FromArgb((int)Math.Round(220 * focusT), Theme.Text), rad, Math.Max(1, s));
+            }
+            else
+            {
+                fg = Theme.Text;
+                Color bg = Motion.Lerp(Theme.Card, Theme.CardHi, hoverT);
+                if (pressT > 0.001f) bg = Motion.Lerp(bg, Theme.CardPress, pressT);
+                Theme.Fill(g, r, bg, rad);
+                Theme.DrawTopHighlight(g, r, rad);
+                Color baseEdge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                Color edge = Motion.Lerp(baseEdge, Theme.BorderHover, hoverT);
+                Theme.Stroke(g, sr, edge, rad, Math.Max(1, s));
+                if (focusT > 0.01f)
+                    Theme.DrawFocusRing(g, sr, rad, focusT, s);
             }
             TextRenderer.DrawText(g, Text, Font, r, fg, Ux.C);
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { ownedFont?.Dispose(); ownedFont = null; }
+            if (disposing) { Motion.Cancel(this); ownedFont?.Dispose(); ownedFont = null; }
             base.Dispose(disposing);
         }
     }
@@ -189,9 +303,9 @@ namespace Blend
 
         public void Wheel(int delta, float pixelsPerNotch)
         {
-            if (Math.Abs(delta) < 120)
+            if (Math.Abs(delta) < 120 || !Motion.AnimationsEnabled)
             {
-                // touchpad: tiny steps that already arrive smoothly, so follow them 1:1 (a glide only lags)
+                // touchpad or reduced motion: follow 1:1 with no glide
                 timer.Stop();
                 target = pos = from = Clamp(pos - delta * pixelsPerNotch / 120f);
                 owner.Invalidate();
@@ -209,6 +323,7 @@ namespace Blend
         public Func<float, int> S = v => (int)Math.Round(v);
         public Func<int> TopInset = () => 0;
         bool drag, barHover;
+        float barHoverT;
         int grab;
         public bool Dragging => drag;
         int BarTop => Math.Max(0, TopInset());
@@ -216,6 +331,15 @@ namespace Blend
         int ContentH => Math.Max(0, max()) + BarH;
         bool HasBar => max() > 0;
         Rectangle Zone => new Rectangle(owner.Width - S(12), BarTop, S(12), BarH);
+
+        void AnimateBarHover(bool big)
+        {
+            Motion.To(this, "bar", barHoverT, big ? 1f : 0f, Motion.HoverMs, v =>
+            {
+                barHoverT = v;
+                if (!owner.IsDisposed) owner.Invalidate();
+            }, Motion.EaseOut);
+        }
 
         Rectangle Thumb()
         {
@@ -228,9 +352,10 @@ namespace Blend
         {
             if (!HasBar) return;
             var t = Thumb();
-            bool big = drag || barHover;   // a little wider under the mouse, like Windows 11
-            int w = big ? S(6) : S(3);
-            Theme.Fill(g, new Rectangle(owner.Width - S(2) - w, t.Y, w, t.Height), big ? Theme.Sub : Theme.Border, w / 2f);
+            float k = drag ? 1f : barHoverT;
+            float w = Motion.Lerp(S(3), S(6), k);
+            Color c = Motion.Lerp(Theme.Border, Theme.Sub, k);
+            Theme.Fill(g, new RectangleF(owner.Width - S(2) - w, t.Y, w, t.Height), c, w / 2f);
         }
 
         void DragTo(int y)
@@ -251,6 +376,7 @@ namespace Blend
             grab = t.Contains(e.Location) ? e.Y - t.Y : t.Height / 2;   // a click on the track centres the thumb there
             drag = true;
             owner.Capture = true;
+            AnimateBarHover(true);
             DragTo(e.Y);
             return true;
         }
@@ -259,7 +385,7 @@ namespace Blend
         {
             if (drag) { DragTo(e.Y); return true; }
             bool on = HasBar && Zone.Contains(e.Location);
-            if (on != barHover) { barHover = on; owner.Invalidate(); }
+            if (on != barHover) { barHover = on; AnimateBarHover(on); }
             return on;
         }
 
@@ -269,12 +395,12 @@ namespace Blend
             drag = false;
             owner.Capture = false;
             barHover = HasBar && Zone.Contains(e.Location);
-            owner.Invalidate();
+            AnimateBarHover(barHover);
             return true;
         }
 
-        public void Leave() { if (barHover && !drag) { barHover = false; owner.Invalidate(); } }
-        public void CaptureLost() { if (drag && !owner.Capture) { drag = false; owner.Invalidate(); } }
+        public void Leave() { if (barHover && !drag) { barHover = false; AnimateBarHover(false); } }
+        public void CaptureLost() { if (drag && !owner.Capture) { drag = false; AnimateBarHover(barHover); } }
 
         // keep inside the content after a resize or a list change
         public void Fit()
@@ -294,7 +420,7 @@ namespace Blend
             owner.Update();
         }
 
-        public void Dispose() { timer.Dispose(); }
+        public void Dispose() { Motion.Cancel(this); timer.Dispose(); }
     }
 
     // Custom-drawn dropdown button that opens Blend's dark/OLED PopupMenu (replaces native white ComboBox).
@@ -302,7 +428,7 @@ namespace Blend
     {
         readonly string triggerId;
         Font ownedFont;
-        bool hover, down;
+        float hoverT, pressT, focusT;
         string[] labels = new string[0];
         int selectedIndex = -1;
         public event EventHandler SelectedIndexChanged;
@@ -367,20 +493,40 @@ namespace Blend
             new PopupMenu(s, rows, 10, Math.Max(Width, S(120))).OpenAt(this, ClientRectangle, triggerId);
         }
 
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = down = false; Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            Motion.To(this, "hover", hoverT, 1f, Motion.HoverMs, v => { hoverT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Motion.To(this, "hover", hoverT, 0f, Motion.HoverMs, v => { hoverT = v; Invalidate(); }, Motion.EaseOut);
+            Motion.To(this, "press", pressT, 0f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             Focus();
-            down = true;
-            Invalidate();
+            Motion.To(this, "press", pressT, 1f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
             OpenMenu();
         }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); down = false; Invalidate(); }
-        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            Motion.To(this, "press", pressT, 0f, Motion.PressMs, v => { pressT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Motion.To(this, "focus", focusT, 1f, Motion.HoverMs, v => { focusT = v; Invalidate(); }, Motion.EaseOut);
+        }
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            Motion.To(this, "focus", focusT, 0f, Motion.HoverMs, v => { focusT = v; Invalidate(); }, Motion.EaseOut);
+        }
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
@@ -394,23 +540,29 @@ namespace Blend
             g.Clear(Parent?.BackColor ?? Theme.Bg);
             var r = new Rectangle(0, 0, Width - 1, Height - 1);
             var sr = new RectangleF(0.5f, 0.5f, Math.Max(1f, Width - 1.5f), Math.Max(1f, Height - 1.5f));
-            Color bg = !Enabled ? Theme.CardSoft : down ? Theme.CardHover : hover ? Theme.CardHi : Theme.Card;
-            Theme.Fill(g, r, bg, S(8));
-            Color edge = Focused ? Theme.Accent : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-            Theme.Stroke(g, sr, edge, S(8), Math.Max(1, s));
+            float rad = S(8);
+            Color bg = !Enabled ? Theme.CardSoft : Motion.Lerp(Theme.Card, Theme.CardHi, hoverT);
+            if (Enabled && pressT > 0.001f) bg = Motion.Lerp(bg, Theme.CardPress, pressT);
+            Theme.Fill(g, r, bg, rad);
+            if (Enabled) Theme.DrawTopHighlight(g, r, rad);
+            Color baseEdge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+            Color edge = Enabled ? Motion.Lerp(baseEdge, Theme.BorderHover, hoverT) : baseEdge;
+            Theme.Stroke(g, sr, edge, rad, Math.Max(1, s));
+            if (Enabled && focusT > 0.01f)
+                Theme.DrawFocusRing(g, sr, rad, focusT, s);
             string text = selectedIndex >= 0 && selectedIndex < labels.Length ? labels[selectedIndex] : "";
             var tr = new Rectangle(S(11), 0, Math.Max(0, Width - S(30)), Height);
             TextRenderer.DrawText(g, text, Font, tr, Enabled ? Theme.Text : Theme.Dim, Ux.L);
             // small downward chevron
             float cx = Width - S(13), cy = Height / 2f;
             float cw = S(3.5f), ch = S(2f);
-            using (var pen = new Pen(Enabled ? Theme.Sub : Theme.Dim, Math.Max(1.3f, 1.3f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var pen = new Pen(Enabled ? Motion.Lerp(Theme.Sub, Theme.Text, hoverT * 0.5f) : Theme.Dim, Math.Max(1.3f, 1.3f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 g.DrawLines(pen, new[] { new PointF(cx - cw, cy - ch), new PointF(cx, cy + ch), new PointF(cx + cw, cy - ch) });
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { ownedFont?.Dispose(); ownedFont = null; }
+            if (disposing) { Motion.Cancel(this); ownedFont?.Dispose(); ownedFont = null; }
             base.Dispose(disposing);
         }
     }
@@ -527,6 +679,7 @@ namespace Blend
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Bg);
             Theme.Fill(g, cardRect, Theme.Card, S(10));
+            Theme.DrawTopHighlight(g, cardRect, S(10));
             Theme.Stroke(g, new RectangleF(cardRect.X + 0.5f, cardRect.Y + 0.5f, cardRect.Width - 1, cardRect.Height - 1),
                 Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10), Math.Max(1, s));
             TextRenderer.DrawText(g, bodyText, fBody, bodyRect, Theme.Text, BodyFlags);

@@ -1385,12 +1385,16 @@ namespace Blend
             void DrawSearchBar(Graphics g, Rectangle r, TextBox box, string placeholder, string clearKey)
             {
                 bool focused = box.Focused;
+                float focusT = TextInputs.FocusAmount(box);
+                var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
                 Theme.Fill(g, r, Theme.Card, S(9));
-                Color edge = focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-                Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), edge, S(9), Math.Max(1, focused ? s * 1.4f : s));
+                Theme.DrawTopHighlight(g, r, S(9));
+                Color edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                Theme.Stroke(g, sr, edge, S(9), Math.Max(1, s));
+                if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(9), focusT, s);
 
                 float ix = r.X + S(12), iy = r.Y + r.Height / 2f - S(6);
-                using (var pen = new Pen(focused ? Theme.Accent : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var pen = new Pen(Motion.Lerp(Theme.Sub, Theme.Accent, focusT), Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
                     g.DrawEllipse(pen, ix, iy, S(9.5f), S(9.5f));
                     g.DrawLine(pen, ix + S(8.2f), iy + S(8.2f), ix + S(12), iy + S(12));
@@ -1560,10 +1564,11 @@ namespace Blend
                 TextRenderer.DrawText(g, "Paste a Stremio addon manifest URL to stream movies and series.", fSmall,
                     new Rectangle(c.X + pad, c.Y + S(46), c.Width - pad * 2, S(20)), Theme.Sub, SingleClipL);
 
+                var addonSr = new RectangleF(addonInputRect.X + 0.5f, addonInputRect.Y + 0.5f, addonInputRect.Width - 1, addonInputRect.Height - 1);
                 Theme.Fill(g, addonInputRect, Theme.CardSoft, S(8));
-                Color edge = addonBox.Focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-                Theme.Stroke(g, new RectangleF(addonInputRect.X + 0.5f, addonInputRect.Y + 0.5f, addonInputRect.Width - 1, addonInputRect.Height - 1),
-                    edge, S(8), Math.Max(1, addonBox.Focused ? s * 1.4f : s));
+                Theme.Stroke(g, addonSr, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
+                float addonFocusT = TextInputs.FocusAmount(addonBox);
+                if (addonFocusT > 0.01f) Theme.DrawFocusRing(g, addonSr, S(8), addonFocusT, s);
 
                 if (string.IsNullOrEmpty(addonBox.Text) && !addonBox.Focused)
                     TextRenderer.DrawText(g, "https://.../manifest.json or stremio://...", fBody,
@@ -1952,10 +1957,11 @@ namespace Blend
                 TextRenderer.DrawText(g, "Paste a magnet link or .torrent URL", fBody,
                     new Rectangle(card.X + S(16), card.Y + S(14), card.Width - S(32), S(22)), Theme.Sub, SingleClipL);
 
+                var magnetSr = new RectangleF(magnetInputRect.X + 0.5f, magnetInputRect.Y + 0.5f, magnetInputRect.Width - 1, magnetInputRect.Height - 1);
                 Theme.Fill(g, magnetInputRect, Theme.CardSoft, S(8));
-                Color edge = magnetBox.Focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-                Theme.Stroke(g, new RectangleF(magnetInputRect.X + 0.5f, magnetInputRect.Y + 0.5f, magnetInputRect.Width - 1, magnetInputRect.Height - 1),
-                    edge, S(8), Math.Max(1, magnetBox.Focused ? s * 1.4f : s));
+                Theme.Stroke(g, magnetSr, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
+                float magnetFocusT = TextInputs.FocusAmount(magnetBox);
+                if (magnetFocusT > 0.01f) Theme.DrawFocusRing(g, magnetSr, S(8), magnetFocusT, s);
 
                 if (string.IsNullOrEmpty(magnetBox.Text) && !magnetBox.Focused)
                     TextRenderer.DrawText(g, "magnet:?xt=urn:btih:...", fBody,

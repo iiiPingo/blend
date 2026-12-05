@@ -12,6 +12,13 @@ namespace Blend
         const int WM_CHAR = 0x0102;
         static readonly ConditionalWeakTable<TextBox, DelCharFilter> Attached = new ConditionalWeakTable<TextBox, DelCharFilter>();
 
+        public static float FocusAmount(TextBox box)
+        {
+            if (box == null) return 0f;
+            if (Attached.TryGetValue(box, out var filter)) return filter.FocusT;
+            return box.Focused ? 1f : 0f;
+        }
+
         public static TextBox Enhance(TextBox box)
         {
             if (box == null) return null;
@@ -22,7 +29,21 @@ namespace Blend
 
             box.KeyDown += OnKeyDown;
             box.KeyPress += OnKeyPress;
+            box.GotFocus += OnFocusChanged;
+            box.LostFocus += OnFocusChanged;
             return box;
+        }
+
+        static void OnFocusChanged(object sender, EventArgs e)
+        {
+            if (!(sender is TextBox box) || !Attached.TryGetValue(box, out var filter)) return;
+            float target = box.Focused ? 1f : 0f;
+            Motion.To(box, "focus", filter.FocusT, target, Motion.HoverMs, v =>
+            {
+                filter.FocusT = v;
+                var p = box.Parent;
+                if (p != null && !p.IsDisposed) p.Invalidate();
+            }, Motion.EaseOut);
         }
 
         static void OnKeyDown(object sender, KeyEventArgs e)
@@ -122,10 +143,12 @@ namespace Blend
         sealed class DelCharFilter : NativeWindow
         {
             readonly TextBox box;
+            public float FocusT;
 
             public DelCharFilter(TextBox target)
             {
                 box = target;
+                FocusT = target.Focused ? 1f : 0f;
                 box.HandleCreated += OnHandleCreated;
                 box.HandleDestroyed += OnHandleDestroyed;
                 box.Disposed += OnDisposed;
@@ -145,6 +168,7 @@ namespace Blend
 
             void OnDisposed(object sender, EventArgs e)
             {
+                Motion.Cancel(box);
                 box.HandleCreated -= OnHandleCreated;
                 box.HandleDestroyed -= OnHandleDestroyed;
                 box.Disposed -= OnDisposed;

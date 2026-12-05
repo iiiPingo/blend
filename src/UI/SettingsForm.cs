@@ -932,14 +932,18 @@ namespace Blend
             void DrawSearchBar(Graphics g)
             {
                 bool focused = searchBox.Focused;
+                float focusT = TextInputs.FocusAmount(searchBox);
                 bool hasText = !string.IsNullOrEmpty(searchQuery);
+                var sr = new RectangleF(searchRect.X + 0.5f, searchRect.Y + 0.5f, searchRect.Width - 1, searchRect.Height - 1);
                 Theme.Fill(g, searchRect, Theme.Card, S(9));
-                Color border = focused ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-                Theme.Stroke(g, new RectangleF(searchRect.X + 0.5f, searchRect.Y + 0.5f, searchRect.Width - 1, searchRect.Height - 1), border, S(9), Math.Max(1, focused ? s * 1.4f : s));
+                Theme.DrawTopHighlight(g, searchRect, S(9));
+                Color baseEdge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                Theme.Stroke(g, sr, baseEdge, S(9), Math.Max(1, s));
+                if (focusT > 0.01f) Theme.DrawFocusRing(g, sr, S(9), focusT, s);
 
                 // vector magnifying glass icon
                 float ix = searchRect.X + S(12), iy = searchRect.Y + searchRect.Height / 2f - S(6);
-                using (var pen = new Pen(focused ? Theme.Accent : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var pen = new Pen(Motion.Lerp(Theme.Sub, Theme.Accent, focusT), Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
                     g.DrawEllipse(pen, ix, iy, S(9.5f), S(9.5f));
                     g.DrawLine(pen, ix + S(8.2f), iy + S(8.2f), ix + S(12), iy + S(12));
