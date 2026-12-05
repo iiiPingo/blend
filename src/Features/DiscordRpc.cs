@@ -3,11 +3,23 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
+using System.Linq;
 using System.Text;
 using System.Threading;
 
 namespace Blend
 {
+    // what Blend wants Discord to show: the Crunchyroll-style card (round 2 item 2)
+    sealed class DiscordCard
+    {
+        public bool Active;
+        public string Title, EpisodeTitle, Cover, AnimePage;
+        public int? Season, Episode;
+        public bool Paused;
+        public double Position, Duration, Speed = 1;
+        public long CapturedUtcSec;
+    }
+
     // Talks to the local Discord desktop app over its named pipe (\\.\pipe\discord-ipc-0..9) with zero packages.
     // Runs entirely on one background thread, updates at most once every 15s when state changes, retries quietly
     // every 30s if Discord isn't running, never sends the file path, and never blocks or crashes the UI.
@@ -26,31 +38,24 @@ namespace Blend
         public const int MinUpdateIntervalMs = 15000;
         public const int ReconnectDelayMs = 30000;
 
-        sealed class WantState
-        {
-            public bool Active;
-            public string Title;
-            public int? Episode;
-            public bool Paused;
-            public double Position;
-            public long CapturedUtcSec;
-        }
-
         readonly object gate = new object();
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         readonly Thread worker;
         volatile bool disposed;
         volatile bool enabled;
         volatile string clientId = ClientId;
-        WantState desired = new WantState();
+        DiscordCard desired = new DiscordCard();
+        public DiscordCard WantedForTest { get { lock (gate) return desired; } }
 
         // Last sent state for change & rate-limit tracking
         string lastSentSig;
         bool lastSentActive;
         long lastSendTickMs = -MinUpdateIntervalMs;
 
-        public DiscordRpc()
+        // connect: false keeps it off the pipe (tests read WantedForTest instead)
+        public DiscordRpc(bool connect = true)
         {
+            if (!connect) return;
             worker = new Thread(Loop) { IsBackground = true, Name = "BlendDiscordRpc" };
             worker.Start();
         }
@@ -73,7 +78,9 @@ namespace Blend
             else wake.Set();
         }
 
-        public void Update(string filePath, string mediaTitle, bool hasFile, bool paused, double positionSec)
+        // anime: the shared match (feature 1), when there is a confident one; posterOn: send its AniList cover as the picture
+        public void Update(string filePath, string mediaTitle, bool hasFile, bool paused, double positionSec, JikanCandidate anime = null, bool posterOn = false,
+            double duration = 0, double speed = 1, string episodeTitle = null, string linkSite = null)
         {
             if (disposed || !enabled || string.IsNullOrWhiteSpace(clientId)) return;
             if (!hasFile || string.IsNullOrEmpty(filePath)) { Clear(); return; }
@@ -83,16 +90,26 @@ namespace Blend
                 ? parsed.Title
                 : !string.IsNullOrWhiteSpace(mediaTitle) ? CleanTitle(mediaTitle) : Path.GetFileNameWithoutExtension(filePath);
             if (string.IsNullOrWhiteSpace(title)) title = "Watching a video";
+            if (anime != null && !string.IsNullOrWhiteSpace(anime.Name)) title = anime.Name;
+            string cover = posterOn ? PosterUrl(anime?.CoverUrl) : null;
 
+            int? season = parsed.Season;
+            if (!season.HasValue && anime != null) AniSkipService.SplitSeason(anime.Name, out season, out _);
             lock (gate)
             {
-                desired = new WantState
+                desired = new DiscordCard
                 {
                     Active = true,
                     Title = title,
+                    EpisodeTitle = string.IsNullOrWhiteSpace(episodeTitle) ? null : episodeTitle.Trim(),
+                    Season = season,
                     Episode = parsed.Episode,
+                    Cover = cover,
                     Paused = paused,
                     Position = Math.Max(0, positionSec),
+                    Duration = Math.Max(0, duration),
+                    Speed = speed > 0 ? speed : 1,
+                    AnimePage = AnimePage(anime, linkSite),
                     CapturedUtcSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 };
             }
@@ -101,14 +118,14 @@ namespace Blend
 
         public void Clear()
         {
-            lock (gate) desired = new WantState { Active = false };
+            lock (gate) desired = new DiscordCard { Active = false };
             wake.Set();
         }
 
         static string CleanTitle(string s)
         {
             // Never leak a path or drive letter even if media-title fell back to one
-            if (s.IndexOf('\\') >= 0 || s.IndexOf('/') >= 0) s = Path.GetFileNameWithoutExtension(s);
+            if (s.IndexOf('\\') >= 0 || s.IndexOf('/') >= 0 || FolderList.IsVideo(s ?? "")) s = Path.GetFileNameWithoutExtension(s);
             return (s ?? "").Trim();
         }
 
@@ -161,21 +178,83 @@ namespace Blend
         public static string BuildHandshakeJson(string clientId) =>
             "{\"v\":1,\"client_id\":\"" + JsonEsc(clientId) + "\"}";
 
-        public static string BuildActivityJson(int pid, string title, int? episode, bool paused, double positionSec, long utcNowSec, string nonce)
+        // only a plain https image link goes to Discord; anything else falls back to the Blend logo
+        // AniList's "large" cover (230 wide, saved with folders matched before) has the same poster at 460 wide under /cover/large/
+        public static string PosterUrl(string url) =>
+            !string.IsNullOrWhiteSpace(url) && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && url.Length <= 256 && url.IndexOf('"') < 0
+                ? (url.StartsWith("https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/", StringComparison.Ordinal) ? url.Replace("/cover/medium/", "/cover/large/") : url)
+                : null;
+
+        // button 1, always there: the Minibar launcher's download page
+        public const string MinibarLabel = "Get Minibar", MinibarUrl = "https://iiipingo.dev/";
+
+        // what Discord did with an update, from its reply: "accepted, buttons: ..." or "refused: code message"
+        public static string ReplySummary(string json)
         {
-            string details = JsonEsc(title ?? "Watching");
-            string state = paused ? "Paused" : (episode.HasValue && episode.Value > 0 ? "Episode " + episode.Value.ToString(CultureInfo.InvariantCulture) : null);
+            try
+            {
+                var o = MiniJson.Parse(json) as System.Collections.Generic.Dictionary<string, object>;
+                var data = MiniJson.Obj(o, "data");
+                if (MiniJson.Str(o, "evt") == "ERROR" || data != null && data.ContainsKey("code") && !data.ContainsKey("type"))
+                    return "refused: " + MiniJson.Num(data, "code").ToString(CultureInfo.InvariantCulture) + " " + MiniJson.Str(data, "message");
+                var b = data != null && data.TryGetValue("buttons", out var v) ? v as System.Collections.Generic.List<object> : null;
+                return b != null && b.Count > 0 ? "accepted, buttons: " + string.Join(", ", b.Select(x => x as string)) : "accepted, no buttons";
+            }
+            catch { return "unreadable reply"; }
+        }
+
+        // the anime's page on the chosen site, else the other site; null for None or when the anime isn't known for sure
+        public static string AnimePage(JikanCandidate anime, string site)
+        {
+            if (anime == null || site == "none") return null;
+            string mal = anime.MalId > 0 ? "https://myanimelist.net/anime/" + anime.MalId.ToString(CultureInfo.InvariantCulture) : null;
+            string al = anime.AniListId > 0 ? "https://anilist.co/anime/" + anime.AniListId.ToString(CultureInfo.InvariantCulture) : null;
+            return site == "mal" ? mal ?? al : al ?? mal;
+        }
+
+        // "S1E1", or "Ep 5" when the season is unknown
+        public static string SeasonEpisode(int? season, int? episode) =>
+            !(episode > 0) ? null : season > 0 ? "S" + season.Value.ToString(CultureInfo.InvariantCulture) + "E" + episode.Value.ToString(CultureInfo.InvariantCulture) : "Ep " + episode.Value.ToString(CultureInfo.InvariantCulture);
+
+        public static string Clock(double sec)
+        {
+            var t = TimeSpan.FromSeconds(Math.Max(0, Math.Floor(sec)));
+            return t.TotalHours >= 1 ? ((int)t.TotalHours).ToString(CultureInfo.InvariantCulture) + t.ToString(@"\:mm\:ss", CultureInfo.InvariantCulture) : t.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
+        }
+
+        public static string BuildActivityJson(int pid, string title, int? episode, bool paused, double positionSec, long utcNowSec, string nonce, string coverUrl = null) =>
+            BuildActivityJson(pid, new DiscordCard { Title = title, Episode = episode, Paused = paused, Position = positionSec, Cover = coverUrl }, utcNowSec, nonce);
+
+        // line 1 the anime, line 2 the episode title (or the paused spot), line 3 (the picture's text) S1E1.
+        // Playing sends start and end so Discord draws the bar; paused sends neither, since Discord can't pause a bar.
+        public static string BuildActivityJson(int pid, DiscordCard c, long utcNowSec, string nonce)
+        {
+            string details = JsonEsc(string.IsNullOrWhiteSpace(c.Title) ? "Watching" : c.Title);
+            string se = SeasonEpisode(c.Season, c.Episode);
+            string state = c.Paused
+                ? "Paused at " + Clock(c.Position) + (c.Duration > 0 ? " / " + Clock(c.Duration) : "")
+                : c.EpisodeTitle ?? (c.Episode > 0 ? "Episode " + c.Episode.Value.ToString(CultureInfo.InvariantCulture) : null);
             var sb = new StringBuilder();
             sb.Append("{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":").Append(pid.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"activity\":{\"type\":").Append(ActivityTypeWatching);
             sb.Append(",\"details\":\"").Append(details).Append('"');
             if (state != null) sb.Append(",\"state\":\"").Append(JsonEsc(state)).Append('"');
-            if (!paused)
+            if (!c.Paused)
             {
-                long start = Math.Max(0, utcNowSec - (long)Math.Floor(Math.Max(0, positionSec)));
-                sb.Append(",\"timestamps\":{\"start\":").Append(start.ToString(CultureInfo.InvariantCulture)).Append('}');
+                long start = Math.Max(0, utcNowSec - (long)Math.Floor(Math.Max(0, c.Position)));
+                sb.Append(",\"timestamps\":{\"start\":").Append(start.ToString(CultureInfo.InvariantCulture));
+                if (c.Duration > 0) sb.Append(",\"end\":").Append((start + (long)Math.Round(c.Duration)).ToString(CultureInfo.InvariantCulture));
+                sb.Append('}');
             }
-            sb.Append(",\"assets\":{\"large_image\":\"").Append(LargeImageKey).Append("\",\"large_text\":\"Blend\"}");
+            // at most 2 buttons, labels up to 32 characters, https links: Discord drops the whole list otherwise
+            sb.Append(",\"buttons\":[{\"label\":\"").Append(MinibarLabel).Append("\",\"url\":\"").Append(MinibarUrl).Append("\"}");
+            if (c.AnimePage != null && c.AnimePage.StartsWith("https://", StringComparison.Ordinal))
+                sb.Append(",{\"label\":\"").Append(c.AnimePage.Contains("myanimelist") ? "View on MyAnimeList" : "View on AniList").Append("\",\"url\":\"").Append(JsonEsc(c.AnimePage)).Append("\"}");
+            sb.Append(']');
+            if (PosterUrl(c.Cover) is string poster)
+                sb.Append(",\"assets\":{\"large_image\":\"").Append(JsonEsc(poster)).Append("\",\"large_text\":\"").Append(se != null ? JsonEsc(se) : details)
+                  .Append("\",\"small_image\":\"").Append(LargeImageKey).Append("\",\"small_text\":\"Blend\"}");
+            else sb.Append(",\"assets\":{\"large_image\":\"").Append(LargeImageKey).Append("\",\"large_text\":\"").Append(se != null ? JsonEsc(se) : "Blend").Append("\"}");
             sb.Append("}},\"nonce\":\"").Append(JsonEsc(nonce ?? "1")).Append("\"}");
             return sb.ToString();
         }
@@ -184,21 +263,35 @@ namespace Blend
             "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + pid.ToString(CultureInfo.InvariantCulture) +
             ",\"activity\":null},\"nonce\":\"" + JsonEsc(nonce ?? "1") + "\"}";
 
-        public static string StateSignature(bool active, string title, int? episode, bool paused, double positionSec, long utcNowSec)
+        public static string StateSignature(bool active, string title, int? episode, bool paused, double positionSec, long utcNowSec) =>
+            Signature(new DiscordCard { Active = active, Title = title, Episode = episode, Paused = paused, Position = positionSec }, utcNowSec);
+
+        // what the card shows; when it changes, Blend sends an update. The first part (mode, title, episode) changing is urgent.
+        public static string Signature(DiscordCard c, long utcNowSec)
         {
-            if (!active) return "OFF";
-            if (paused) return "P|" + title + "|" + (episode?.ToString(CultureInfo.InvariantCulture) ?? "");
-            // Bucket start timestamp to 5s so tiny playback jitter doesn't count as a state change
-            long startBucket = (utcNowSec - (long)Math.Floor(Math.Max(0, positionSec))) / 5;
-            return "A|" + title + "|" + (episode?.ToString(CultureInfo.InvariantCulture) ?? "") + "|" + startBucket;
+            if (!c.Active) return "OFF";
+            string head = (c.Paused ? "P" : "A") + "|" + c.Title + "|" + (c.Episode?.ToString(CultureInfo.InvariantCulture) ?? "");
+            string tail = "|" + c.EpisodeTitle + "|" + c.Season + "|" + c.Cover + "|" + c.AnimePage + "|" + Math.Round(c.Duration);
+            // paused: the spot as text, so a long pause never counts up
+            if (c.Paused) return head + "|" + Math.Floor(c.Position).ToString(CultureInfo.InvariantCulture) + tail;
+            // playing: the bar's start, bucketed to 5 s so playback jitter isn't a change; a seek or a speed change moves it
+            long startBucket = (utcNowSec - (long)Math.Floor(Math.Max(0, c.Position))) / 5;
+            return head + "|" + startBucket + "|x" + Math.Round(c.Speed, 2).ToString(CultureInfo.InvariantCulture) + tail;
         }
+
+        public const int UrgentIntervalMs = 4000;   // Discord takes about 5 updates per 20 s
 
         public static bool ShouldSend(string prevSig, string nextSig, bool nextActive, long nowMs, long lastSentMs)
         {
             if (string.Equals(prevSig, nextSig, StringComparison.Ordinal)) return false;
             if (!nextActive) return true; // clearing status sends right away
-            return nowMs - lastSentMs >= MinUpdateIntervalMs;
+            // pause, resume, a new episode or a speed change: soon; anything else at most every 15 s
+            bool urgent = prevSig == null || Head(prevSig) != Head(nextSig) || Speed(prevSig) != Speed(nextSig);
+            return nowMs - lastSentMs >= (urgent ? UrgentIntervalMs : MinUpdateIntervalMs);
         }
+
+        static string Head(string sig) { var p = sig.Split('|'); return p.Length >= 3 ? p[0] + "|" + p[1] + "|" + p[2] : sig; }
+        static string Speed(string sig) => sig.Split('|').FirstOrDefault(x => x.StartsWith("x")) ?? "";
 
         // ---------------------------------------------------------------- single background IPC loop
         void Loop()
@@ -208,12 +301,13 @@ namespace Blend
             var sw = Stopwatch.StartNew();
             int pid = Process.GetCurrentProcess().Id;
             long nextConnectTryMs = 0;
+            bool connectFailLogged = false;
 
             try
             {
                 while (!disposed)
                 {
-                    WantState want;
+                    DiscordCard want;
                     lock (gate) want = desired;
                     string curId = clientId;
 
@@ -252,28 +346,34 @@ namespace Blend
                         pipe = TryConnect(curId);
                         if (pipe == null)
                         {
+                            if (!connectFailLogged) { Log.Note("discord status: Discord isn't running or refused the connection; retrying every 30 s"); connectFailLogged = true; }
                             nextConnectTryMs = sw.ElapsedMilliseconds + ReconnectDelayMs;
                             wake.WaitOne(1000);
                             continue;
                         }
                         connectedClientId = curId;
+                        connectFailLogged = false;
+                        Log.Note("discord status: connected to Discord");
                         lastSentSig = null;
                         lastSentActive = false;
                     }
 
                     long tick = sw.ElapsedMilliseconds;
-                    string sig = StateSignature(want.Active, want.Title, want.Episode, want.Paused, want.Position, want.CapturedUtcSec);
+                    string sig = Signature(want, want.CapturedUtcSec);
                     if (ShouldSend(lastSentSig, sig, want.Active, tick, lastSendTickMs))
                     {
                         string payload = want.Active
-                            ? BuildActivityJson(pid, want.Title, want.Episode, want.Paused, want.Position, want.CapturedUtcSec, Guid.NewGuid().ToString("N"))
+                            ? BuildActivityJson(pid, want, want.CapturedUtcSec, Guid.NewGuid().ToString("N"))
                             : BuildClearJson(pid, Guid.NewGuid().ToString("N"));
                         if (TrySendFrame(pipe, OpFrame, payload))
                         {
                             lastSentSig = sig;
                             lastSentActive = want.Active;
                             lastSendTickMs = tick;
-                            DrainIncoming(pipe);
+                            Log.Note("discord status: sent " + (want.Active ? (want.Paused ? "paused" : "playing with the bar") + ", " + want.Title + " / " + (want.EpisodeTitle ?? "-") + " / " +
+                                (SeasonEpisode(want.Season, want.Episode) ?? "-") + ", buttons: " + MinibarLabel + (want.AnimePage != null ? " + " + want.AnimePage : "") + "; payload = " + payload : "clear"));
+                            string reply = DrainIncoming(pipe);
+                            if (want.Active) Log.Note("discord reply: " + (reply != null ? ReplySummary(reply) : "none read"));
                         }
                         else
                         {
@@ -354,15 +454,17 @@ namespace Blend
             return buf;
         }
 
-        static void DrainIncoming(NamedPipeClientStream pipe)
+        // Discord's answer to the update (its own client hides the buttons, so this is how to tell they were kept)
+        static string DrainIncoming(NamedPipeClientStream pipe)
         {
             try
             {
                 // Respond to Discord's reply without blocking forever (ReadFrame only after we sent SET_ACTIVITY)
-                if (TryReadFrame(pipe, out int op, out string json) && op == OpPing)
-                    TrySendFrame(pipe, OpPong, json);
+                if (!TryReadFrame(pipe, out int op, out string json)) return null;
+                if (op == OpPing) { TrySendFrame(pipe, OpPong, json); return null; }
+                return json;
             }
-            catch { }
+            catch { return null; }
         }
 
         static void ClosePipe(ref NamedPipeClientStream pipe)
@@ -377,7 +479,7 @@ namespace Blend
             if (disposed) return;
             disposed = true;
             wake.Set();
-            try { if (worker.IsAlive) worker.Join(1500); } catch { }
+            try { if (worker != null && worker.IsAlive) worker.Join(1500); } catch { }
             wake.Dispose();
         }
     }

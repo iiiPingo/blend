@@ -96,6 +96,7 @@ namespace Blend
             history = new EditHistory(timeline);
             resumeStore.Load(Paths.Resume);
             aniSkip = new AniSkipService(Paths.AniSkip);
+            InitAnime();
             emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true };
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
@@ -241,7 +242,7 @@ namespace Blend
             var ps = player.State;
             lock (ps)
             {
-                if (ps.Path != shownPath) { shownPath = ps.Path; EndBoost(); ResetTimelineForPath(ps.Duration); }
+                if (ps.Path != shownPath) { shownPath = ps.Path; EndBoost(); ResetTimelineForPath(ps.Duration); ResetAnimeForFile(); }
                 else if (ps.Duration > 0 && Math.Abs(timeline.TotalDuration - ps.Duration) > 0.5 && !timeline.IsTrimmed)
                     timeline.Reset(ps.Duration);
                 string name = ps.HasFile ? ps.Title ?? Path.GetFileName(ps.Path) : null;
@@ -264,6 +265,7 @@ namespace Blend
                 if (top.Title != name) { top.Title = name; top.Invalidate(); }
                 KeepAwake.Set(ps.Playing);
                 smtc?.SetStatus(Smtc.StatusFor(ps));
+                thumbs?.Update(ThumbNow());
                 smtc?.SetTitle(ps.HasFile ? ps.Title ?? Path.GetFileNameWithoutExtension(ps.Path) : null);
                 if (editMode && ps.Playing && !bar.Dragging)
                 {
@@ -287,15 +289,15 @@ namespace Blend
                 if (st.SeekPreview && ps.Duration >= SeekThumbCache.MinDuration &&
                     !string.Equals(seekThumbsStartedPath, ps.Path, StringComparison.OrdinalIgnoreCase) && seekThumbCts == null)
                     StartSeekThumbs(ps.Path, ps.Duration);
-                if (st.AniSkip && ps.Duration >= 60 &&
+                if (WantsIdentity && ps.Duration >= 60 &&
                     !string.Equals(aniSkipStartedPath, ps.Path, StringComparison.OrdinalIgnoreCase) && aniSkipCts == null)
                     StartAniSkipLookup(ps.Path, ps.Duration);
             }
             if (discordRpc != null)
             {
-                string dp, dt; bool dh, dpa; double dpos;
-                lock (ps) { dp = ps.Path; dt = ps.Title; dh = ps.HasFile; dpa = ps.Paused || ps.Eof; dpos = ps.Position; }
-                discordRpc.Update(dp, dt, dh, dpa, dpos);
+                string dp, dt; bool dh, dpa; double dpos, ddur, dspeed;
+                lock (ps) { dp = ps.Path; dt = ps.Title; dh = ps.HasFile; dpa = ps.Paused || ps.Eof; dpos = ps.Position; ddur = ps.Duration; dspeed = ps.Speed; }
+                discordRpc.Update(dp, dt, dh, dpa, dpos, CurrentMatch, st.DiscordPoster, ddur, dspeed, EpisodeTitleNow, DiscordLinkSite);
             }
             bool nowPaused = ps.Paused || ps.Eof;
             if (!lastPaused && nowPaused && ps.HasFile) SaveResumeProgress();
@@ -313,6 +315,7 @@ namespace Blend
             }
             else if (!ps.Eof) wasEof = false;
             CheckAutoSkip();
+            TrackTick(ps);
         }
 
         void SaveResumeProgress(bool forceFinished = false)
@@ -505,31 +508,6 @@ namespace Blend
             onlineSkips = new List<SkipSegment>();
         }
 
-        async void StartAniSkipLookup(string path, double duration)
-        {
-            CancelAniSkip();
-            if (closing || PlayerFactory != null || !st.AniSkip || string.IsNullOrEmpty(path) || duration < 60) return;
-            aniSkipStartedPath = path;
-            // Chapters stay first: skip lookup only when the file already has BOTH OP and ED chapters
-            var ch = ChapterSegments();
-            if (ch.Any(x => x.Kind == SkipKind.Intro) && ch.Any(x => x.Kind == SkipKind.Outro)) return;
-            var cts = new CancellationTokenSource();
-            aniSkipCts = cts;
-            try
-            {
-                var found = await aniSkip.LookupAsync(path, duration, cts.Token);
-                if (closing || cts.IsCancellationRequested || player?.State.Path != path) return;
-                if (found != null && found.Count > 0)
-                {
-                    onlineSkipsPath = path;
-                    onlineSkips = found;
-                    OnState();
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch { }
-        }
-
         void CancelSeekThumbs()
         {
             var c = seekThumbCts;
@@ -609,12 +587,18 @@ namespace Blend
             ShowToast("Playing next: " + next.Title);
         }
 
-        void Step(int dir)
+        // what Next (+1) or Previous (-1) would open: the queue's neighbour, else the folder's in Explorer order
+        string StepTarget(int dir)
         {
             string cur = player.State.Path;
-            queue.SetCurrent(cur, player.State.Duration);
             var target = dir > 0 ? queue.ManualNext(cur) : queue.ManualPrevious(cur);
-            string next = target?.Path ?? (queue.Items.Count > 0 ? null : FolderList.Neighbour(cur, dir));
+            return target?.Path ?? (queue.Items.Count > 0 ? null : FolderList.Neighbour(cur, dir));
+        }
+
+        void Step(int dir)
+        {
+            queue.SetCurrent(player.State.Path, player.State.Duration);
+            string next = StepTarget(dir);
             if (next != null) Open(next);
             else ShowToast(dir > 0 ? "This is the last video in the queue" : "This is the first video in the queue");
         }
@@ -1928,6 +1912,7 @@ namespace Blend
             barWin.SetShown(this, false, true);
             KeepAwake.Set(false);
             Log.Safe(() => smtc?.Dispose());
+            Log.Safe(() => thumbs?.Dispose());
             Log.Safe(() => discordRpc?.Dispose());
             discordRpc = null;
             Log.Safe(() => player?.Dispose());

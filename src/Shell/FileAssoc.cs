@@ -120,6 +120,40 @@ namespace Blend
             Notify();
         }
 
+        // ---------------------------------------------------------------- folder right-click: "Identify and rename episodes with Blend"
+        // Per-user like the rest. On Windows 11 it shows under "Show more options". Off removes every key it wrote.
+        public const string FolderVerb = "Blend.Identify", FolderMenuText = "Identify and rename episodes with Blend";
+        static string FolderMenuKey => Classes + @"\Directory\shell\" + FolderVerb;
+
+        public static string FolderMenuCommand()
+        {
+            try { using (var k = Registry.CurrentUser.OpenSubKey(FolderMenuKey + @"\command")) return k?.GetValue("") as string; }
+            catch { return null; }
+        }
+
+        public static void SetFolderMenu(string exe, bool on)
+        {
+            try
+            {
+                if (on)
+                {
+                    using (var k = Registry.CurrentUser.CreateSubKey(FolderMenuKey))
+                    {
+                        k.SetValue("", FolderMenuText);
+                        k.SetValue("Icon", "\"" + exe + "\",0");
+                        using (var c = k.CreateSubKey("command")) c.SetValue("", "\"" + exe + "\" --rename \"%1\"");
+                    }
+                }
+                else
+                {
+                    DeleteTree(FolderMenuKey);
+                    DeleteIfEmpty(Classes + @"\Directory\shell");
+                    DeleteIfEmpty(Classes + @"\Directory");
+                }
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
         // Windows 11's Default apps page for Blend, where he can pick it for each type
         public static void OpenDefaultApps()
         {

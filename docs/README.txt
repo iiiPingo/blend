@@ -1,4 +1,4 @@
-Blend 1.1.1 (beta)
+Blend 1.2.0 BETA
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.

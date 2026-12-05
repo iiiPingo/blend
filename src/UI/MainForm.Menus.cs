@@ -322,6 +322,7 @@ namespace Blend
             list.Add(Row("Open the editor", "edit", () => SetEditMode(true)));
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
             list.Add(new PopupItem { Text = "Stop after this episode", Selected = stopAfterCurrent, Click = ToggleStopAfterCurrent });
+            list.Add(PopupItem.Link("Anime", CurrentMatch?.Name, () => turn(AnimeMenuItems(back))));
             list.Add(new PopupItem { Text = "Lock window to video shape", Selected = st.LockVideoShape, KeepOpen = true, Click = () => { ToggleLockVideoShape(); turn(ContextPage(turn), true); } });
             list.Add(PopupItem.Line());
             list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));

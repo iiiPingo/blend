@@ -45,6 +45,21 @@ namespace Blend
         public int ZoomStep = 10;                        // zoomstep: 2 | 5 | 10 | 25 percent per zoom step
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public bool AniSkip;                             // aniskip=1: look up intro/outro online when file has no chapters (off by default)
+        public bool AniSkipAsk;                          // aniskipask=1: pop up a search when AniSkip can't tell which anime it is (off by default)
+        public NameFormat RenameFormat = NameFormat.Dash; // renameformat=dash|sxe|dashsxe|ep|episode: the rename tool's default
+        public int RenamePad = 2;                        // renamepad=2|3: episode number digits
+        public string LastFolder = "";                   // lastfolder=path: where the folder picker opens next time
+        public bool TaskbarButtons = true;               // taskbarbuttons=0: no Previous / Play / Next under the taskbar preview
+        public bool FolderMenu;                          // foldermenu=1: "Identify and rename episodes with Blend" on the folder right-click menu
+        public bool DiscordEpisodeTitle = true;          // discordeptitle=0: no episode title line (looked up on MyAnimeList via Jikan)
+        public string DiscordLink = "";                  // discordlink=mal|anilist|none; empty: the connected tracker, else AniList
+        public bool DiscordPoster;                       // discordposter=1: the anime's AniList cover as the Discord picture (sends the title to AniList)
+        public string TrackWhen = "percent";             // trackwhen=percent|outro|end|manual
+        public int TrackPercent = 80;                    // trackpercent: 50..100
+        public int TrackMinMinutes = 3;                  // trackminutes: minutes actually played before an episode counts
+        public bool TrackWatching;                       // trackwatching=1: mark "Watching" when an episode starts
+        public bool TrackAniList = true, TrackMal = true; // trackanilist / trackmal: per-site on/off (only once connected)
+        public string AniListClientId = "", MalClientId = "";   // anilistclientid / malclientid: the user's own app registrations
         public bool DiscordRpc;                          // discordrpc=1: show what's playing on local Discord app (off by default)
         public string DiscordClientId = "";              // discordclientid: optional Discord Application ID
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
@@ -74,6 +89,10 @@ namespace Blend
             SeekLong = Math.Max(MinSeekLong, Math.Min(MaxSeekLong, SeekLong));
             if (ZoomStep != 2 && ZoomStep != 5 && ZoomStep != 10 && ZoomStep != 25) ZoomStep = 10;
             SkipSeconds = Math.Max(MinSkipSeconds, Math.Min(MaxSkipSeconds, SkipSeconds));
+            if (RenamePad != 3) RenamePad = 2;
+            TrackPercent = Math.Max(50, Math.Min(100, TrackPercent));
+            TrackMinMinutes = Math.Max(0, Math.Min(20, TrackMinMinutes));
+            if (TrackWhen != "outro" && TrackWhen != "end" && TrackWhen != "manual") TrackWhen = "percent";
             foreach (var n in PictureAdjust.Names) PictureAdjust.Set(this, n, PictureAdjust.Get(this, n));
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
@@ -140,6 +159,22 @@ namespace Blend
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "aniskip": s.AniSkip = v == "1"; break;
                         case "discordrpc": s.DiscordRpc = v == "1"; break;
+                        case "aniskipask": s.AniSkipAsk = v == "1"; break;
+                        case "renameformat": s.RenameFormat = EpisodeRename.Parse(v); break;
+                        case "renamepad": if (int.TryParse(v, out int pad)) s.RenamePad = pad; break;
+                        case "foldermenu": s.FolderMenu = v == "1"; break;
+                        case "taskbarbuttons": s.TaskbarButtons = v != "0"; break;
+                        case "discordposter": s.DiscordPoster = v == "1"; break;
+                        case "discordeptitle": s.DiscordEpisodeTitle = v != "0"; break;
+                        case "discordlink": s.DiscordLink = v == "mal" || v == "anilist" || v == "none" ? v : ""; break;
+                        case "trackwhen": s.TrackWhen = v.ToLowerInvariant(); break;
+                        case "trackpercent": if (int.TryParse(v, out int tp)) s.TrackPercent = tp; break;
+                        case "trackminutes": if (int.TryParse(v, out int tm)) s.TrackMinMinutes = tm; break;
+                        case "trackwatching": s.TrackWatching = v == "1"; break;
+                        case "trackanilist": s.TrackAniList = v != "0"; break;
+                        case "trackmal": s.TrackMal = v != "0"; break;
+                        case "anilistclientid": s.AniListClientId = v; break;
+                        case "malclientid": s.MalClientId = v; break;
                         case "discordclientid": s.DiscordClientId = v; break;
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
                         case "resume": s.ResumePlayback = v != "0"; break;
@@ -158,6 +193,7 @@ namespace Blend
                         case "snapkeyframes": s.SnapKeyframes = v != "0"; break;
                         case "exportcopy": s.ExportCopyFile = v == "1"; break;
                         case "exportfolder": s.ExportFolder = v; break;
+                        case "lastfolder": s.LastFolder = v; break;
                         case "exportmb": if (int.TryParse(v, out int emb)) s.ExportTargetMb = emb; break;
                         case "exportcap": if (int.TryParse(v, out int cap)) s.ExportResCap = cap; break;
                         case "exportenc": s.ExportEncoder = v; break;
@@ -233,6 +269,19 @@ namespace Blend
                 ["autoskipoutro"] = Flag(AutoSkipOutro),
                 ["aniskip"] = Flag(AniSkip),
                 ["discordrpc"] = Flag(DiscordRpc),
+                ["aniskipask"] = Flag(AniSkipAsk),
+                ["renameformat"] = EpisodeRename.Key(RenameFormat),
+                ["renamepad"] = RenamePad.ToString(CultureInfo.InvariantCulture),
+                ["foldermenu"] = Flag(FolderMenu),
+                ["taskbarbuttons"] = Flag(TaskbarButtons),
+                ["discordposter"] = Flag(DiscordPoster),
+                ["discordeptitle"] = Flag(DiscordEpisodeTitle),
+                ["trackwhen"] = TrackWhen,
+                ["trackpercent"] = TrackPercent.ToString(CultureInfo.InvariantCulture),
+                ["trackminutes"] = TrackMinMinutes.ToString(CultureInfo.InvariantCulture),
+                ["trackwatching"] = Flag(TrackWatching),
+                ["trackanilist"] = Flag(TrackAniList),
+                ["trackmal"] = Flag(TrackMal),
                 ["autosyncsubs"] = Flag(AutoSyncSubs),
                 ["resume"] = Flag(ResumePlayback),
                 ["smoothmotion"] = Flag(SmoothMotion),
@@ -269,7 +318,11 @@ namespace Blend
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
             if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) m["barhide"] = HideDelay.ToString("0.###", CultureInfo.InvariantCulture);
             if (!string.IsNullOrWhiteSpace(ExportFolder)) m["exportfolder"] = ExportFolder;
+            if (!string.IsNullOrWhiteSpace(LastFolder)) m["lastfolder"] = LastFolder;
+            if (!string.IsNullOrWhiteSpace(DiscordLink)) m["discordlink"] = DiscordLink;
             if (!string.IsNullOrWhiteSpace(DiscordClientId)) m["discordclientid"] = DiscordClientId.Trim();
+            if (!string.IsNullOrWhiteSpace(AniListClientId)) m["anilistclientid"] = AniListClientId.Trim();
+            if (!string.IsNullOrWhiteSpace(MalClientId)) m["malclientid"] = MalClientId.Trim();
             foreach (var a in ShortcutMap.Actions)
                 if (!Shortcuts.IsDefault(a.Id)) m["key." + a.Id] = Shortcuts.Stored(a.Id);
             return m;
@@ -280,7 +333,8 @@ namespace Blend
             "theme", "accent", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
-            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "discordrpc", "discordclientid", "autosyncsubs", "resume",
+            "scrollstep", "seekshort", "seeklong", "zoomstep", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
+            "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",

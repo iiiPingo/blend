@@ -823,16 +823,16 @@ namespace Blend
             Ok(!playingJson.Contains("C:\\") && !playingJson.Contains(".mkv"), "never leaks file path");
 
             string pausedJson = DiscordRpc.BuildActivityJson(42, "Sousou no Frieren", 5, true, 120, 1700000120, "n2");
-            Ok(pausedJson.Contains("\"state\":\"Paused\"") && !pausedJson.Contains("timestamps"), "paused activity shows Paused with no timer");
+            Ok(pausedJson.Contains("\"state\":\"Paused at 02:00\"") && !pausedJson.Contains("timestamps"), "paused activity shows where it paused, with no timer");
 
-            const string logoAssets = "\"assets\":{\"large_image\":\"blend_logo\",\"large_text\":\"Blend\"}}},\"nonce\"";
+            const string logoAssets = "\"assets\":{\"large_image\":\"blend_logo\",\"large_text\":\"Ep 5\"}}},\"nonce\"";   // round 2: the picture's text is the episode line
             Ok(playingJson.Contains(logoAssets) && pausedJson.Contains(logoAssets), "activity shows the Blend logo, playing or paused");
 
             string clearJson = DiscordRpc.BuildClearJson(42, "n3");
             Ok(clearJson.Contains("\"activity\":null"), "clear activity sets activity:null");
 
             Ok(!DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|5|100", true, 50000, 0), "identical state does not resend");
-            Ok(!DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|6|100", true, 10000, 0), "rate-limits updates within 15s");
+            Ok(!DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|5|101", true, 10000, 0), "rate-limits updates within 15s (a new episode is sooner, see DiscordCard)");
             Ok(DiscordRpc.ShouldSend("A|Show|5|100", "A|Show|6|100", true, 16000, 0), "allows update after 15s");
             Ok(DiscordRpc.ShouldSend("A|Show|5|100", "OFF", false, 2000, 0), "clearing sends immediately");
         }

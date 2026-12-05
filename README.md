@@ -9,6 +9,7 @@
 - Resume where you left off, watched ticks in Up next, HDR-safe seekbar thumbnail preview and stop after this episode.
 - Editor in the bar: cut, split, merge and crop with undo, then export, shrink to a target size or copy the clip to the clipboard.
 - Pin as a mini-player, configurable zoom steps, hold for 2x speed, copy a frame, remove black bars, Per-Monitor v2 DPI scaling and optional multi-window mode.
+- Anime tools: pick the anime for a folder by hand, rename a folder's episodes to an AniSkip-friendly format (with Undo, from Settings or the folder right-click menu), the anime's poster on Discord, and AniList / MAL progress sync.
 - Up next queue, customizable seek steps and shortcuts, Windows media keys, optional Discord status, Dark and OLED themes with custom accent colour picker.
 - No tray icon and nothing left running.
 

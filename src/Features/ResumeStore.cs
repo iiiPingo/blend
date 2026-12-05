@@ -196,6 +196,29 @@ namespace Blend
             }
         }
 
+        // A rename keeps the file's resume spot and watched tick: same size, new path
+        public void MovePath(string oldPath, string newPath)
+        {
+            string prefix = NormalizePath(oldPath) + "|";
+            if (prefix.Length < 2) return;
+            lock (gate)
+            {
+                var matching = entries.Where(kv => kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (matching.Count == 0) return;
+                var changes = new List<KeyValuePair<string, ResumeEntry>>();
+                foreach (var kv in matching)
+                {
+                    entries.Remove(kv.Key);
+                    kv.Value.Path = newPath;
+                    string nk = MakeKey(newPath, kv.Value.SizeBytes);
+                    entries[nk] = kv.Value;
+                    changes.Add(new KeyValuePair<string, ResumeEntry>(kv.Key, null));
+                    changes.Add(new KeyValuePair<string, ResumeEntry>(nk, kv.Value));
+                }
+                SaveLocked(changes);
+            }
+        }
+
         public void MarkUnwatched(string path)
         {
             long sz = SizeLookup(path);
@@ -224,7 +247,11 @@ namespace Blend
             lock (gate) SaveLocked(null, null);
         }
 
-        void SaveLocked(string changedKey, ResumeEntry changedValue)
+        void SaveLocked(string changedKey, ResumeEntry changedValue) =>
+            SaveLocked(changedKey == null ? null : new List<KeyValuePair<string, ResumeEntry>> { new KeyValuePair<string, ResumeEntry>(changedKey, changedValue) });
+
+        // changes: only these keys are written over what is on disk; null writes the whole store
+        void SaveLocked(List<KeyValuePair<string, ResumeEntry>> changes)
         {
             if (string.IsNullOrEmpty(filePath)) return;
             Mutex mtx = null;
@@ -237,12 +264,15 @@ namespace Blend
 
                 // Merge with on-disk entries so multiple Blend windows don't wipe each other's resume data
                 Dictionary<string, ResumeEntry> toWrite;
-                if (changedKey != null && File.Exists(filePath))
+                if (changes != null && File.Exists(filePath))
                 {
                     toWrite = new Dictionary<string, ResumeEntry>(StringComparer.OrdinalIgnoreCase);
                     ReadInto(filePath, toWrite);
-                    if (changedValue == null) toWrite.Remove(changedKey);
-                    else toWrite[changedKey] = changedValue;
+                    foreach (var c in changes)
+                    {
+                        if (c.Value == null) toWrite.Remove(c.Key);
+                        else toWrite[c.Key] = c.Value;
+                    }
                 }
                 else
                 {

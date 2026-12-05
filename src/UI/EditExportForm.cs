@@ -975,8 +975,7 @@ namespace Blend
                     case "copyclip": f.copyClipboard = !f.copyClipboard; f.st.ExportCopyFile = f.copyClipboard; break;
                     case "mute": if (f.info.HasAudio) f.muteAudio = !f.muteAudio; break;
                     case "folder":
-                        using (var d = new FolderBrowserDialog { Description = "Choose export folder", SelectedPath = f.exportFolder })
-                            if (d.ShowDialog(f) == DialogResult.OK) { f.exportFolder = d.SelectedPath; f.st.ExportFolder = d.SelectedPath; }
+                        if (FolderPicker.Pick(f, "Choose export folder", f.exportFolder) is string picked) { f.exportFolder = picked; f.st.ExportFolder = picked; }
                         break;
                     case "folderreset": f.exportFolder = ""; f.st.ExportFolder = ""; break;
                 }

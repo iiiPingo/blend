@@ -316,6 +316,8 @@ namespace Blend
                     { "bar", new[] { "showskip", "showanime4k", "showcompare", "showbars", "showcopy", "showspeed", "chapterticks", "hidedelay" } },
                     { "playback", new[] { "anime4k:off", "anime4k:hq", "blackbars", "hold2x", "scrollstep", "autoskipintro", "autoskipoutro", "introskip", "watch:sub", "watch:dub", "watch:custom", "audiolang", "sublang" } },
                     { "subtitles", new[] { "subfont", "subsize", "subpos", "subcolor:0", "suboutline", "subshadow", "subbox", "forceass", "subreset", "autosyncsubs" } },
+                    { "anime", new[] { "renameformat", "renamepad:2", "renamepad:3", "foldermenu", "renamefolder", "noaskreset" } },
+                    { "tracking", new[] { "trackwhen:percent", "trackwhen:manual", "trackpercent", "trackminutes", "trackwatching", "fm:add" } },
                     { "shortcuts", ShortcutMap.Actions.Select(a => "key:" + a.Id).Concat(new[] { "keysreset" }).ToArray() },
                 };
                 foreach (var page in SettingsForm.PageNames)

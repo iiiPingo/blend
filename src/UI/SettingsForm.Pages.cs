@@ -14,7 +14,7 @@ namespace Blend
         public static readonly KeyValuePair<string, string>[] PageNames =
         {
             Pair("general", "General"), Pair("bar", "Bar and controls"), Pair("playback", "Playback"),
-            Pair("subtitles", "Subtitles"), Pair("shortcuts", "Shortcuts"),
+            Pair("subtitles", "Subtitles"), Pair("anime", "Anime"), Pair("tracking", "Tracking"), Pair("shortcuts", "Shortcuts"),
         };
 
         static KeyValuePair<string, string> Pair(string k, string v) => new KeyValuePair<string, string>(k, v);
@@ -33,6 +33,7 @@ namespace Blend
             public Color[] Colors;                           // Swatches, Accents
             public Func<Color> Picked;
             public Button_[] Buttons;
+            public Func<bool> Off;                           // greyed out: shown dim, can't be clicked
         }
 
         sealed class Group
@@ -68,6 +69,7 @@ namespace Blend
                     { "chapterticks", On(() => st.ChapterTicks, v => st.ChapterTicks = v) },
                     { "seekpreview", On(() => st.SeekPreview, v => st.SeekPreview = v) },
                     { "newwindow", On(() => st.NewWindow, v => st.NewWindow = v) },
+                    { "taskbarbuttons", On(() => st.TaskbarButtons, v => st.TaskbarButtons = v) },
                     { "lockshape", On(() => st.LockVideoShape, v => st.LockVideoShape = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
                     { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
@@ -76,6 +78,13 @@ namespace Blend
                     { "autoskipintro", On(() => st.AutoSkipIntro, v => st.AutoSkipIntro = v) },
                     { "autoskipoutro", On(() => st.AutoSkipOutro, v => st.AutoSkipOutro = v) },
                     { "aniskip", On(() => st.AniSkip, v => st.AniSkip = v) },
+                    { "aniskipask", On(() => st.AniSkipAsk, v => st.AniSkipAsk = v) },
+                    { "foldermenu", On(() => st.FolderMenu, v => { st.FolderMenu = v; FileAssoc.SetFolderMenu(Application.ExecutablePath, v); }) },
+                    { "discordposter", On(() => st.DiscordPoster, v => st.DiscordPoster = v) },
+                    { "discordeptitle", On(() => st.DiscordEpisodeTitle, v => st.DiscordEpisodeTitle = v) },
+                    { "trackwatching", On(() => st.TrackWatching, v => st.TrackWatching = v) },
+                    { "trackanilist", On(() => st.TrackAniList, v => st.TrackAniList = v) },
+                    { "trackmal", On(() => st.TrackMal, v => st.TrackMal = v) },
                     { "discordrpc", On(() => DiscordConfigured && st.DiscordRpc, v => { if (DiscordConfigured) st.DiscordRpc = v; }) },
                     { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
@@ -96,6 +105,8 @@ namespace Blend
                     { "scrollstep", Of(Settings.MinScrollStep, Settings.MaxScrollStep, 1, () => st.ScrollStep, v => st.ScrollStep = (int)v) },
                     { "seekshort", Of(Settings.MinSeekShort, Settings.MaxSeekShort, 1, () => st.SeekShort, v => st.SeekShort = (int)v) },
                     { "seeklong", Of(Settings.MinSeekLong, Settings.MaxSeekLong, 5, () => st.SeekLong, v => st.SeekLong = (int)v) },
+                    { "trackpercent", Of(50, 100, 5, () => st.TrackPercent, v => st.TrackPercent = (int)v) },
+                    { "trackminutes", Of(0, 20, 1, () => st.TrackMinMinutes, v => st.TrackMinMinutes = (int)v) },
                     { "introskip", Of(Settings.MinSkipSeconds, Settings.MaxSkipSeconds, 5, () => st.SkipSeconds, v => st.SkipSeconds = (int)v) },
                     { "subsize", Of(SubtitleStyle.MinSize, SubtitleStyle.MaxSize, 2, () => st.Subs.Size, v => st.Subs.Size = (int)v) },
                     { "subpos", Of(SubtitleStyle.MinPosition, SubtitleStyle.MaxPosition, 1, () => st.Subs.Position, v => st.Subs.Position = (int)v) },
@@ -113,7 +124,7 @@ namespace Blend
             }
         }
 
-        static Row Toggle_(string key, string label, string hint = null) => new Row { Kind = RowKind.Switch, Key = key, Label = label, Hint = hint };
+        static Row Toggle_(string key, string label, string hint = null, Func<bool> off = null) => new Row { Kind = RowKind.Switch, Key = key, Label = label, Hint = hint, Off = off };
         static Row Slide(string key, string label, Func<string> value) => new Row { Kind = RowKind.Slider, Key = key, Label = label, Value = value };
         static Row Pick(string key, string label, Func<string> value) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value };
         static Row Note(Func<string> text, string key = null) => new Row { Kind = RowKind.Note, Key = key, Value = text };
@@ -269,6 +280,8 @@ namespace Blend
                         Toggle_("autoskipintro", "Auto-skip intro", "Found from chapter names and lengths, with Undo"),
                         Toggle_("autoskipoutro", "Auto-skip outro"),
                         Toggle_("aniskip", "Find intro and outro times online (AniSkip)", "Sends the anime title to aniskip.com when a file has no chapters"),
+                        Toggle_("aniskipask", "Ask me which anime it is when AniSkip can't tell", "A pop-up with a search bar: pick the anime or rename the folder", () => !st.AniSkip),
+                        Buttons(new Button_ { Key = "noaskreset", Text = "Reset folders I said no to", Enabled = () => Anime?.Folders?.NoAskCount > 0 }),
                         Slide("introskip", "Skip length without chapters", () => st.SkipSeconds + "s"));
                     yield return Card("Sub or dub",
                         Segments("watch", "Viewing mode", 78, () => TrackPicker.ModeName(st.Watch), Pair("sub", "Sub"), Pair("dub", "Dub"), Pair("custom", "Custom")),
@@ -298,6 +311,11 @@ namespace Blend
                         Note(() => "Listens to the first 15 minutes with ffmpeg and only moves the timing (the file is never changed). Off by default."));
                     break;
 
+                case "anime":
+                case "tracking":
+                    foreach (var g in AnimeGroups(page)) yield return g;
+                    break;
+
                 case "shortcuts":
                     var keys = Card("Player");
                     keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen. The right-click menu shows them too."));
@@ -316,10 +334,15 @@ namespace Blend
                         new Row { Kind = RowKind.Accents, Key = "accent", Colors = Theme.Presets, Picked = () => Theme.Accent });
                     yield return Card("Windows",
                         Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"),
-                        Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"));
+                        Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"),
+                        Toggle_("taskbarbuttons", "Taskbar preview buttons", "Previous, Play/Pause and Next under Blend's taskbar preview"));
                     yield return Card("Discord",
                         Toggle_("discordrpc", "Show what I'm watching on Discord",
-                            DiscordConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"));
+                            DiscordConfigured ? "Shows the title and episode on Discord (never your file path)" : "Needs setup"),
+                        Toggle_("discordposter", "Show the anime's poster", "Sends the anime title to AniList to find its cover", () => !st.DiscordRpc || !DiscordConfigured),
+                        Toggle_("discordeptitle", "Show the episode title", "Looks it up on MyAnimeList by episode number", () => !st.DiscordRpc || !DiscordConfigured),
+                        Segments("discordlink", "Anime page button", 78, () => DiscordLinkShown, Pair("mal", "MAL"), Pair("anilist", "AniList"), Pair("none", "None")),
+                        Note(() => "Buttons: Get Minibar, plus the anime page above. Other people see them on your profile; your own Discord never shows them.", "discordbuttonsnote"));
                     bool on = isRegistered();
                     var player = Card("Video player",
                         Note(() => note ?? "Blend lists itself in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and Unregister undoes it.", "playernote"),

@@ -78,6 +78,24 @@ namespace Blend
             }
         }
 
+        public static string DisplayVersion
+        {
+            get
+            {
+                var v = Version;
+                if (string.IsNullOrEmpty(v)) return "";
+                int dash = v.IndexOf('-');
+                if (dash > 0)
+                {
+                    string core = v.Substring(0, dash);
+                    string suffix = v.Substring(dash + 1);
+                    if (suffix.StartsWith("beta", StringComparison.OrdinalIgnoreCase))
+                        return core + " BETA";
+                }
+                return v + " BETA";
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -158,6 +176,7 @@ namespace Blend
             else if (key.StartsWith("subcolor:")) { st.Subs.Color = Theme.Hex(Subtitles.TextColors[int.Parse(key.Substring(9))]); Applied(); }
             else if (key.StartsWith("key:")) view.Listen(key.Substring(4));
             else if (key == "discordrpc" && !DiscordConfigured) PromptDiscordClientId();
+            else if (PressAnime(key)) { }
             else if (Switches.TryGetValue(key, out var sw)) { sw.Set(!sw.Get()); Applied(); }
             else if (key == "audiolang" || key == "sublang") OpenPicker(key, LanguagePage(key));
             else if (key == "subfont") OpenPicker(key, FontPage());
@@ -433,7 +452,7 @@ namespace Blend
                     if (sel) Theme.Fill(g, new RectangleF(r.X, r.Y + S(9), S(3), r.Height - S(18)), Theme.Accent, S(1.5f));
                     TextRenderer.DrawText(g, page.Value, fNav, new Rectangle(r.X + S(14), r.Y, r.Width - S(18), r.Height), sel ? Theme.Text : Theme.Sub, Ux.L);
                 }
-                TextRenderer.DrawText(g, "Blend " + Version + " beta", fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
+                TextRenderer.DrawText(g, "Blend " + DisplayVersion, fSmall, new Rectangle(0, Height - S(30), area.X, S(20)), Theme.Dim, Ux.C);
             }
 
             void DrawRow(Graphics g, Row r, Rectangle at)
@@ -444,10 +463,11 @@ namespace Blend
                     case RowKind.Switch:
                     {
                         bool needsSetup = r.Key == "discordrpc" && !f.DiscordConfigured;
+                        bool off = r.Off != null && r.Off();
                         if (hover == r.Key) Theme.Fill(g, hits[r.Key], Theme.CardHi, S(8));
                         int rightW = needsSetup ? S(110) : S(60);
                         var text = new Rectangle(label.X, at.Y + (r.Hint != null ? S(6) : 0), label.Width - rightW, r.Hint != null ? S(22) : at.Height);
-                        TextRenderer.DrawText(g, r.Label, fBody, text, needsSetup ? Theme.Sub : Theme.Text, Ux.L);
+                        TextRenderer.DrawText(g, r.Label, fBody, text, off ? Theme.Dim : needsSetup ? Theme.Sub : Theme.Text, Ux.L);
                         if (r.Hint != null) TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), label.Width - rightW, S(18)), Theme.Dim, Ux.L);
                         if (needsSetup)
                         {
@@ -457,7 +477,7 @@ namespace Blend
                         }
                         else
                         {
-                            Pill(g, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get());
+                            Pill(g, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get() && !off, off);
                         }
                         break;
                     }
@@ -570,13 +590,13 @@ namespace Blend
                 Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, radius, Math.Max(1, s));
             }
 
-            void Pill(Graphics g, RectangleF pill, bool on)
+            void Pill(Graphics g, RectangleF pill, bool on, bool off = false)
             {
                 if (on) Theme.Fill(g, pill, Theme.Accent, pill.Height / 2);
-                else Theme.Stroke(g, pill, Theme.Sub, pill.Height / 2, Math.Max(1, s));
+                else Theme.Stroke(g, pill, off ? Theme.Dim : Theme.Sub, pill.Height / 2, Math.Max(1, s));
                 float d = on ? S(14) : S(12);
                 float kx = on ? pill.Right - S(3) - d : pill.X + S(4);
-                using (var b = new SolidBrush(on ? Theme.Ink : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
+                using (var b = new SolidBrush(on ? Theme.Ink : off ? Theme.Dim : Theme.Sub)) g.FillEllipse(b, kx, pill.Y + (pill.Height - d) / 2, d, d);
             }
 
             // ------------------------------------------------------------ picking a shortcut
@@ -627,7 +647,8 @@ namespace Blend
             }
 
             // a greyed-out button: no hand cursor, no press
-            bool Disabled(string key) => placed.Any(p => p.Row.Buttons != null && p.Row.Buttons.Any(b => b.Key == key && b.Enabled != null && !b.Enabled()));
+            bool Disabled(string key) => placed.Any(p => p.Row.Buttons != null && p.Row.Buttons.Any(b => b.Key == key && b.Enabled != null && !b.Enabled())
+                || p.Row.Key == key && p.Row.Off != null && p.Row.Off());
 
             void Drag(int x)
             {

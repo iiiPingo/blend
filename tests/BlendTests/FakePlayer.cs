@@ -41,6 +41,7 @@ namespace Blend
         public void Refresh() => OnRefresh?.Invoke();
         public RawFrame Screenshot(string flags) { LastScreenshotMode = flags; SubsAtScreenshot = Get("sub-visibility"); return Frame; }
         public void Raise() { StateChanged?.Invoke(); EndOfFile?.Invoke(); }
+        public void RaiseState() => StateChanged?.Invoke();
         public void RaisePlaybackRestart() { PlaybackRestart?.Invoke(); SeekCompleted?.Invoke(); }
         public void RaiseSeekCompleted() { SeekCompleted?.Invoke(); }
         public void RaiseFileFailed(string reason) { FileFailed?.Invoke(reason); }

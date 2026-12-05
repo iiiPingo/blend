@@ -21,6 +21,9 @@ namespace Blend
                 }
                 return 0;
             }
+            // --rename "<folder>": Explorer's folder right-click entry, its own small window (works beside an open Blend)
+            int ri = Array.FindIndex(args, a => a.Equals("--rename", StringComparison.OrdinalIgnoreCase));
+            if (ri >= 0) return RenameFolder(ri + 1 < args.Length ? args[ri + 1] : null);
             string file = args.FirstOrDefault(a => !a.StartsWith("--") && File.Exists(a));
             if (file != null) file = Path.GetFullPath(file);
 
@@ -56,6 +59,8 @@ namespace Blend
                 {
                     // a sandboxed run (tests, trials) never writes the real registry
                     if (Paths.Sandbox == null || FileAssoc.Root != "Software") Log.Safe(() => FileAssoc.AutoRegister(st, Application.ExecutablePath));
+                    // keep the folder menu pointing at this Blend.exe if it was moved
+                    if (st.FolderMenu && (Paths.Sandbox == null || FileAssoc.Root != "Software")) Log.Safe(() => FileAssoc.SetFolderMenu(Application.ExecutablePath, true));
                     Theme.SetMode(Theme.ParseMode(st.Theme));
                     if (Theme.TryHex(st.Accent, out var accent)) Theme.SetAccent(accent);
                     Application.Run(new MainForm(st, file));
@@ -70,6 +75,38 @@ namespace Blend
             }
             finally { mutex?.Dispose(); }
             return 0;
+        }
+
+        static int RenameFolder(string folder)
+        {
+            var st = Settings.Load();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Startup.PrepareUiThread();
+            Theme.SetMode(Theme.ParseMode(st.Theme));
+            if (Theme.TryHex(st.Accent, out var accent)) Theme.SetAccent(accent);
+            try
+            {
+                // "Blend.exe --rename" with no folder: ask for one
+                if (string.IsNullOrWhiteSpace(folder))
+                {
+                    if ((folder = FolderPicker.Pick(null, "Pick the folder with the episodes", st.LastFolder)) == null) return 0;
+                    st.LastFolder = folder;
+                    st.Save();
+                }
+                if (!Directory.Exists(folder))
+                { MessageBox.Show("That folder can't be found.", "Blend", MessageBoxButtons.OK, MessageBoxIcon.Information); return 1; }
+                folder = Path.GetFullPath(folder);
+                if (EpisodeRename.Videos(folder).Count == 0)
+                { MessageBox.Show("There are no video files in " + folder + ".", "Blend", MessageBoxButtons.OK, MessageBoxIcon.Information); return 0; }
+                var resume = new ResumeStore();
+                resume.Load(Paths.Resume);
+                var svc = new AniSkipService(Paths.AniSkip) { Folders = new AnimeFolderStore(Paths.AnimeFolders) };
+                using (var f = new AnimePickerForm(Dpi.Primary, svc, st, folder, PickerMode.Rename) { StartPosition = FormStartPosition.CenterScreen, ShowInTaskbar = true, Moved = resume.MovePath })
+                    Application.Run(f);
+                return 0;
+            }
+            catch (Exception ex) { Log.Crash(ex); MessageBox.Show("Blend couldn't open the rename window: " + ex.Message, "Blend", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
         }
     }
 }

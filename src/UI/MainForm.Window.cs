@@ -120,6 +120,16 @@ namespace Blend
         // ---------------------------------------------------------------- window messages
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == ThumbButtons.CreatedMessage && PlayerFactory == null)
+            {
+                // the taskbar button exists, or Explorer restarted: (re)add Previous, Play/Pause, Next
+                (thumbs ?? (thumbs = new ThumbButtons(Handle))).Create(ThumbNow());
+            }
+            else if (m.Msg == 0x0111 /* WM_COMMAND */ && (m.WParam.ToInt64() >> 16 & 0xFFFF) == ThumbButtons.Clicked)
+            {
+                OnThumbClick((int)(m.WParam.ToInt64() & 0xFFFF));
+                return;
+            }
             if (m.Msg == Dpi.WM_DPICHANGED)
             {
                 float oldScale = s;
@@ -649,6 +659,10 @@ namespace Blend
                 if (on) FileAssoc.OpenDefaultApps();
             }, ApplySettings, ApplyPicture))
             {
+                f.Anime = aniSkip;
+                f.Trackers = trackers;
+                f.HookPicker = HookPicker;
+                f.AnimeChanged = () => { var ps = player?.State; if (ps?.HasFile == true) { aniSkipStartedPath = null; StartAniSkipLookup(ps.Path, ps.Duration); } };
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;   // a small corner window is no anchor
                 f.TopMost = TopMost;
                 WithDialog(() => f.ShowDialog(this));
@@ -728,10 +742,37 @@ namespace Blend
             }
             if (!st.SeekPreview) CancelSeekThumbs();
             else if (player.State.HasFile && !seekThumbs.IsReadyFor(player.State.Path)) StartSeekThumbs(player.State.Path, player.State.Duration);
-            if (!st.AniSkip) CancelAniSkip();
-            else if (player.State.HasFile && onlineSkipsPath != player.State.Path) StartAniSkipLookup(player.State.Path, player.State.Duration);
+            ((MalTracker)trackers.Get("mal")).ClientId = st.MalClientId;
+            if (!WantsIdentity) CancelAniSkip();
+            else if (player.State.HasFile && (aniSkipStartedPath != player.State.Path || st.AniSkip && onlineSkipsPath != player.State.Path)) StartAniSkipLookup(player.State.Path, player.State.Duration);
             discordRpc?.SetClientId(st.DiscordClientId);
             discordRpc?.SetEnabled(st.DiscordRpc);
+            thumbs?.Update(ThumbNow());
+        }
+
+        // ---------------------------------------------------------------- taskbar preview buttons
+        ThumbButtons thumbs;
+        string thumbKey;
+        bool thumbPrev, thumbNext;
+
+        public ThumbState ThumbStateForTest => ThumbNow();
+
+        ThumbState ThumbNow()
+        {
+            var ps = player?.State;
+            bool has = ps != null && ps.HasFile;
+            // the neighbours are looked up once per file and queue change, not on every state tick
+            string key = has ? ps.Path + "|" + queue.Items.Count + "|" + queue.Repeat : "";
+            if (key != thumbKey) { thumbKey = key; thumbPrev = has && StepTarget(-1) != null; thumbNext = has && StepTarget(+1) != null; }
+            return new ThumbState { On = st.TaskbarButtons, Playing = has && ps.Playing, Prev = thumbPrev, Next = thumbNext };
+        }
+
+        void OnThumbClick(int id)
+        {
+            if (player == null) return;
+            if (!st.TaskbarButtons) { Log.Note("taskbar buttons: click ignored, they are off in settings"); return; }
+            if (id == ThumbButtons.PlayId) TogglePause();
+            else if (player.State.HasFile && (id == ThumbButtons.PrevId || id == ThumbButtons.NextId)) Step(id == ThumbButtons.NextId ? 1 : -1);
         }
     }
 }
