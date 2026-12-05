@@ -27,6 +27,7 @@ namespace Blend
         readonly SetupView setup;
         readonly Toast toast, skipToast;
         readonly VolumeHud volumeHud;
+        readonly PlaybackGlyph playbackGlyph;
         readonly VolumeWheel wheel = new VolumeWheel(), zoomWheel = new VolumeWheel();
         readonly VideoZoom zoom = new VideoZoom();
         readonly AutoSkip autoSkip = new AutoSkip();
@@ -106,8 +107,8 @@ namespace Blend
             thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober, ct => tools.EnsureFfmpegAsync(p => { }, ct));
             seekThumbs = new SeekThumbCache(() => tools.FindFfmpeg(), ct => tools.EnsureFfmpegAsync(p => { }, ct));
             bar.SeekThumbProvider = sec => player?.State.Path is string p ? seekThumbs.GetFrame(p, sec) : null;
-            barWin = new OverlayWindow(bar, true, 0.96, slideDir: 1);
-            topWin = new OverlayWindow(top, false, 0.94, slideDir: -1);
+            barWin = new OverlayWindow(bar, true, 1.0, slideDir: 1, slidePx: 12);
+            topWin = new OverlayWindow(top, false, 1.0, slideDir: -1, slidePx: 10);
             dockBar = new DockBarHost();
             dockBar.Resize += (o, e) => LayoutDockedBar();
             setup = new SetupView(s) { Dock = DockStyle.Fill, Visible = false };
@@ -115,6 +116,7 @@ namespace Blend
             skipToast = new Toast(s, true) { HoldSeconds = st.OsdSeconds };
             streamToast = new Toast(s, true);
             volumeHud = new VolumeHud(s) { HoldSeconds = st.OsdSeconds };
+            playbackGlyph = new PlaybackGlyph(s);
             Controls.Add(video);
             Controls.Add(emptyView);
             Controls.Add(setup);
@@ -838,17 +840,27 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- playback actions
+        void ShowPlaybackGlyph(PlaybackGlyphKind kind)
+        {
+            if (closing || !IsHandleCreated || !Visible || setupShowing || cropMode || WindowState == FormWindowState.Minimized || !Motion.AnimationsEnabled)
+                return;
+            playbackGlyph?.Trigger(Handle, RectangleToScreen(ClientRectangle), kind);
+        }
+
         void TogglePause()
         {
             if (player == null || !player.State.HasFile) return;
-            if (player.State.Eof) { player.Command("seek", "0", "absolute"); player.Set("pause", "no"); return; }
-            player.Command("cycle", "pause");
+            bool willPlay = player.State.Paused || player.State.Eof;
+            if (player.State.Eof) { player.Command("seek", "0", "absolute"); player.Set("pause", "no"); }
+            else player.Command("cycle", "pause");
+            ShowPlaybackGlyph(willPlay ? PlaybackGlyphKind.Play : PlaybackGlyphKind.Pause);
         }
 
         void SeekBy(int seconds)
         {
             if (player?.State.HasFile != true) return;
             player.Command("seek", seconds.ToString(CultureInfo.InvariantCulture), "relative+exact");
+            ShowPlaybackGlyph(seconds >= 0 ? PlaybackGlyphKind.SeekForward : PlaybackGlyphKind.SeekBack);
         }
 
         void Jump(int dir)
@@ -2059,7 +2071,7 @@ namespace Blend
             SetEditMode(false);      // never saved: Blend always opens as the player
             CloseCropMode();
             PopupMenu.CloseCurrent();
-            toast.Dismiss(); skipToast.Dismiss(); streamToast?.Dismiss(); volumeHud.Dismiss();
+            toast.Dismiss(); skipToast.Dismiss(); streamToast?.Dismiss(); volumeHud.Dismiss(); playbackGlyph?.Dismiss();
             DisposeStreaming();
             try
             {
@@ -2093,7 +2105,7 @@ namespace Blend
                 DisposeBlankCursor();
                 bars?.Dispose();
                 thumbCache?.Dispose();
-                setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); streamToast?.Dispose(); volumeHud.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();
+                setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); streamToast?.Dispose(); volumeHud.Dispose(); playbackGlyph?.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();
                 DisposeStreaming();
             }
             base.Dispose(disposing);
@@ -2119,6 +2131,7 @@ namespace Blend
         public void ApplySettingsForTest() => ApplySettings();
         public Toast SkipToastForTest => skipToast;
         public VolumeHud VolumeHudForTest => volumeHud;
+        public PlaybackGlyph PlaybackGlyphForTest => playbackGlyph;
         public void WheelForTest(int delta) => OnMouseWheel(new MouseEventArgs(MouseButtons.None, 0, ClientSize.Width / 2, ClientSize.Height / 2, delta));
         public bool EditModeForTest => editMode;
         public bool ZoomWheelForTest { get; set; }        // tests can't hold Ctrl: this stands in for it

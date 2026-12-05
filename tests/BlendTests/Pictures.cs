@@ -378,8 +378,19 @@ namespace Blend
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.Clear(Color.Black);
                     Picture(g, area);
-                    Layer(g, hud, new Rectangle((area.Width - hud.Width) / 2, (int)((TopBar.BarHeight + 14) * Dpi), hud.Width, hud.Height), 0.95f, 8 * Dpi);
-                    Layer(g, note, new Rectangle((area.Width - note.Width) / 2, area.Height - note.Height - (int)(24 * Dpi), note.Width, note.Height), 0.97f, 8 * Dpi);
+                    var hudRect = new Rectangle((area.Width - hud.Width) / 2, (int)((TopBar.BarHeight + 14) * Dpi), hud.Width, hud.Height);
+                    var noteRect = new Rectangle((area.Width - note.Width) / 2, area.Height - note.Height - (int)(24 * Dpi), note.Width, note.Height);
+                    Surface.DrawFeatheredShadow(g, hudRect, hud.CapsuleRadiusPx, 15f * Dpi, 5f * Dpi, 0.95f);
+                    var st1 = g.Save();
+                    g.TranslateTransform(hudRect.X, hudRect.Y);
+                    hud.PaintCapsule(g);
+                    g.Restore(st1);
+
+                    Surface.DrawFeatheredShadow(g, noteRect, note.CapsuleRadiusPx, 15f * Dpi, 5f * Dpi, 0.95f);
+                    var st2 = g.Save();
+                    g.TranslateTransform(noteRect.X, noteRect.Y);
+                    note.PaintCapsule(g);
+                    g.Restore(st2);
                 }
                 bmp.Save(Path.Combine(dir, name), ImageFormat.Png);
             }
@@ -504,7 +515,7 @@ namespace Blend
                     Picture(g, area);
                     CropOverlay.PaintOverlay(g, area.Size, Dpi, dispCrop, crop, preset, null, false, false);
                     // cropping: no top bar; the bottom bar as when the mouse goes down to it
-                    Layer(g, bar, br, 0.96f, 8 * Dpi);
+                    PaintFloatingBottomDock(g, area, bar, br);
                 }
                 bmp.Save(Path.Combine(dir, name), ImageFormat.Png);
             }
@@ -517,16 +528,54 @@ namespace Blend
             top.Size = tr.Size; bar.Size = br.Size;
             using (var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb))
             {
-                using (var g = Graphics.FromImage(bmp))
+                if (blank)
                 {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.Clear(Color.Black);
-                    if (!blank) Picture(g, area);
-                    Layer(g, top, tr, 0.94f, 0);
-                    Layer(g, bar, br, 0.96f, 8 * Dpi);
+                    using (var ev = new EmptyView(Dpi) { Size = area.Size, ShowStream = true, BackColor = Theme.Bg })
+                    {
+                        var hEv = ev.Handle;
+                        ev.DrawToBitmap(bmp, area);
+                    }
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        PaintFloatingTopBar(g, area, top, tr);
+                    }
+                }
+                else
+                {
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.Clear(Color.Black);
+                        Picture(g, area);
+                        PaintFloatingTopBar(g, area, top, tr);
+                        PaintFloatingBottomDock(g, area, bar, br);
+                    }
                 }
                 bmp.Save(Path.Combine(dir, name), ImageFormat.Png);
             }
+        }
+
+        static void PaintFloatingTopBar(Graphics g, Rectangle area, TopBar top, Rectangle tr)
+        {
+            int sh = Math.Min((int)Math.Round(88 * Dpi), Math.Max(tr.Height + (int)(8 * Dpi), area.Height / 2));
+            Surface.DrawCinematicScrim(g, new Rectangle(area.X, area.Y, area.Width, sh), fromTop: true, maxAlpha: 164);
+            var st = g.Save();
+            g.TranslateTransform(tr.X, tr.Y);
+            top.PaintLayered(g, floating: true);
+            g.Restore(st);
+        }
+
+        static void PaintFloatingBottomDock(Graphics g, Rectangle area, BottomBar bar, Rectangle br)
+        {
+            int sh = Math.Min((int)Math.Round(142 * Dpi), Math.Max(br.Height + (int)(28 * Dpi), area.Height * 3 / 5));
+            Surface.DrawCinematicScrim(g, new Rectangle(area.X, area.Bottom - sh, area.Width, sh), fromTop: false, maxAlpha: 176);
+            float rad = br.Width < (int)Math.Round(520 * Dpi) ? 14f * Dpi : 18f * Dpi;
+            Surface.DrawFeatheredShadow(g, br, rad, 20f * Dpi, 6f * Dpi, 1f);
+            var st = g.Save();
+            g.TranslateTransform(br.X, br.Y);
+            bar.PaintLayered(g, floating: true);
+            g.Restore(st);
         }
 
         // a stand-in frame: a dusk sky, hills and a subtitle line, letterboxed

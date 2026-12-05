@@ -1,41 +1,80 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace Blend
 {
-    // A bar floating over the video. mpv owns its own surface, so the bars are small owned windows on top of it:
-    // never activated (keys stay with the main window), gone when hidden so nothing sits over the picture.
+    interface ILayeredOverlayContent
+    {
+        bool IsLayeredHosted { get; set; }
+        float DpiScale { get; }
+        float CornerRadiusPx { get; }
+        void PaintLayered(Graphics g, bool floating);
+        void RouteMouseMove(MouseEventArgs e);
+        void RouteMouseDown(MouseEventArgs e);
+        void RouteMouseUp(MouseEventArgs e);
+        void RouteMouseLeave();
+        void RouteMouseWheel(MouseEventArgs e);
+        void RouteCaptureChanged(bool hasCapture);
+        event Action LayeredInvalidated;
+        event Action<Cursor> LayeredCursorChanged;
+        event Action<bool> LayeredCaptureRequested;
+    }
+
+    // A floating HUD bar over libmpv's surface, composited via 32-bit premultiplied per-pixel alpha
+    // (UpdateLayeredWindow) with a paired click-through cinematic scrim + feathered drop shadow backdrop.
+    // Never activates (keyboard stays with MainForm) and hides completely when auto-hidden (0% idle cost).
     sealed class OverlayWindow : Form
     {
         readonly Control content;
+        readonly ILayeredOverlayContent layeredContent;
         readonly bool rounded;
         readonly double full;
         readonly int slideDir;       // -1 = slide down from top, +1 = slide up from bottom, 0 = fade only
-        public const double FadeInMs = 80, FadeOutMs = 180 / 1.38;   // ~130 ms: out 1.38x quicker than before
-        const int SlidePx = 5;
-        Rectangle restBounds;
-        float animT;
-        bool wanted;
+        readonly int slideBasePx;
+        public const double FadeInMs = 80, FadeOutMs = 180 / 1.38;
 
-        public OverlayWindow(Control content, bool rounded, double opacity, int slideDir = 0)
+        readonly Surface.LayeredPresenter presenter = new Surface.LayeredPresenter();
+        readonly Surface.LayeredPopupWindow backdrop = new Surface.LayeredPopupWindow(clickThrough: true);
+
+        Rectangle restBounds;
+        Rectangle videoScreenBounds;
+        float animT;
+        int currentDy;
+        bool wanted;
+        bool repaintQueued;
+        bool showingIn;
+
+        public OverlayWindow(Control content, bool rounded, double opacity, int slideDir = 0, int slidePx = 0)
         {
             this.content = content;
+            layeredContent = content as ILayeredOverlayContent;
             this.rounded = rounded;
-            full = opacity;
+            full = Math.Max(0.05, Math.Min(1.0, opacity));
             this.slideDir = slideDir;
+            slideBasePx = slidePx > 0 ? slidePx : (slideDir < 0 ? 10 : slideDir > 0 ? 12 : 0);
+
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Bar;
+
+            if (layeredContent != null)
+            {
+                layeredContent.IsLayeredHosted = true;
+                layeredContent.LayeredInvalidated += OnContentInvalidated;
+                layeredContent.LayeredCursorChanged += c => { if (!IsDisposed && Cursor != c) Cursor = c ?? Cursors.Default; };
+                layeredContent.LayeredCaptureRequested += cap => { if (!IsDisposed && IsHandleCreated && Capture != cap) Capture = cap; };
+            }
+
             content.Dock = DockStyle.Fill;
             Controls.Add(content);
-            Opacity = 0.01;
         }
 
         public bool Wanted => wanted;
+        public float AnimProgress => animT;
 
         protected override bool ShowWithoutActivation => true;
 
@@ -44,11 +83,13 @@ namespace Blend
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= 0x80 | 0x08000000;   // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-                if (rounded) cp.ClassStyle |= 0x20000;   // CS_DROPSHADOW for floating bottom bar
+                cp.ExStyle |= Surface.WS_EX_TOOLWINDOW | Surface.WS_EX_NOACTIVATE | Surface.WS_EX_LAYERED;
                 return cp;
             }
         }
+
+        float CurrentScale => layeredContent != null ? Math.Max(0.5f, layeredContent.DpiScale) : Dpi.Primary;
+        int S(float v) => (int)Math.Round(v * CurrentScale);
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -58,72 +99,258 @@ namespace Blend
 
         public void ApplyEdge()
         {
-            if (!IsHandleCreated) return;
-            if (rounded) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, 8f);
+            if (Visible && IsHandleCreated)
+                CompositeNow();
+        }
+
+        public void SetVideoBounds(Rectangle screenVideoRect)
+        {
+            if (videoScreenBounds == screenVideoRect) return;
+            videoScreenBounds = screenVideoRect;
+            if (Visible && IsHandleCreated)
+                UpdateBackdrop();
         }
 
         public void SetTargetBounds(Rectangle r)
         {
-            if (restBounds == r && Bounds.Size == r.Size) return;
+            bool sizeChanged = Bounds.Size != r.Size || restBounds.Size != r.Size;
+            if (restBounds == r && !sizeChanged) return;
             restBounds = r;
+            if (content != null && !content.IsDisposed && content.Dock == DockStyle.Fill && content.Size != r.Size)
+                content.Size = r.Size;
             ApplyAnim(animT);
+            if (sizeChanged && Visible && IsHandleCreated)
+                CompositeNow();
         }
 
-        void ApplyAnim(float t)
+        void OnContentInvalidated()
         {
-            animT = Motion.Clamp01(t);
-            Opacity = Math.Max(0.01, full * animT);
+            if (!Visible || !IsHandleCreated || IsDisposed || layeredContent == null || !layeredContent.IsLayeredHosted)
+                return;
+            if (repaintQueued) return;
+            repaintQueued = true;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    repaintQueued = false;
+                    if (Visible && IsHandleCreated && !IsDisposed)
+                        CompositeNow();
+                }));
+            }
+            catch { repaintQueued = false; }
+        }
+
+        void ApplyAnim(float rawT)
+        {
+            animT = Motion.Clamp01(rawT);
+            int dy = 0;
+            if (slideDir != 0 && Motion.AnimationsEnabled && !restBounds.IsEmpty)
+            {
+                // On show, position settles slightly ahead of alpha tail so window bounds reach exact rest early
+                float posProgress = showingIn
+                    ? Math.Min(1f, animT / 0.88f)
+                    : animT;
+                dy = (int)Math.Round(slideDir * S(slideBasePx) * (1f - posProgress));
+            }
+            currentDy = dy;
+
             if (!restBounds.IsEmpty)
             {
-                int dy = slideDir != 0 && Motion.AnimationsEnabled ? (int)Math.Round(slideDir * SlidePx * (1f - animT)) : 0;
                 var want = new Rectangle(restBounds.X, restBounds.Y + dy, restBounds.Width, restBounds.Height);
                 if (Bounds != want) Bounds = want;
+            }
+
+            if (Visible && IsHandleCreated)
+                CompositeNow();
+        }
+
+        void CompositeNow()
+        {
+            if (!IsHandleCreated || IsDisposed || Width < 1 || Height < 1) return;
+            byte masterA = (byte)Math.Max(1, Math.Min(255, (int)Math.Round(255 * full * animT)));
+            var bmp = presenter.EnsureCanvas(Width, Height);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.Clear(Color.Transparent);
+                g.CompositingMode = CompositingMode.SourceOver;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                if (layeredContent != null && Controls.Contains(content))
+                    layeredContent.PaintLayered(g, floating: true);
+                else if (content != null && !content.IsDisposed)
+                    content.DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+            }
+            presenter.Present(Handle, Location, masterA);
+            UpdateBackdrop();
+        }
+
+        void UpdateBackdrop()
+        {
+            if (!Visible || !IsHandleCreated || IsDisposed || animT <= 0.01f)
+            {
+                backdrop.Hide();
+                return;
+            }
+
+            Rectangle vid = !videoScreenBounds.IsEmpty ? videoScreenBounds : Bounds;
+            if (vid.Width < 4 || vid.Height < 4) { backdrop.Hide(); return; }
+
+            byte scrimAlpha = (byte)Math.Max(1, Math.Min(255, (int)Math.Round(255 * animT)));
+            IntPtr ownerHwnd = Owner != null && Owner.IsHandleCreated ? Owner.Handle : IntPtr.Zero;
+
+            if (!rounded && slideDir < 0)
+            {
+                // Top cinematic edge scrim spanning full video width behind TopBar
+                int sh = Math.Min(S(88), Math.Max(Height + S(8), vid.Height / 2));
+                var scrimRect = new Rectangle(vid.X, vid.Y, vid.Width, sh);
+                backdrop.RenderAndShow(ownerHwnd, scrimRect, scrimAlpha, (g, sz) =>
+                {
+                    Surface.DrawCinematicScrim(g, new Rectangle(0, 0, sz.Width, sz.Height), fromTop: true, maxAlpha: 164);
+                }, insertBehindHwnd: Handle);
+            }
+            else if (rounded)
+            {
+                // Bottom cinematic edge scrim + multi-pass feathered floating dock shadow behind BottomBar
+                int sh = Math.Min(S(142), Math.Max(Height + S(28), vid.Height * 3 / 5));
+                var scrimRect = new Rectangle(vid.X, vid.Bottom - sh, vid.Width, sh);
+                var dockLocal = new RectangleF(
+                    Bounds.X - scrimRect.X,
+                    Bounds.Y - scrimRect.Y,
+                    Bounds.Width,
+                    Bounds.Height);
+                float rad = layeredContent != null ? layeredContent.CornerRadiusPx : S(18);
+                float spread = S(20);
+                float offY = S(6);
+
+                backdrop.RenderAndShow(ownerHwnd, scrimRect, scrimAlpha, (g, sz) =>
+                {
+                    Surface.DrawCinematicScrim(g, new Rectangle(0, 0, sz.Width, sz.Height), fromTop: false, maxAlpha: 176);
+                    Surface.DrawFeatheredShadow(g, dockLocal, rad, spread, offY, 1f);
+                }, insertBehindHwnd: Handle);
             }
         }
 
         public void Retheme()
         {
             BackColor = Theme.Bar;
-            ApplyEdge();
             if (content != null && !content.IsDisposed) content.Invalidate();
+            if (Visible && IsHandleCreated) CompositeNow();
         }
 
         public void DetachContent()
         {
+            if (layeredContent != null) layeredContent.IsLayeredHosted = false;
             if (content != null && Controls.Contains(content)) Controls.Remove(content);
+            backdrop.Hide();
         }
 
         public void AttachContent()
         {
             if (content == null || content.IsDisposed) return;
+            if (layeredContent != null) layeredContent.IsLayeredHosted = true;
             content.Dock = DockStyle.Fill;
             if (!Controls.Contains(content)) Controls.Add(content);
+            if (!restBounds.IsEmpty) content.Size = restBounds.Size;
         }
 
         public void SetShown(Form owner, bool show, bool instant = false)
         {
             if (show == wanted && !instant) return;
             wanted = show;
+            showingIn = show;
+
             if (show && !Visible)
             {
-                animT = instant || !Motion.AnimationsEnabled ? 1f : 0f;
-                ApplyAnim(animT);
+                animT = instant || !Motion.AnimationsEnabled ? 1f : 0.02f;
+                if (!restBounds.IsEmpty)
+                {
+                    int startDy = instant || !Motion.AnimationsEnabled ? 0 : slideDir * S(slideBasePx);
+                    Bounds = new Rectangle(restBounds.X, restBounds.Y + startDy, restBounds.Width, restBounds.Height);
+                }
                 if (Owner == null) Show(owner); else Visible = true;
+                ApplyAnim(animT);
             }
+
             if (instant || !Motion.AnimationsEnabled)
             {
                 Motion.Cancel(this, "show");
-                if (show) ApplyAnim(1f);
-                else { animT = 0f; Hide(); }
+                if (show)
+                {
+                    showingIn = false;
+                    ApplyAnim(1f);
+                }
+                else
+                {
+                    animT = 0f;
+                    backdrop.Hide();
+                    Hide();
+                }
             }
             else if (Visible)
             {
-                double ms = show ? Motion.BarInMs : FadeOutMs;
-                Motion.To(this, "show", animT, show ? 1f : 0f, ms, ApplyAnim, show ? (Func<float, float>)Motion.EaseOut : Motion.EaseInOut, () =>
+                double ms = show ? Motion.BarInMs : Motion.BarOutMs;
+                float from = animT;
+                float to = show ? 1f : 0f;
+                // Drive progress with Quintic ease-out for both silky entrance (~210ms) and gentle auto-hide (~230ms)
+                Motion.To(this, "show", from, to, ms, ApplyAnim, Motion.EaseOutQuint, () =>
                 {
-                    if (!wanted && !IsDisposed) Hide();
+                    showingIn = false;
+                    if (!wanted && !IsDisposed)
+                    {
+                        backdrop.Hide();
+                        Hide();
+                    }
+                    else if (wanted && !IsDisposed)
+                    {
+                        ApplyAnim(1f);
+                    }
                 }, allowHidden: true);
             }
+        }
+
+        // Route mouse, wheel, and capture events cleanly to layered-hosted content (ULW sprite hits top-level HWND)
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (layeredContent != null && Controls.Contains(content))
+                layeredContent.RouteMouseMove(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (layeredContent != null && Controls.Contains(content))
+                layeredContent.RouteMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (layeredContent != null && Controls.Contains(content))
+                layeredContent.RouteMouseUp(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (layeredContent != null && Controls.Contains(content))
+                layeredContent.RouteMouseLeave();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (layeredContent != null && Controls.Contains(content))
+                layeredContent.RouteMouseWheel(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (layeredContent != null && Controls.Contains(content))
+                layeredContent.RouteCaptureChanged(Capture);
         }
 
         protected override void WndProc(ref Message m)
@@ -131,7 +358,6 @@ namespace Blend
             if (m.Msg == Native.WM_MOUSEACTIVATE)
             {
                 m.Result = (IntPtr)Native.MA_NOACTIVATE;
-                // a click on a bar still brings Blend forward, without the bar itself taking focus
                 var o = Owner;
                 if (o != null && Form.ActiveForm == null) o.BeginInvoke((Action)o.Activate);
                 return;
@@ -141,14 +367,18 @@ namespace Blend
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // Alt+F4 never reaches a window that can't be active; closing comes only from the owner
-            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; backdrop.Hide(); Hide(); }
             base.OnFormClosing(e);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) Motion.Cancel(this);
+            if (disposing)
+            {
+                Motion.Cancel(this);
+                backdrop.Dispose();
+                presenter.Dispose();
+            }
             base.Dispose(disposing);
         }
     }
@@ -170,22 +400,25 @@ namespace Blend
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Theme.Bar);
-            var edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-            using (var pen = new Pen(edge))
-                e.Graphics.DrawLine(pen, 0, 0, Width, 0);
+            var g = e.Graphics;
+            Theme.FillGradient(g, new RectangleF(0, 0, Width, Height), Theme.GlassTop, Theme.GlassBottom, 0f);
+            Color topRim = Theme.Mode == ThemeMode.Oled ? Theme.Hairline : Color.FromArgb(34, 255, 255, 255);
+            g.DrawLine(Theme.CachedPen(topRim, 1f), 0, 0, Width, 0);
         }
     }
 
-    // A small dark label for the button under the mouse (the native tooltip is a light box)
+    // Smoked-glass floating hover tooltip above BottomBar / below TopBar (32-bit UpdateLayeredWindow + feathered shadow).
     sealed class HintWindow : Form
     {
         float s;
-        readonly Timer delay = new Timer { Interval = 450 };
+        readonly Timer delay = new Timer { Interval = 420 };
+        readonly Surface.LayeredPresenter presenter = new Surface.LayeredPresenter();
+        readonly Surface.LayeredPopupWindow shadowWin = new Surface.LayeredPopupWindow(clickThrough: true);
         Control target;
         Rectangle anchor;
         string text;
         bool above;
+        float fadeT;
 
         public HintWindow(float scale)
         {
@@ -208,19 +441,11 @@ namespace Blend
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= 0x80 | 0x08000000 | 0x20;   // tool window, never active, clicks pass through
-                cp.ClassStyle |= 0x20000;                  // CS_DROPSHADOW
+                cp.ExStyle |= Surface.WS_EX_TOOLWINDOW | Surface.WS_EX_NOACTIVATE | Surface.WS_EX_TRANSPARENT | Surface.WS_EX_LAYERED;
                 return cp;
             }
         }
 
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(6));
-        }
-
-        // show text beside a client rectangle of a control after a short rest; null text hides it
         public void Point(Control c, Rectangle clientRect, string message, bool showAbove)
         {
             Cancel();
@@ -233,6 +458,7 @@ namespace Blend
         {
             delay.Stop();
             Motion.Cancel(this, "fade");
+            shadowWin.Hide();
             if (Visible) Hide();
         }
 
@@ -241,37 +467,78 @@ namespace Blend
             if (target == null || target.IsDisposed || !target.Visible) return;
             var r = target.RectangleToScreen(anchor);
             var wa = Screen.FromRectangle(r).WorkingArea;
-            using (var f = Theme.Ui(9f, s))
+            using (var f = Theme.UiSemi(8.75f, s))
             {
-                int w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20);
+                int w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(24);
                 Size = new Size(Math.Min(w, Math.Max(S(120), wa.Width - S(16))), S(28));
             }
             int x = Math.Max(wa.Left + S(4), Math.Min(wa.Right - Width - S(4), r.X + (r.Width - Width) / 2));
-            int restY = above ? r.Top - Height - S(8) : r.Bottom + S(6);
-            int slide = above ? S(4) : -S(4);
-            Opacity = Motion.AnimationsEnabled ? 0.01 : 0.98;
+            int restY = above ? r.Top - Height - S(10) : r.Bottom + S(8);
+            int slide = above ? S(6) : -S(6);
+            fadeT = Motion.AnimationsEnabled ? 0.02f : 1f;
             Location = new Point(x, Motion.AnimationsEnabled ? restY + slide : restY);
-            Show();
-            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(6));
-            Invalidate();
-            Motion.To(this, "fade", 0f, 1f, Motion.HoverMs, v =>
+            if (!Visible) Show();
+            PresentHint(Location, fadeT);
+            if (Motion.AnimationsEnabled)
             {
-                if (IsDisposed || !Visible) return;
-                Opacity = Math.Max(0.01, 0.98 * v);
-                Location = new Point(x, restY + (int)Math.Round(slide * (1f - v)));
-            }, Motion.EaseOut, allowHidden: true);
+                Motion.To(this, "fade", 0f, 1f, Motion.HoverMs, v =>
+                {
+                    if (IsDisposed || !Visible) return;
+                    fadeT = v;
+                    var loc = new Point(x, restY + (int)Math.Round(slide * (1f - v)));
+                    Location = loc;
+                    PresentHint(loc, v);
+                }, Motion.EaseOutQuint, allowHidden: true);
+            }
+        }
+
+        void PresentHint(Point loc, float alphaT)
+        {
+            if (!IsHandleCreated || IsDisposed || Width < 2 || Height < 2) return;
+            byte a = (byte)Math.Max(1, Math.Min(255, (int)Math.Round(250 * Motion.Clamp01(alphaT))));
+            var bmp = presenter.EnsureCanvas(Width, Height);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.Clear(Color.Transparent);
+                g.CompositingMode = CompositingMode.SourceOver;
+                PaintHint(g);
+            }
+            presenter.Present(Handle, loc, a);
+
+            int pad = S(12);
+            var shRect = new Rectangle(loc.X - pad, loc.Y - pad, Width + pad * 2, Height + pad * 2);
+            float rad = Height / 2f;
+            shadowWin.RenderAndShow(IntPtr.Zero, shRect, a, (g, sz) =>
+            {
+                Surface.DrawFeatheredShadow(g, new RectangleF(pad, pad, Width, Height), rad, S(10), S(3), 0.85f);
+            }, insertBehindHwnd: Handle);
+        }
+
+        void PaintHint(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float rad = Height / 2f;
+            Surface.DrawSmokedGlass(g, new RectangleF(0, 0, Width, Height), rad, 238, s);
+            using (var f = Theme.UiSemi(8.75f, s))
+                Surface.DrawText(g, text ?? "", f, new RectangleF(S(8), 0, Width - S(16), Height), Theme.Text, Ux.C);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(Theme.MenuBack);
-            Theme.DrawTopHighlight(e.Graphics, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S(6));
-            using (var f = Theme.Ui(9f, s)) TextRenderer.DrawText(e.Graphics, text ?? "", f, ClientRectangle, Theme.Text, Ux.C);
+            PaintHint(e.Graphics);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { Motion.Cancel(this); delay.Dispose(); }
+            if (disposing)
+            {
+                Motion.Cancel(this);
+                delay.Dispose();
+                shadowWin.Dispose();
+                presenter.Dispose();
+            }
             base.Dispose(disposing);
         }
     }
@@ -348,6 +615,166 @@ namespace Blend
         {
             if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
             base.OnFormClosing(e);
+        }
+    }
+
+    enum PlaybackGlyphKind { Play, Pause, SeekForward, SeekBack }
+
+    /// <summary>
+    /// Subtle cinematic center-screen feedback glyph (translucent frosted-glass circle + crisp vector icon)
+    /// that scales 0.86 -> 1.04 and fades out over ~360ms on Play/Pause toggle or keyboard seek.
+    /// Click-through WS_EX_TRANSPARENT | WS_EX_NOACTIVATE NativeWindow; disabled when Windows Animation effects are off.
+    /// </summary>
+    sealed class PlaybackGlyph : IDisposable
+    {
+        public const double PulseMs = 360;
+
+        float s;
+        readonly Surface.LayeredPopupWindow popup = new Surface.LayeredPopupWindow(clickThrough: true);
+        IntPtr ownerHwnd;
+        Rectangle videoBounds;
+        PlaybackGlyphKind kind;
+        float progress;
+        bool active;
+
+        public PlaybackGlyph(float scale)
+        {
+            s = scale;
+        }
+
+        int S(float v) => (int)Math.Round(v * s);
+        public void SetScale(float scale) { s = scale; }
+        public bool Visible => active && popup.Visible;
+        public PlaybackGlyphKind CurrentKind => kind;
+
+        public void Trigger(IntPtr owner, Rectangle screenVideoRect, PlaybackGlyphKind glyphKind)
+        {
+            if (!Motion.AnimationsEnabled || screenVideoRect.Width < S(120) || screenVideoRect.Height < S(120))
+            {
+                Dismiss();
+                return;
+            }
+            ownerHwnd = owner;
+            videoBounds = screenVideoRect;
+            kind = glyphKind;
+            active = true;
+            progress = 0f;
+            RenderStep(0f);
+
+            Motion.To(this, "pulse", 0f, 1f, PulseMs, v =>
+            {
+                if (!active) return;
+                progress = v;
+                RenderStep(v);
+            }, t => t, () =>
+            {
+                Dismiss();
+            }, allowHidden: true);
+        }
+
+        public void Dismiss()
+        {
+            active = false;
+            Motion.Cancel(this, "pulse");
+            popup.Hide();
+        }
+
+        void RenderStep(float t)
+        {
+            t = Motion.Clamp01(t);
+            // Smooth scale 0.86 -> 1.04 on Quintic ease-out; fast 60ms luminous entrance then velvety fade-out
+            float scaleFactor = Motion.Lerp(0.86f, 1.04f, Motion.EaseOutQuint(t));
+            float alphaCurve = t < 0.16f
+                ? Motion.EaseOutQuint(t / 0.16f)
+                : 1f - Motion.EaseInOut(Math.Min(1f, (t - 0.16f) / 0.84f));
+            byte masterA = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(245 * alphaCurve)));
+            if (masterA <= 2)
+            {
+                if (t >= 0.95f) popup.Hide();
+                return;
+            }
+
+            int canvasSz = S(112);
+            var winRect = new Rectangle(
+                videoBounds.X + (videoBounds.Width - canvasSz) / 2,
+                videoBounds.Y + (videoBounds.Height - canvasSz) / 2,
+                canvasSz,
+                canvasSz);
+
+            popup.RenderAndShow(ownerHwnd, winRect, masterA, (g, sz) =>
+            {
+                PaintGlyph(g, new RectangleF(0, 0, sz.Width, sz.Height), kind, scaleFactor, s);
+            });
+        }
+
+        public static void PaintGlyph(Graphics g, RectangleF canvas, PlaybackGlyphKind glyphKind, float scaleFactor, float dpiScale)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            float diam = 68f * dpiScale * scaleFactor;
+            float cx = canvas.X + canvas.Width * 0.5f;
+            float cy = canvas.Y + canvas.Height * 0.5f;
+            var circle = new RectangleF(cx - diam * 0.5f, cy - diam * 0.5f, diam, diam);
+            float rad = diam * 0.5f;
+
+            Surface.DrawFeatheredShadow(g, circle, rad, 14f * dpiScale, 4f * dpiScale, 0.9f);
+            Surface.DrawSmokedGlass(g, circle, rad, alpha: (byte)(Theme.Mode == ThemeMode.Oled ? 214 : 202), scale: dpiScale);
+
+            float u = diam / 68f;
+            Color iconCol = Color.FromArgb(248, 250, 250, 252);
+
+            switch (glyphKind)
+            {
+                case PlaybackGlyphKind.Play:
+                {
+                    // Optically centered rounded play triangle
+                    float ox = cx + 2.2f * u;
+                    using (var path = new GraphicsPath())
+                    {
+                        var p1 = new PointF(ox - 8.5f * u, cy - 10.5f * u);
+                        var p2 = new PointF(ox + 10.5f * u, cy);
+                        var p3 = new PointF(ox - 8.5f * u, cy + 10.5f * u);
+                        path.AddPolygon(new[] { p1, p2, p3 });
+                        using (var pen = new Pen(iconCol, 3.2f * u) { LineJoin = LineJoin.Round })
+                            g.DrawPath(pen, path);
+                        g.FillPath(Theme.Brush(iconCol), path);
+                    }
+                    break;
+                }
+                case PlaybackGlyphKind.Pause:
+                {
+                    float bw = 5.2f * u, bh = 20f * u, gap = 6.2f * u;
+                    Theme.Fill(g, new RectangleF(cx - gap * 0.5f - bw, cy - bh * 0.5f, bw, bh), iconCol, bw * 0.45f);
+                    Theme.Fill(g, new RectangleF(cx + gap * 0.5f, cy - bh * 0.5f, bw, bh), iconCol, bw * 0.45f);
+                    break;
+                }
+                case PlaybackGlyphKind.SeekForward:
+                case PlaybackGlyphKind.SeekBack:
+                {
+                    float dir = glyphKind == PlaybackGlyphKind.SeekForward ? 1f : -1f;
+                    using (var pen = new Pen(iconCol, Math.Max(2f, 2.7f * u))
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round,
+                        LineJoin = LineJoin.Round,
+                    })
+                    {
+                        float w = 7.5f * u, h = 8.5f * u;
+                        float c1 = cx - dir * 5.2f * u;
+                        float c2 = cx + dir * 4.8f * u;
+                        g.DrawLines(pen, new[] { new PointF(c1 - dir * w * 0.5f, cy - h), new PointF(c1 + dir * w * 0.5f, cy), new PointF(c1 - dir * w * 0.5f, cy + h) });
+                        g.DrawLines(pen, new[] { new PointF(c2 - dir * w * 0.5f, cy - h), new PointF(c2 + dir * w * 0.5f, cy), new PointF(c2 - dir * w * 0.5f, cy + h) });
+                    }
+                    break;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            Dismiss();
+            popup.Dispose();
         }
     }
 }

@@ -6,18 +6,29 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // Blend's own title bar, floating over the top of the video: logo, file name, Pin (mini-player / keep on top),
-    // Edit video, Settings and the window buttons. Empty space drags the window, a double click maximizes.
-    sealed class TopBar : Control
+    // Cinematic top header floating over the video's top edge scrim:
+    // elevated Blend emblem, crisp shadowed file title, stream download pill, frosted-glass action pills,
+    // and rounded window controls. Preserves empty-space drag, double-click maximize, top resize, and system menu.
+    sealed class TopBar : Control, ILayeredOverlayContent
     {
         float s;
         Font fTitle, fIcon, fChrome, fPill;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+        readonly Dictionary<string, float> btnHoverT = new Dictionary<string, float>();
+        readonly Dictionary<string, float> btnPressT = new Dictionary<string, float>();
         readonly HintWindow hint;
         string hover, pressed;
         bool captionDown;
         Point captionOrigin;
         Rectangle downloadPillRect;
+
+        public bool IsLayeredHosted { get; set; }
+        public float DpiScale => s;
+        public float CornerRadiusPx => 0f;
+
+        public event Action LayeredInvalidated;
+        public event Action<Cursor> LayeredCursorChanged;
+        public event Action<bool> LayeredCaptureRequested;
 
         public string Title;                        // null = no video
         public bool Pinned, Mini, Maximized, Fullscreen, StopAfterCurrent;
@@ -43,10 +54,30 @@ namespace Blend
             hint = new HintWindow(scale);
         }
 
+        protected override void OnInvalidated(InvalidateEventArgs e)
+        {
+            base.OnInvalidated(e);
+            LayeredInvalidated?.Invoke();
+        }
+
+        void SetTopCursor(Cursor c)
+        {
+            if (Cursor != c) Cursor = c;
+            if (IsLayeredHosted) LayeredCursorChanged?.Invoke(c);
+        }
+
+        void SetTopCapture(bool cap)
+        {
+            if (IsLayeredHosted) LayeredCaptureRequested?.Invoke(cap);
+            else Capture = cap;
+        }
+
+        Control ScreenAnchorControl => IsLayeredHosted && Parent != null ? Parent : (Control)this;
+
         void BuildFonts()
         {
             fTitle?.Dispose(); fIcon?.Dispose(); fChrome?.Dispose(); fPill?.Dispose();
-            fTitle = Theme.UiSemi(9.5f, s);
+            fTitle = Theme.UiSemi(9.75f, s);
             fIcon = Theme.Icons(12f, s);
             fChrome = Theme.Icons(7.5f, s);
             fPill = Theme.UiSemi(8.25f, s);
@@ -68,7 +99,7 @@ namespace Blend
             DownloadPercent = 0;
             DownloadBytesPerSec = 0;
             DownloadSavedPath = null;
-            if (hover == "dl:cancel" || hover == "dl:open") { hover = null; hint.Cancel(); }
+            if (hover == "dl:cancel" || hover == "dl:open") { SetHoverKey(null); hint.Cancel(); }
             if (pressed == "dl:cancel" || pressed == "dl:open") pressed = null;
             Invalidate();
         }
@@ -105,7 +136,7 @@ namespace Blend
             int pillRightLimit = hits["pin"].X - S(8);
             int minTitleRight = S(44) + S(44);
             int availW = pillRightLimit - minTitleRight;
-            int pillH = S(24);
+            int pillH = S(25);
             int pillY = (Height - pillH) / 2;
             const TextFormatFlags MeasureFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
 
@@ -148,98 +179,141 @@ namespace Blend
             get
             {
                 DoLayout();
-                int x = S(44);
+                int x = S(46);
                 int rightBound = !downloadPillRect.IsEmpty ? downloadPillRect.X - S(8) : hits["pin"].X - S(8);
                 return new Rectangle(x, 0, Math.Max(0, rightBound - x), Height);
             }
         }
 
+        float HoverVal(string key) => btnHoverT.TryGetValue(key, out float v) ? Motion.Clamp01(v) : (hover == key ? 1f : 0f);
+        float PressVal(string key) => btnPressT.TryGetValue(key, out float v) ? Motion.Clamp01(v) : (pressed == key ? 1f : 0f);
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            DoLayout();
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Theme.Bar);
-            if (Theme.Hairline != Color.Empty)
+            Surface.DrawCinematicScrim(g, new Rectangle(0, 0, Width, Height), fromTop: true, maxAlpha: 170);
+            PaintLayered(g, floating: false);
+        }
+
+        public void PaintLayered(Graphics g, bool floating)
+        {
+            DoLayout();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            if (floating)
             {
-                g.SmoothingMode = SmoothingMode.None;
-                using (var p = new Pen(Theme.Hairline)) g.DrawLine(p, 0, Height - 1, Width, Height - 1);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
+                // Alpha=1 hit canvas keeps empty-space window drag, double-click maximize, top-edge resize,
+                // and right-click system menu active on UpdateLayeredWindow while visually 100% transparent
+                // over OverlayWindow's smooth 88px top cinematic edge scrim.
+                g.FillRectangle(Theme.Brush(Color.FromArgb(1, 0, 0, 0)), 0, 0, Width, Height);
             }
+
             if (DownloadStatus == StreamDownloadStatus.Downloading && Width > 0)
             {
                 int stripH = Math.Max(2, S(2));
+                var prevSmooth = g.SmoothingMode;
                 g.SmoothingMode = SmoothingMode.None;
-                using (var track = new SolidBrush(Color.FromArgb(36, Theme.Accent)))
-                    g.FillRectangle(track, 0, 0, Width, stripH);
+                g.FillRectangle(Theme.Brush(Color.FromArgb(42, Theme.Accent)), 0, 0, Width, stripH);
                 double frac = Math.Max(0, Math.Min(100, DownloadPercent)) / 100.0;
                 int fillW = frac > 0 ? Math.Max(Math.Max(2, S(3)), (int)Math.Round(Width * frac)) : 0;
                 if (fillW > 0)
-                {
-                    using (var fill = new SolidBrush(Theme.Accent))
-                        g.FillRectangle(fill, 0, 0, Math.Min(Width, fillW), stripH);
-                }
-                g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.FillRectangle(Theme.Brush(Theme.Accent), 0, 0, Math.Min(Width, fillW), stripH);
+                g.SmoothingMode = prevSmooth;
             }
-            int logo = S(22);
-            Logo.Draw(g, new RectangleF(S(12), (Height - logo) / 2f, logo, logo));
+
+            int logo = S(23);
+            var logoRect = new RectangleF(S(13), (Height - logo) / 2f, logo, logo);
+            Surface.DrawFeatheredShadow(g, logoRect, logo * 0.24f, S(5), S(1.5f), 0.7f);
+            Logo.Draw(g, logoRect);
+
             var tr = TitleRect;
             if (StopAfterCurrent && tr.Width > S(110))
             {
                 using (var fPillStop = Theme.UiSemi(8f, s))
                 {
                     string pillText = "Stop after";
-                    int pw = TextRenderer.MeasureText(pillText, fPillStop, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(16);
-                    var pill = new Rectangle(tr.Right - pw, (Height - S(22)) / 2, pw, S(22));
-                    Theme.Fill(g, pill, Theme.AccentSoft, pill.Height / 2f);
-                    TextRenderer.DrawText(g, pillText, fPillStop, pill, Theme.Accent, Ux.C);
+                    int pw = TextRenderer.MeasureText(pillText, fPillStop, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(18);
+                    var pill = new RectangleF(tr.Right - pw, (Height - S(22)) / 2f, pw, S(22));
+                    Surface.DrawSmokedGlass(g, pill, pill.Height / 2f, 208, s);
+                    Theme.Stroke(g, new RectangleF(pill.X + 0.5f, pill.Y + 0.5f, pill.Width - 1f, pill.Height - 1f), Color.FromArgb(130, Theme.Accent), pill.Height / 2f, 1f);
+                    Surface.DrawText(g, pillText, fPillStop, pill, Theme.Accent, Ux.C);
                     tr = new Rectangle(tr.X, tr.Y, Math.Max(0, tr.Width - pw - S(8)), tr.Height);
                 }
             }
-            TextRenderer.DrawText(g, Title ?? "Blend", fTitle, tr, Title == null ? Theme.Sub : Theme.Text, Ux.L);
+
+            Color titleCol = Title == null ? Color.FromArgb(215, Theme.Sub) : Theme.Text;
+            Surface.DrawText(g, Title ?? "Blend", fTitle, tr, titleCol, Ux.L, shadowAlpha: 165);
 
             if (!downloadPillRect.IsEmpty)
                 DrawDownloadPill(g, downloadPillRect);
 
-            // Pin: Pour / Pulp's button. Off = dim icon, on = accent gradient fill with a dark icon
-            var pr = hits["pin"];
-            var box = Rectangle.Inflate(pr, -S(3), -S(3));
-            if (Pinned) Theme.FillAccent(g, box, S(8), hover == "pin" ? 1f : 0f, pressed == "pin" ? 1f : 0f, topHighlight: true);
-            else if (hover == "pin" || pressed == "pin") Theme.Fill(g, box, pressed == "pin" ? Theme.CardPress : Theme.CardHi, S(8));
-            float ib = S(16);
-            Theme.DrawOnTopIcon(g, new RectangleF(pr.X + (pr.Width - ib) / 2f, pr.Y + (pr.Height - ib) / 2f, ib, ib), Pinned ? Theme.Ink : hover == "pin" ? Theme.Text : Theme.Sub, s);
+            // Right-side frosted-glass action pills (Pin, Cast, Edit, Settings)
+            DrawActionPill(g, "pin", Pinned, true, box =>
+            {
+                float ib = S(16);
+                Color ic = Pinned ? Theme.Ink : Motion.Lerp(Color.FromArgb(225, 228, 234), Color.White, HoverVal("pin"));
+                Theme.DrawOnTopIcon(g, new RectangleF(box.X + (box.Width - ib) / 2f, box.Y + (box.Height - ib) / 2f, ib, ib), ic, s);
+            });
 
-            var cr = hits["cast"];
-            if (hover == "cast" || pressed == "cast") Theme.Fill(g, Rectangle.Inflate(cr, -S(3), -S(3)), pressed == "cast" ? Theme.CardHover : Theme.CardHi, S(8));
-            DrawCastIcon(g, cr, Color.White);
+            DrawActionPill(g, "cast", false, true, box =>
+            {
+                Color ic = Motion.Lerp(Color.FromArgb(228, 230, 236), Color.White, HoverVal("cast"));
+                DrawCastIcon(g, Rectangle.Round(box), ic);
+            });
 
-            if (hits.TryGetValue("edit", out var er))
+            if (hits.ContainsKey("edit"))
             {
                 bool can = Title != null;
-                if (can && (hover == "edit" || pressed == "edit")) Theme.Fill(g, Rectangle.Inflate(er, -S(3), -S(3)), pressed == "edit" ? Theme.CardHover : Theme.CardHi, S(8));
-                DrawFilmIcon(g, er, can ? Color.White : Theme.Dim);
+                DrawActionPill(g, "edit", false, can, box =>
+                {
+                    Color ic = can ? Motion.Lerp(Color.FromArgb(228, 230, 236), Color.White, HoverVal("edit")) : Color.FromArgb(135, Theme.Dim);
+                    DrawFilmIcon(g, Rectangle.Round(box), ic);
+                });
             }
 
-            var sr = hits["settings"];
-            if (hover == "settings" || pressed == "settings") Theme.Fill(g, Rectangle.Inflate(sr, -S(3), -S(3)), pressed == "settings" ? Theme.CardHover : Theme.CardHi, S(8));
-            Theme.Glyph(g, Theme.GSettings, fIcon, sr, hover == "settings" ? Theme.Text : Theme.Sub);
+            DrawActionPill(g, "settings", false, true, box =>
+            {
+                Color ic = Motion.Lerp(Color.FromArgb(225, 228, 234), Color.White, HoverVal("settings"));
+                Surface.DrawGlyph(g, Theme.GSettings, fIcon, box, ic, shadowAlpha: 110);
+            });
 
             Chrome(g, "min", Theme.GMinimize);
             if (hits.ContainsKey("max")) Chrome(g, "max", Fullscreen ? Theme.GExitFull : Maximized ? Theme.GRestore : Theme.GMaximize);
             Chrome(g, "close", Theme.GClose);
         }
 
+        void DrawActionPill(Graphics g, string key, bool activeAccent, bool enabled, Action<RectangleF> drawIcon)
+        {
+            if (!hits.TryGetValue(key, out var r)) return;
+            float hT = enabled ? HoverVal(key) : 0f;
+            float pT = enabled ? PressVal(key) : 0f;
+            float settle = pT * 0.9f * s;
+            var box = new RectangleF(r.X + S(3), r.Y + S(3) + settle, r.Width - S(6), r.Height - S(6));
+            float rad = S(9f);
+
+            if (activeAccent)
+            {
+                Surface.DrawPrimaryAccent(g, box, rad, hT, pT, s, specularRim: true);
+            }
+            else if (enabled && (hT > 0.01f || pT > 0.01f))
+            {
+                byte a = (byte)Math.Round(Motion.Lerp(0f, 192f, hT) + 28f * pT);
+                Surface.DrawFrostedPill(g, box, rad, hT, pT, s, baseAlpha: a);
+            }
+            drawIcon(box);
+        }
+
         void DrawDownloadPill(Graphics g, Rectangle pill)
         {
             float rad = pill.Height / 2f;
-            var edgeRect = new RectangleF(pill.X + 0.5f, pill.Y + 0.5f, pill.Width - 1f, pill.Height - 1f);
+            var pf = new RectangleF(pill.X, pill.Y, pill.Width, pill.Height);
 
             if (DownloadStatus == StreamDownloadStatus.Downloading)
             {
-                Theme.Fill(g, pill, Theme.Card, rad);
-                Theme.DrawTopHighlight(g, pill, rad);
-                Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-                Theme.Stroke(g, edgeRect, border, rad, Math.Max(1, s));
+                Surface.DrawSmokedGlass(g, pf, rad, 226, s);
 
                 int iconSz = S(12);
                 var iconBox = new Rectangle(pill.X + S(9), pill.Y + (pill.Height - iconSz) / 2, iconSz, iconSz);
@@ -253,18 +327,18 @@ namespace Blend
                 string shownTxt = fullW <= textW + S(2)
                     ? fullTxt
                     : ((int)Math.Round(Math.Max(0, Math.Min(100, DownloadPercent)))).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%";
-                TextRenderer.DrawText(g, shownTxt, fPill, new Rectangle(textX, pill.Y, textW, pill.Height), Theme.Text, Ux.L);
+                Surface.DrawText(g, shownTxt, fPill, new RectangleF(textX, pill.Y, textW, pill.Height), Theme.Text, Ux.L);
 
                 if (!cancelRect.IsEmpty)
                 {
-                    bool hot = hover == "dl:cancel" || pressed == "dl:cancel";
-                    if (hot)
-                        Theme.Fill(g, cancelRect, pressed == "dl:cancel" ? Theme.CardHover : Theme.CardHi, cancelRect.Height / 2f);
+                    float hT = HoverVal("dl:cancel"), pT = PressVal("dl:cancel");
+                    if (hT > 0.01f || pT > 0.01f)
+                        Theme.Fill(g, cancelRect, Color.FromArgb((int)Math.Round(56 * Math.Max(hT, pT)), 255, 255, 255), cancelRect.Height / 2f);
                     float cx = cancelRect.X + cancelRect.Width / 2f, cy = cancelRect.Y + cancelRect.Height / 2f, d = 3.1f * s;
                     var stState = g.Save();
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    using (var pen = new Pen(hot ? Theme.Text : Theme.Sub, Math.Max(1.2f, 1.35f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (var pen = new Pen(Motion.Lerp(Theme.Sub, Theme.Text, hT), Math.Max(1.2f, 1.35f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
                         g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
                         g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
@@ -274,11 +348,10 @@ namespace Blend
             }
             else if (DownloadStatus == StreamDownloadStatus.Completed)
             {
-                bool hot = hover == "dl:open" || pressed == "dl:open";
-                Color bg = pressed == "dl:open" ? Color.FromArgb(74, Theme.Accent)
-                    : hot ? Color.FromArgb(56, Theme.Accent) : Theme.AccentSoft;
-                Theme.Fill(g, pill, bg, rad);
-                Theme.Stroke(g, edgeRect, Theme.Accent, rad, Math.Max(1, s));
+                float hT = HoverVal("dl:open"), pT = PressVal("dl:open");
+                Surface.DrawSmokedGlass(g, pf, rad, 218, s);
+                Theme.Fill(g, pf, Color.FromArgb((int)Math.Round(Motion.Lerp(38, 68, hT) + 18 * pT), Theme.Accent), rad);
+                Theme.Stroke(g, new RectangleF(pf.X + 0.5f, pf.Y + 0.5f, pf.Width - 1f, pf.Height - 1f), Color.FromArgb(185, Theme.Accent), rad, Math.Max(1f, s));
 
                 int iconSz = S(12);
                 var iconBox = new Rectangle(pill.X + S(10), pill.Y + (pill.Height - iconSz) / 2, iconSz, iconSz);
@@ -286,7 +359,7 @@ namespace Blend
 
                 int textX = iconBox.Right + S(6);
                 int textW = Math.Max(0, pill.Right - S(8) - textX);
-                TextRenderer.DrawText(g, "Saved · Open", fPill, new Rectangle(textX, pill.Y, textW, pill.Height), Theme.Accent, Ux.L);
+                Surface.DrawText(g, "Saved · Open", fPill, new RectangleF(textX, pill.Y, textW, pill.Height), Theme.Accent, Ux.L);
             }
         }
 
@@ -335,7 +408,6 @@ namespace Blend
             g.Restore(state);
         }
 
-        // crisp cast screen icon: open rounded screen frame with broadcast arcs in the bottom-left corner
         void DrawCastIcon(Graphics g, Rectangle box, Color c)
         {
             float w = 1.3f * s;
@@ -361,12 +433,10 @@ namespace Blend
                 g.DrawArc(pen, ox - r2, oy - r2, r2 * 2f, r2 * 2f, 270, 90);
             }
             float dotR = 1.0f * s;
-            using (var brush = new SolidBrush(c))
-                g.FillEllipse(brush, ox - dotR, oy - dotR, dotR * 2f, dotR * 2f);
+            g.FillEllipse(Theme.Brush(c), ox - dotR, oy - dotR, dotR * 2f, dotR * 2f);
             g.Restore(state);
         }
 
-        // a film strip in vector strokes on the pixel grid: the frame, a sprocket column each side, one cut across
         void DrawFilmIcon(Graphics g, Rectangle box, Color c)
         {
             float w = 1.3f * s;
@@ -403,10 +473,59 @@ namespace Blend
         void Chrome(Graphics g, string key, string glyph)
         {
             var r = hits[key];
-            bool hot = hover == key || pressed == key;
-            if (hot)
-                using (var b = new SolidBrush(key == "close" ? Theme.CloseRed : pressed == key ? Theme.CardHover : Theme.CardHi)) g.FillRectangle(b, r);
-            Theme.Glyph(g, glyph, fChrome, r, hot ? (key == "close" ? Color.White : Theme.Text) : Theme.Sub);
+            float hT = HoverVal(key), pT = PressVal(key);
+            if (hT > 0.01f || pT > 0.01f)
+            {
+                var pill = new RectangleF(r.X + S(4), r.Y + S(5), r.Width - S(8), r.Height - S(10));
+                float rad = S(8f);
+                if (key == "close")
+                {
+                    int a = (int)Math.Round(Motion.Lerp(0f, 232f, hT));
+                    Color cTop = Color.FromArgb(a, Theme.Mix(Theme.CloseRed, Color.White, 0.12f));
+                    Color cBot = Color.FromArgb(a, Theme.Mix(Theme.CloseRed, Color.Black, pT > 0.1f ? 0.18f : 0.06f));
+                    Theme.FillGradient(g, pill, cTop, cBot, rad);
+                    Surface.DrawSpecularRim(g, pill, rad, Color.FromArgb((int)(54 * hT), 255, 255, 255), Color.FromArgb((int)(14 * hT), 0, 0, 0), 1f);
+                }
+                else
+                {
+                    byte a = (byte)Math.Round(Motion.Lerp(0f, 184f, hT) + 28f * pT);
+                    Surface.DrawFrostedPill(g, pill, rad, hT, pT, s, baseAlpha: a);
+                }
+            }
+            Color fg = key == "close" && hT > 0.25f
+                ? Color.White
+                : Motion.Lerp(Color.FromArgb(215, 218, 224), Color.White, hT);
+            Surface.DrawGlyph(g, glyph, fChrome, r, fg, shadowAlpha: hT > 0.25f ? 0 : 120);
+        }
+
+        void SetHoverKey(string next)
+        {
+            if (hover == next) return;
+            string prev = hover;
+            hover = next;
+            if (prev != null) AnimateBtnHover(prev, 0f);
+            if (next != null) AnimateBtnHover(next, 1f);
+        }
+
+        void AnimateBtnHover(string key, float target)
+        {
+            float cur = btnHoverT.TryGetValue(key, out float v) ? v : 0f;
+            Motion.To(this, "th:" + key, cur, target, Motion.HoverMs, val =>
+            {
+                btnHoverT[key] = val;
+                Invalidate();
+            }, Motion.EaseOutQuint, allowHidden: true);
+        }
+
+        void AnimateBtnPress(string key, float target)
+        {
+            if (key == null) return;
+            float cur = btnPressT.TryGetValue(key, out float v) ? v : 0f;
+            Motion.SpringTo(this, "tp:" + key, cur, target, val =>
+            {
+                btnPressT[key] = val;
+                Invalidate();
+            }, naturalFreq: target > 0.5f ? 46f : 38f, dampingRatio: 0.84f, allowHidden: true);
         }
 
         public string Tip(string key)
@@ -433,47 +552,56 @@ namespace Blend
             return null;
         }
 
-        // the resize code for a point on the top edge, or 0
         public int EdgeAt(Point p)
         {
             if (Maximized || Fullscreen || p.Y >= S(5)) return 0;
             return p.X < S(8) ? Native.HTTOPLEFT : p.X >= Width - S(8) ? Native.HTTOPRIGHT : Native.HTTOP;
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        public void RouteMouseMove(MouseEventArgs e) => HandleMouseMove(e);
+        public void RouteMouseDown(MouseEventArgs e) => HandleMouseDown(e);
+        public void RouteMouseUp(MouseEventArgs e) => HandleMouseUp(e);
+        public void RouteMouseLeave() => HandleMouseLeave();
+        public void RouteMouseWheel(MouseEventArgs e) { }
+        public void RouteCaptureChanged(bool hasCapture) { if (!hasCapture) captionDown = false; }
+
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (!IsLayeredHosted) HandleMouseMove(e); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (!IsLayeredHosted) HandleMouseLeave(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!IsLayeredHosted) HandleMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (!IsLayeredHosted) HandleMouseUp(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!IsLayeredHosted && !Capture) captionDown = false; }
+
+        void HandleMouseMove(MouseEventArgs e)
         {
-            base.OnMouseMove(e);
             if (captionDown)
             {
                 if (Math.Abs(e.X - captionOrigin.X) > 3 || Math.Abs(e.Y - captionOrigin.Y) > 3)
                 {
                     captionDown = false;
-                    Capture = false;
+                    SetTopCapture(false);
                     if (!Fullscreen) SizeMove?.Invoke(Native.HTCAPTION);
                 }
                 return;
             }
             int edge = EdgeAt(e.Location);
             string h = edge != 0 ? null : HitAt(e.Location);
-            Cursor = edge == Native.HTTOPLEFT ? Cursors.SizeNWSE : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW : edge == Native.HTTOP ? Cursors.SizeNS : h != null ? Cursors.Hand : Cursors.Default;
+            SetTopCursor(edge == Native.HTTOPLEFT ? Cursors.SizeNWSE : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW : edge == Native.HTTOP ? Cursors.SizeNS : h != null ? Cursors.Hand : Cursors.Default);
             if (h != hover)
             {
-                hover = h;
+                SetHoverKey(h);
                 Invalidate();
-                if (h != null) hint.Point(this, hits[h], Tip(h), false); else hint.Cancel();
+                if (h != null) hint.Point(ScreenAnchorControl, hits[h], Tip(h), false); else hint.Cancel();
             }
         }
 
-        protected override void OnMouseLeave(EventArgs e)
+        void HandleMouseLeave()
         {
-            base.OnMouseLeave(e);
             hint.Cancel();
-            if (hover != null) { hover = null; Invalidate(); }
+            if (hover != null) { SetHoverKey(null); Invalidate(); }
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        void HandleMouseDown(MouseEventArgs e)
         {
-            base.OnMouseDown(e);
             hint.Cancel();
             int edge = EdgeAt(e.Location);
             string h = edge != 0 ? null : HitAt(e.Location);
@@ -481,7 +609,7 @@ namespace Blend
             if (e.Button == MouseButtons.Right)
             {
                 if (h == "pin") PinMenu?.Invoke(hits["pin"]);
-                else if (h == null) SystemMenu?.Invoke(PointToScreen(e.Location));
+                else if (h == null) SystemMenu?.Invoke(ScreenAnchorControl.PointToScreen(e.Location));
                 return;
             }
             if (e.Button != MouseButtons.Left) return;
@@ -490,19 +618,20 @@ namespace Blend
             {
                 if (Fullscreen) return;
                 if (e.Clicks >= 2) { if (!Mini) MaximizeToggle?.Invoke(); }
-                else { captionDown = true; captionOrigin = e.Location; Capture = true; }
+                else { captionDown = true; captionOrigin = e.Location; SetTopCapture(true); }
                 return;
             }
             pressed = h;
+            AnimateBtnPress(h, 1f);
             Invalidate();
         }
 
-        protected override void OnMouseUp(MouseEventArgs e)
+        void HandleMouseUp(MouseEventArgs e)
         {
-            base.OnMouseUp(e);
-            if (captionDown) { captionDown = false; if (Capture) Capture = false; return; }
+            if (captionDown) { captionDown = false; SetTopCapture(false); return; }
             string was = pressed;
             pressed = null;
+            AnimateBtnPress(was, 0f);
             Invalidate();
             if (e.Button != MouseButtons.Left || was == null || was != HitAt(e.Location)) return;
             switch (was)
@@ -519,16 +648,16 @@ namespace Blend
             }
         }
 
-        protected override void OnMouseCaptureChanged(EventArgs e)
+        public void Calm()
         {
-            base.OnMouseCaptureChanged(e);
-            if (!Capture) captionDown = false;
+            hint.Cancel();
+            SetHoverKey(null);
+            pressed = null;
+            btnPressT.Clear();
+            captionDown = false;
+            Invalidate();
         }
 
-        // the window moved or the bar is going away: no leftover hint or highlight
-        public void Calm() { hint.Cancel(); hover = pressed = null; captionDown = false; Invalidate(); }
-
-        // what a click on a button does (how the tests press them)
         public void Press(string key)
         {
             if (!Hits.ContainsKey(key)) return;
@@ -543,12 +672,23 @@ namespace Blend
             }
         }
 
-        // offscreen pictures: draw a button as hovered
-        public void HoverForTest(string key) { hover = key; Invalidate(); }
+        public void HoverForTest(string key)
+        {
+            btnHoverT.Clear();
+            btnPressT.Clear();
+            hover = key;
+            if (key != null) btnHoverT[key] = 1f;
+            Invalidate();
+        }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { hint.Dispose(); fTitle.Dispose(); fIcon.Dispose(); fChrome.Dispose(); fPill.Dispose(); }
+            if (disposing)
+            {
+                Motion.Cancel(this);
+                hint.Dispose();
+                fTitle.Dispose(); fIcon.Dispose(); fChrome.Dispose(); fPill.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

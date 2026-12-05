@@ -5,13 +5,17 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // Shown when no media is open: centred "No media", a themed "Browse" button, and "or drop a video here".
-    // Non-selectable so keyboard keys (Space, Shift, Enter, Arrows) can never accidentally open the file picker.
+    // Atmospheric "No media" welcome screen:
+    // whisper-soft radial accent ambient glow behind an elevated Blend emblem, refined typography,
+    // luminous-gradient "Browse" pill (with ambient hover bloom + spring press compression),
+    // frosted-glass secondary "Stream" button, and quiet muted shortcut hints below.
+    // Non-selectable so keyboard keys never accidentally trigger the file picker.
     sealed class EmptyView : Control
     {
         float s;
-        Font fTitle, fBtn, fHint;
+        Font fTitle, fSub, fBtn, fKey;
         bool hoverBtn, pressedBtn, hoverStream, pressedStream, captionDown;
+        float browseHoverT, browsePressT, streamHoverT, streamPressT;
         Point captionOrigin;
 
         public bool Fullscreen, Maximized, Mini, ShowStream;
@@ -35,11 +39,13 @@ namespace Blend
         void BuildFonts()
         {
             fTitle?.Dispose();
+            fSub?.Dispose();
             fBtn?.Dispose();
-            fHint?.Dispose();
-            fTitle = Theme.UiSemi(15f, s);
+            fKey?.Dispose();
+            fTitle = Theme.UiSemi(16f, s);
+            fSub = Theme.Ui(9.75f, s);
             fBtn = Theme.UiSemi(10f, s);
-            fHint = Theme.Ui(9.5f, s);
+            fKey = Theme.Ui(8.25f, s);
         }
 
         public void SetScale(float scale)
@@ -51,16 +57,26 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
+        bool Compact => Height < S(320) || Width < S(460);
+
+        int ButtonRowY
+        {
+            get
+            {
+                if (Compact) return Height / 2 + S(6);
+                return Height / 2 + S(32);
+            }
+        }
 
         public Rectangle BrowseRect
         {
             get
             {
-                int bw = S(124), bh = S(36);
-                int cy = Height / 2;
-                if (!ShowStream) return new Rectangle((Width - bw) / 2, cy - S(8), bw, bh);
-                int sw = S(112), gap = S(10), total = bw + gap + sw;
-                return new Rectangle((Width - total) / 2, cy - S(8), bw, bh);
+                int bw = S(132), bh = S(38);
+                int by = ButtonRowY;
+                if (!ShowStream) return new Rectangle((Width - bw) / 2, by, bw, bh);
+                int sw = S(118), gap = S(12), total = bw + gap + sw;
+                return new Rectangle((Width - total) / 2, by, bw, bh);
             }
         }
 
@@ -70,7 +86,7 @@ namespace Blend
             {
                 if (!ShowStream) return Rectangle.Empty;
                 var br = BrowseRect;
-                return new Rectangle(br.Right + S(10), br.Y, S(112), br.Height);
+                return new Rectangle(br.Right + S(12), br.Y, S(118), br.Height);
             }
         }
 
@@ -86,28 +102,132 @@ namespace Blend
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(Theme.Bg);
 
+            bool compact = Compact;
             var br = BrowseRect;
-            var titleRect = new Rectangle(S(24), br.Top - S(42), Math.Max(S(100), Width - S(48)), S(30));
-            TextRenderer.DrawText(g, "No media", fTitle, titleRect, Theme.Text, Ux.C);
+            float cx = Width * 0.5f;
 
-            Color bg = pressedBtn ? Theme.Mix(Theme.Accent, Color.Black, 0.12f) : hoverBtn ? Theme.AccentHover : Theme.Accent;
-            Theme.Fill(g, br, bg, br.Height / 2f);
-            TextRenderer.DrawText(g, "Browse", fBtn, br, Theme.Ink, Ux.C);
+            // 1. Whisper-soft radial accent ambient glow centered behind the Blend emblem
+            float emblemSize = compact ? S(40) : S(62);
+            float emblemTop = compact ? br.Top - S(78) : br.Top - S(148);
+            var emblemRect = new RectangleF(cx - emblemSize * 0.5f, emblemTop, emblemSize, emblemSize);
+            var glowCenter = new PointF(cx, emblemRect.Y + emblemRect.Height * 0.65f);
 
+            byte ambientAlpha = Theme.Mode == ThemeMode.Oled ? (byte)22 : (byte)32;
+            Surface.DrawAmbientBloom(g, glowCenter, S(compact ? 140 : 250), S(compact ? 100 : 175), Theme.Accent, ambientAlpha);
+
+            // 2. Elevated Blend logo emblem with soft multi-pass shadow + subtle specular catch-light
+            float emblemRad = emblemSize * Logo.TileRadius / 100f;
+            Surface.DrawFeatheredShadow(g, emblemRect, emblemRad, S(16), S(6), 1.0f);
+            Logo.Draw(g, emblemRect);
+            Surface.DrawSpecularRim(g, emblemRect, emblemRad,
+                Color.FromArgb(58, 255, 255, 255),
+                Color.FromArgb(12, 255, 255, 255),
+                Math.Max(1f, 0.95f * s));
+
+            // 3. Refined title & subtitle typography
+            int titleTop = (int)Math.Round(emblemRect.Bottom) + S(compact ? 8 : 16);
+            var titleRect = new RectangleF(S(24), titleTop, Math.Max(S(100), Width - S(48)), S(28));
+            Surface.DrawText(g, "No media", fTitle, titleRect, Theme.Text, Ux.C);
+
+            if (!compact)
+            {
+                var subRect = new RectangleF(S(24), titleTop + S(29), Math.Max(S(100), Width - S(48)), S(22));
+                string subText = Width < S(560) ? "or drop a video here" : "Drop a video or subtitle file anywhere to start playing";
+                Surface.DrawText(g, subText, fSub, subRect, Theme.Sub, Ux.C);
+            }
+
+            // 4. Luminous-gradient "Browse" pill button with soft ambient hover bloom + spring press compression
+            float bHov = Motion.Clamp01(browseHoverT);
+            float bPrs = Motion.Clamp01(browsePressT);
+            float bScale = 1f - 0.025f * bPrs;
+            float bSettle = bPrs * 1.0f * s;
+            float bwScaled = br.Width * bScale, bhScaled = br.Height * bScale;
+            var brAnim = new RectangleF(br.X + (br.Width - bwScaled) * 0.5f, br.Y + (br.Height - bhScaled) * 0.5f + bSettle, bwScaled, bhScaled);
+            float brRad = brAnim.Height * 0.5f;
+
+            byte btnBloomA = (byte)Math.Round(Motion.Lerp(18f, 44f, bHov) * (1f - 0.3f * bPrs));
+            Surface.DrawAmbientBloom(g, new PointF(brAnim.X + brAnim.Width * 0.5f, brAnim.Y + brAnim.Height * 0.55f),
+                brAnim.Width * 0.82f, brAnim.Height * 1.15f, Theme.Accent, btnBloomA);
+            Surface.DrawFeatheredShadow(g, brAnim, brRad, S(10), S(3.5f), 0.75f);
+            Surface.DrawPrimaryAccent(g, brAnim, brRad, bHov, bPrs, s, specularRim: true);
+            Surface.DrawText(g, "Browse", fBtn, brAnim, Theme.Ink, Ux.C);
+
+            // 5. Frosted-glass secondary "Stream" button (when enabled)
             if (ShowStream)
             {
                 var sr = StreamRect;
-                Color sbg = pressedStream ? Theme.CardHover : hoverStream ? Theme.CardHi : Theme.Card;
-                Theme.Fill(g, sr, sbg, sr.Height / 2f);
-                Color edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-                Theme.Stroke(g, new RectangleF(sr.X + 0.5f, sr.Y + 0.5f, sr.Width - 1, sr.Height - 1), edge, sr.Height / 2f, Math.Max(1, s));
-                TextRenderer.DrawText(g, "Stream", fBtn, sr, Theme.Text, Ux.C);
+                float sHov = Motion.Clamp01(streamHoverT);
+                float sPrs = Motion.Clamp01(streamPressT);
+                float sScale = 1f - 0.025f * sPrs;
+                float sSettle = sPrs * 1.0f * s;
+                float swScaled = sr.Width * sScale, shScaled = sr.Height * sScale;
+                var srAnim = new RectangleF(sr.X + (sr.Width - swScaled) * 0.5f, sr.Y + (sr.Height - shScaled) * 0.5f + sSettle, swScaled, shScaled);
+                float srRad = srAnim.Height * 0.5f;
+
+                Surface.DrawFeatheredShadow(g, srAnim, srRad, S(10), S(3.5f), 0.7f);
+                Surface.DrawFrostedPill(g, srAnim, srRad, sHov, sPrs, s, baseAlpha: 215);
+                Surface.DrawText(g, "Stream", fBtn, srAnim, Theme.Text, Ux.C);
             }
 
-            var hintRect = new Rectangle(S(24), br.Bottom + S(14), Math.Max(S(100), Width - S(48)), S(24));
-            TextRenderer.DrawText(g, "or drop a video here", fHint, hintRect, Theme.Dim, Ux.C);
+            // 6. Quiet muted shortcut hints below
+            if (!compact && Height >= S(380) && Width >= S(480))
+            {
+                DrawShortcutHints(g, br.Bottom + S(26));
+            }
+            else if (compact)
+            {
+                var hintRect = new RectangleF(S(16), br.Bottom + S(8), Math.Max(S(80), Width - S(32)), S(20));
+                Surface.DrawText(g, "or drop a video here", fKey, hintRect, Theme.Dim, Ux.C);
+            }
+        }
+
+        void DrawShortcutHints(Graphics g, int topY)
+        {
+            var items = ShowStream
+                ? new[] { ("Ctrl+O", "Open"), ("Ctrl+V", "Paste stream"), ("Space", "Play / Pause") }
+                : new[] { ("Ctrl+O", "Open file"), ("Space", "Play / Pause") };
+
+            const TextFormatFlags MF = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            int capPadX = S(14), capGap = S(6), groupGap = S(18), capH = S(21);
+            int totalW = 0;
+            var widths = new (int capW, int lblW)[items.Length];
+
+            for (int i = 0; i < items.Length; i++)
+            {
+                int cw = TextRenderer.MeasureText(items[i].Item1, fKey, Size.Empty, MF).Width + capPadX;
+                int lw = TextRenderer.MeasureText(items[i].Item2, fKey, Size.Empty, MF).Width + S(4);
+                widths[i] = (cw, lw);
+                totalW += cw + capGap + lw + (i < items.Length - 1 ? groupGap : 0);
+            }
+
+            if (totalW > Width - S(40)) return;
+            float x = (Width - totalW) * 0.5f;
+            Color capBg = Theme.Mode == ThemeMode.Oled ? Color.FromArgb(220, 15, 15, 19) : Color.FromArgb(200, Theme.CardSoft);
+            Color capRim = Theme.Mode == ThemeMode.Oled ? Color.FromArgb(180, Theme.Border) : Color.FromArgb(140, Theme.Border);
+
+            for (int i = 0; i < items.Length; i++)
+            {
+                var capRect = new RectangleF(x, topY, widths[i].capW, capH);
+                Theme.Fill(g, capRect, capBg, S(5.5f));
+                Theme.Stroke(g, new RectangleF(capRect.X + 0.5f, capRect.Y + 0.5f, capRect.Width - 1f, capRect.Height - 1f), capRim, S(5.5f), 1f);
+                Surface.DrawText(g, items[i].Item1, fKey, capRect, Theme.Sub, Ux.C);
+
+                x += widths[i].capW + capGap;
+                var lblRect = new RectangleF(x, topY, widths[i].lblW, capH);
+                Surface.DrawText(g, items[i].Item2, fKey, lblRect, Theme.Dim, Ux.L);
+                x += widths[i].lblW + groupGap;
+            }
+        }
+
+        void AnimateButtonStates()
+        {
+            Motion.To(this, "bHov", browseHoverT, hoverBtn ? 1f : 0f, Motion.HoverMs, v => { browseHoverT = v; Invalidate(); }, Motion.EaseOutQuint);
+            Motion.SpringTo(this, "bPrs", browsePressT, pressedBtn ? 1f : 0f, v => { browsePressT = v; Invalidate(); }, naturalFreq: pressedBtn ? 46f : 38f, dampingRatio: 0.84f);
+            Motion.To(this, "sHov", streamHoverT, hoverStream ? 1f : 0f, Motion.HoverMs, v => { streamHoverT = v; Invalidate(); }, Motion.EaseOutQuint);
+            Motion.SpringTo(this, "sPrs", streamPressT, pressedStream ? 1f : 0f, v => { streamPressT = v; Invalidate(); }, naturalFreq: pressedStream ? 46f : 38f, dampingRatio: 0.84f);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -130,13 +250,24 @@ namespace Blend
                 : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW
                 : edge == Native.HTTOP ? Cursors.SizeNS
                 : (h || hs) ? Cursors.Hand : Cursors.Default;
-            if (h != hoverBtn || hs != hoverStream) { hoverBtn = h; hoverStream = hs; Invalidate(); }
+            if (h != hoverBtn || hs != hoverStream)
+            {
+                hoverBtn = h;
+                hoverStream = hs;
+                AnimateButtonStates();
+                Invalidate();
+            }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (hoverBtn || pressedBtn || hoverStream || pressedStream) { hoverBtn = pressedBtn = hoverStream = pressedStream = false; Invalidate(); }
+            if (hoverBtn || pressedBtn || hoverStream || pressedStream)
+            {
+                hoverBtn = pressedBtn = hoverStream = pressedStream = false;
+                AnimateButtonStates();
+                Invalidate();
+            }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -156,6 +287,7 @@ namespace Blend
             {
                 pressedBtn = true;
                 Capture = true;
+                AnimateButtonStates();
                 Invalidate();
                 return;
             }
@@ -163,6 +295,7 @@ namespace Blend
             {
                 pressedStream = true;
                 Capture = true;
+                AnimateButtonStates();
                 Invalidate();
                 return;
             }
@@ -180,6 +313,7 @@ namespace Blend
             bool wasBtn = pressedBtn, wasStream = pressedStream;
             pressedBtn = pressedStream = false;
             if (Capture) Capture = false;
+            AnimateButtonStates();
             if (wasBtn)
             {
                 Invalidate();
@@ -200,13 +334,22 @@ namespace Blend
             if (!Capture)
             {
                 captionDown = false;
-                if (pressedBtn || pressedStream) { pressedBtn = pressedStream = false; Invalidate(); }
+                if (pressedBtn || pressedStream)
+                {
+                    pressedBtn = pressedStream = false;
+                    AnimateButtonStates();
+                    Invalidate();
+                }
             }
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fTitle?.Dispose(); fBtn?.Dispose(); fHint?.Dispose(); }
+            if (disposing)
+            {
+                Motion.Cancel(this);
+                fTitle?.Dispose(); fSub?.Dispose(); fBtn?.Dispose(); fKey?.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

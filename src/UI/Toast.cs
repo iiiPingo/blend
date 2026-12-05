@@ -5,23 +5,26 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // A small rounded "Frame copied" note that fades out. Its own non-activating top-level window,
-    // so it can float over mpv's video and never takes focus. A plain one lets clicks through; a clickable one
-    // carries an action ("Skipped intro   Undo") and stays longer, and while the mouse is on it.
+    // Floating smoked-glass notification capsule over libmpv's video (32-bit UpdateLayeredWindow + feathered shadow).
+    // Plain toasts let clicks pass through; action toasts ("Skipped intro   Undo") remain interactive and hold while hovered.
     sealed class Toast : Form
     {
         float s;
         readonly bool clickable;
-        readonly Timer timer = new Timer { Interval = 15 };
+        readonly Timer timer = new Timer { Interval = 12 };
+        readonly Surface.LayeredPresenter presenter = new Surface.LayeredPresenter();
+        readonly Surface.LayeredPopupWindow shadowWin = new Surface.LayeredPopupWindow(clickThrough: true);
+
         string text = "", actionText;
         Action action;
         int actionW;
-        bool hot, sticky;
-        float actionHoverT;
+        bool hot, pressedAct, sticky;
+        float actionHoverT, actionPressT;
+        float currentAlpha = 1f;
         Point restLoc;
         DateTime shownAt;
-        const double ActionHoldMs = 5000, FadeMs = 180;
-        const int SlidePx = 5;
+        const double ActionHoldMs = 5000, FadeMs = 215;
+        const int BaseSlidePx = 12;
         public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
 
         public Toast(float scale, bool clickable = false)
@@ -40,125 +43,116 @@ namespace Blend
         int S(float v) => (int)Math.Round(v * s);
         public void SetScale(float scale) { s = scale; }
         protected override bool ShowWithoutActivation => true;
+        public float CapsuleRadiusPx => Height * 0.5f;
 
         protected override CreateParams CreateParams
         {
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= 0x80 | 0x08000000;                 // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-                if (!clickable) cp.ExStyle |= 0x20;              // WS_EX_TRANSPARENT (clicks pass through)
-                cp.ClassStyle |= 0x20000;                        // CS_DROPSHADOW
+                cp.ExStyle |= Surface.WS_EX_TOOLWINDOW | Surface.WS_EX_NOACTIVATE | Surface.WS_EX_LAYERED;
+                if (!clickable) cp.ExStyle |= Surface.WS_EX_TRANSPARENT;
                 return cp;
             }
         }
 
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
-        }
-
-        protected override void OnSizeChanged(EventArgs e)
-        {
-            base.OnSizeChanged(e);
-            if (IsHandleCreated && !Theme.IsWin11)
-                Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
-        }
-
         public string Message => text;
         public string ActionText => actionText;
-        public Rectangle ActionRect => action == null ? Rectangle.Empty : new Rectangle(Width - actionW - S(8), S(6), actionW, Height - S(12));
+        public Rectangle ActionRect => action == null ? Rectangle.Empty : new Rectangle(Width - actionW - S(7), S(6), actionW, Height - S(12));
 
-        // text and size (tests render it without showing it)
         public void Prepare(string message, string actionLabel = null, Action run = null)
         {
             text = message ?? "";
             actionText = actionLabel;
             action = run;
-            hot = false;
+            hot = pressedAct = false;
             int w;
-            using (var f = Theme.UiSemi(10f, s))
-                w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(52);
+            using (var f = Theme.UiSemi(9.75f, s))
+                w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(56);
             if (run != null)
             {
                 using (var f = Theme.UiSemi(9f, s))
-                    actionW = Math.Max(S(58), TextRenderer.MeasureText(actionText ?? "", f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20));
+                    actionW = Math.Max(S(60), TextRenderer.MeasureText(actionText ?? "", f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(22));
             }
             else actionW = 0;
-            Size = new Size(w + (run != null ? actionW + S(12) : 0), S(38));
+            Size = new Size(w + (run != null ? actionW + S(12) : 0), S(40));
         }
 
-        // show near the bottom centre of the video area (screen rect)
         public void Pop(Form owner, Rectangle videoScreenRect, string message, string actionLabel = null, Action run = null)
         {
             sticky = false;
-            BackColor = Theme.Card;
             Prepare(message, actionLabel, run);
             restLoc = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
             shownAt = DateTime.UtcNow;
-            bool wasVisible = Visible;
-            if (!wasVisible)
-            {
-                Opacity = Motion.AnimationsEnabled ? 0.01 : 0.97;
-                Location = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? SlidePx : 0));
-                Owner = owner;
-                Show(owner);
-            }
-            else
-            {
-                Location = restLoc;
-                Opacity = 0.97;
-            }
-            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
-            Invalidate();
-            if (!wasVisible)
-            {
-                Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
-                {
-                    if (IsDisposed || !Visible) return;
-                    Opacity = Math.Max(0.01, 0.97 * v);
-                    Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(SlidePx * (1f - v)));
-                }, Motion.EaseOut, allowHidden: true);
-            }
+            ShowAnimated(owner);
             timer.Start();
         }
 
-        // stays visible without auto-fading until Dismiss() or action click (used for stream buffering status)
         public void PopSticky(Form owner, Rectangle videoScreenRect, string message, string actionLabel = null, Action run = null)
         {
             sticky = true;
             timer.Stop();
-            BackColor = Theme.Card;
             Prepare(message, actionLabel, run);
             restLoc = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
+            ShowAnimated(owner);
+        }
+
+        void ShowAnimated(Form owner)
+        {
             bool wasVisible = Visible;
+            int slidePx = S(BaseSlidePx);
             if (!wasVisible)
             {
-                Opacity = Motion.AnimationsEnabled ? 0.01 : 0.97;
-                Location = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? SlidePx : 0));
+                currentAlpha = Motion.AnimationsEnabled ? 0.02f : 1f;
+                var startLoc = new Point(restLoc.X, restLoc.Y + (Motion.AnimationsEnabled ? slidePx : 0));
+                Location = startLoc;
                 Owner = owner;
                 Show(owner);
+                PresentCapsule(startLoc, currentAlpha);
+                if (Motion.AnimationsEnabled)
+                {
+                    Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
+                    {
+                        if (IsDisposed || !Visible) return;
+                        currentAlpha = v;
+                        var loc = new Point(restLoc.X, restLoc.Y + (int)Math.Round(slidePx * (1f - v)));
+                        Location = loc;
+                        PresentCapsule(loc, v);
+                    }, Motion.EaseOutQuint, allowHidden: true);
+                }
             }
             else
             {
+                currentAlpha = 1f;
                 Location = restLoc;
-                Opacity = 0.97;
-            }
-            if (IsHandleCreated) Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
-            Invalidate();
-            if (!wasVisible)
-            {
-                Motion.To(this, "pop", 0f, 1f, Motion.PopupMs, v =>
-                {
-                    if (IsDisposed || !Visible) return;
-                    Opacity = Math.Max(0.01, 0.97 * v);
-                    Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(SlidePx * (1f - v)));
-                }, Motion.EaseOut, allowHidden: true);
+                PresentCapsule(restLoc, 1f);
             }
         }
 
-        // run the action, as a click on it does
+        void PresentCapsule(Point loc, float alphaT)
+        {
+            if (!IsHandleCreated || IsDisposed || Width < 2 || Height < 2) return;
+            byte masterA = (byte)Math.Max(1, Math.Min(255, (int)Math.Round(255 * Motion.Clamp01(alphaT))));
+            var bmp = presenter.EnsureCanvas(Width, Height);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.Clear(Color.Transparent);
+                g.CompositingMode = CompositingMode.SourceOver;
+                PaintCapsule(g);
+            }
+            presenter.Present(Handle, loc, masterA);
+
+            int pad = S(18);
+            var shRect = new Rectangle(loc.X - pad, loc.Y - pad, Width + pad * 2, Height + pad * 2);
+            float rad = CapsuleRadiusPx;
+            IntPtr ownerHwnd = Owner != null && Owner.IsHandleCreated ? Owner.Handle : IntPtr.Zero;
+            shadowWin.RenderAndShow(ownerHwnd, shRect, masterA, (g, sz) =>
+            {
+                Surface.DrawFeatheredShadow(g, new RectangleF(pad, pad, Width, Height), rad, S(15), S(5), 0.95f);
+            }, insertBehindHwnd: Handle);
+        }
+
         public void Invoke_()
         {
             var run = action;
@@ -172,13 +166,24 @@ namespace Blend
             timer.Stop();
             Motion.Cancel(this, "pop");
             action = null;
+            shadowWin.Hide();
             if (Visible) Hide();
         }
 
         void Step()
         {
             if (sticky) return;
-            if (action != null && Bounds.Contains(Cursor.Position)) { shownAt = DateTime.UtcNow; Opacity = 0.97; Location = restLoc; return; }
+            if (action != null && Bounds.Contains(Cursor.Position))
+            {
+                shownAt = DateTime.UtcNow;
+                if (currentAlpha < 0.99f || Location != restLoc)
+                {
+                    currentAlpha = 1f;
+                    Location = restLoc;
+                    PresentCapsule(restLoc, 1f);
+                }
+                return;
+            }
             double holdMs = Math.Max(Settings.MinOsdSeconds, Math.Min(Settings.MaxOsdSeconds, HoldSeconds)) * 1000.0;
             double hold = action != null ? Math.Max(ActionHoldMs, holdMs) : holdMs;
             double ms = (DateTime.UtcNow - shownAt).TotalMilliseconds;
@@ -186,9 +191,11 @@ namespace Blend
             if (!Motion.AnimationsEnabled) { Dismiss(); return; }
             double t = Math.Min(1.0, (ms - hold) / FadeMs);
             if (t >= 1) { Dismiss(); return; }
-            float e = Motion.EaseOut((float)t);
-            Opacity = Math.Max(0.01, 0.97 * (1f - e));
-            Location = new Point(restLoc.X, restLoc.Y + (int)Math.Round(SlidePx * e));
+            float e = Motion.EaseOutQuint((float)t);
+            currentAlpha = 1f - e;
+            var loc = new Point(restLoc.X, restLoc.Y + (int)Math.Round(S(BaseSlidePx) * e));
+            Location = loc;
+            PresentCapsule(loc, currentAlpha);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -198,22 +205,53 @@ namespace Blend
             if (now == hot) return;
             hot = now;
             Cursor = hot ? Cursors.Hand : Cursors.Default;
-            Motion.To(this, "act", actionHoverT, hot ? 1f : 0f, Motion.HoverMs, v => { actionHoverT = v; Invalidate(); }, Motion.EaseOut);
+            Motion.To(this, "act", actionHoverT, hot ? 1f : 0f, Motion.HoverMs, v =>
+            {
+                actionHoverT = v;
+                if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                else Invalidate();
+            }, Motion.EaseOutQuint, allowHidden: true);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (hot)
+            if (hot || pressedAct)
             {
                 hot = false;
-                Motion.To(this, "act", actionHoverT, 0f, Motion.HoverMs, v => { actionHoverT = v; Invalidate(); }, Motion.EaseOut);
+                pressedAct = false;
+                Motion.To(this, "act", actionHoverT, 0f, Motion.HoverMs, v =>
+                {
+                    actionHoverT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                    else Invalidate();
+                }, Motion.EaseOutQuint, allowHidden: true);
+                Motion.SpringTo(this, "actP", actionPressT, 0f, v =>
+                {
+                    actionPressT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                }, allowHidden: true);
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && ActionRect.Contains(e.Location))
+            {
+                pressedAct = true;
+                Motion.SpringTo(this, "actP", actionPressT, 1f, v =>
+                {
+                    actionPressT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                }, naturalFreq: 44f, dampingRatio: 0.86f, allowHidden: true);
             }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            pressedAct = false;
             if (e.Button == MouseButtons.Left && ActionRect.Contains(e.Location)) Log.Safe(Invoke_);
         }
 
@@ -235,32 +273,97 @@ namespace Blend
             base.OnFormClosing(e);
         }
 
+        public void PaintCapsule(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            var surface = new RectangleF(0, 0, Width, Height);
+            float rad = CapsuleRadiusPx;
+            Surface.DrawSmokedGlass(g, surface, rad, alpha: (byte)(Theme.Mode == ThemeMode.Oled ? 238 : 230), scale: s);
+
+            // Crisp vector icon badge on the left
+            float cx = S(21), cy = Height * 0.5f;
+            float badgeR = S(11);
+            bool isErr = text.IndexOf("Couldn't", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         text.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0;
+            Color tint = isErr ? Theme.Red : Theme.Accent;
+            Theme.Disc(g, new PointF(cx, cy), badgeR, Color.FromArgb(38, tint));
+            Theme.Stroke(g, new RectangleF(cx - badgeR, cy - badgeR, badgeR * 2f, badgeR * 2f), Color.FromArgb(84, tint), badgeR, 1f);
+            DrawToastIcon(g, cx, cy, tint, isErr);
+
+            int right = action != null ? actionW + S(12) : 0;
+            using (var f = Theme.UiSemi(9.75f, s))
+                Surface.DrawText(g, text, f, new RectangleF(S(38), 0, Width - S(46) - right, Height), Theme.Text, Ux.L);
+
+            if (action == null) return;
+            var ar = ActionRect;
+            float settle = Motion.Clamp01(actionPressT) * 0.8f * s;
+            var arF = new RectangleF(ar.X, ar.Y + settle, ar.Width, ar.Height);
+            Surface.DrawPrimaryAccent(g, arF, arF.Height * 0.5f, actionHoverT, actionPressT, s, specularRim: true);
+            using (var f = Theme.UiSemi(9f, s))
+                Surface.DrawText(g, actionText ?? "", f, arF, Theme.Ink, Ux.C);
+        }
+
+        void DrawToastIcon(Graphics g, float cx, float cy, Color col, bool isErr)
+        {
+            using (var pen = new Pen(col, Math.Max(1.4f, 1.55f * s))
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round,
+            })
+            {
+                if (isErr)
+                {
+                    g.DrawLine(pen, cx, cy - 3.8f * s, cx, cy + 0.8f * s);
+                    Theme.Disc(g, new PointF(cx, cy + 3.6f * s), Math.Max(1f, 1.05f * s), col);
+                }
+                else if (text.StartsWith("Skipped", StringComparison.OrdinalIgnoreCase) ||
+                         text.StartsWith("Resumed", StringComparison.OrdinalIgnoreCase) ||
+                         text.StartsWith("Playing next", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Crisp fast-forward double chevron
+                    float w = 2.8f * s, h = 3.4f * s;
+                    g.DrawLines(pen, new[] { new PointF(cx - 3.4f * s, cy - h), new PointF(cx - 0.4f * s, cy), new PointF(cx - 3.4f * s, cy + h) });
+                    g.DrawLines(pen, new[] { new PointF(cx + 0.6f * s, cy - h), new PointF(cx + 3.6f * s, cy), new PointF(cx + 0.6f * s, cy + h) });
+                }
+                else if (text.IndexOf("copied", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         text.IndexOf("Saved", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         text.IndexOf("Synced", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         text.IndexOf("added", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    // Crisp checkmark
+                    g.DrawLines(pen, new[]
+                    {
+                        new PointF(cx - 4.0f * s, cy + 0.3f * s),
+                        new PointF(cx - 1.1f * s, cy + 3.2f * s),
+                        new PointF(cx + 4.2f * s, cy - 2.8f * s),
+                    });
+                }
+                else
+                {
+                    // Crisp play/spark dot + ring
+                    Theme.Disc(g, new PointF(cx, cy), 3.0f * s, col);
+                }
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Theme.Card);
-            var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            float rad = S(10);
-            Theme.Fill(g, surface, Theme.Card, rad);
-            Theme.DrawTopHighlight(g, surface, rad);
-            Theme.Stroke(g, surface, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, rad, Math.Max(1, s));
-
-            var dot = new PointF(S(20), Height / 2f);
-            Theme.Disc(g, dot, S(6), Color.FromArgb(40, Theme.Accent));
-            Theme.Disc(g, dot, S(4), Theme.Accent);
-            int right = action != null ? actionW + S(12) : 0;
-            using (var f = Theme.UiSemi(10f, s))
-                TextRenderer.DrawText(g, text, f, new Rectangle(S(32), 0, Width - S(40) - right, Height), Theme.Text, Ux.L);
-            if (action == null) return;
-            var r = ActionRect;
-            Theme.FillAccent(g, r, r.Height / 2f, actionHoverT, 0f, topHighlight: true);
-            using (var f = Theme.UiSemi(9f, s)) TextRenderer.DrawText(g, actionText ?? "", f, r, Theme.Ink, Ux.C);
+            e.Graphics.Clear(Theme.Card);
+            PaintCapsule(e.Graphics);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { Motion.Cancel(this); timer.Dispose(); }
+            if (disposing)
+            {
+                Motion.Cancel(this);
+                timer.Dispose();
+                shadowWin.Dispose();
+                presenter.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

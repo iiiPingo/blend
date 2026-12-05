@@ -8,23 +8,34 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // The floating control bar: one custom-drawn control with hit areas (Pour-style), so every button is crisp and
-    // anti-aliased. Seek bar with chapter marks on top, buttons under it. In a narrow window (mini-player) the less
-    // used buttons step aside, and the More menu offers them instead. In the editor the row under the seek bar
-    // swaps (a short slide and fade) to the editor's own controls, and back when it closes.
-    sealed class BottomBar : Control
+    // Floating smoked-glass transport dock over libmpv's video (or docked in DockBarHost for screen share).
+    // Features a spring-inflating solid-accent seekbar with cursor hover ghost-fill and zero-lag crisp knob,
+    // blooming transport hover halos, tactile spring press compression, and in-bar editor row transition.
+    sealed class BottomBar : Control, ILayeredOverlayContent
     {
         public const int BarHeight = 78, MaxWidth = 1120;
 
         float s;
         Font fText, fSmall, fIcon, fIconBig, fIconSmall;
         readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+        readonly Dictionary<string, float> btnHoverT = new Dictionary<string, float>();
+        readonly Dictionary<string, float> btnPressT = new Dictionary<string, float>();
         readonly HintWindow hint;
         readonly SeekPreviewWindow preview;
         string hover, pressed;
         int hoverX = -1;
         double seekFrac;
-        float volHoverT;
+        float seekHotT, ghostFrac, volHoverT;
+        bool hasGhostPos;
+        bool layeredCapture;
+
+        public bool IsLayeredHosted { get; set; }
+        public float DpiScale => s;
+        public float CornerRadiusPx => !IsLayeredHosted ? 0f : (Width < S(520) ? S(14f) : S(18f));
+
+        public event Action LayeredInvalidated;
+        public event Action<Cursor> LayeredCursorChanged;
+        public event Action<bool> LayeredCaptureRequested;
 
         // what the bar shows (set by the window, then Invalidate)
         public double Position, Duration, Volume = 100, Speed = 1;
@@ -52,7 +63,7 @@ namespace Blend
         public event Action TrimDone;                          // a Start or End handle let go
 
         public const double SwapMs = 200;
-        readonly Timer swapTimer = new Timer { Interval = 15 };
+        readonly Timer swapTimer = new Timer { Interval = 12 };
         readonly System.Diagnostics.Stopwatch swapClock = new System.Diagnostics.Stopwatch();
         Bitmap swapFrom;
         bool editMode;
@@ -64,7 +75,8 @@ namespace Blend
             set
             {
                 if (editMode == value) return;
-                var before = IsHandleCreated && Visible && Width > S(40) && Height > S(40) ? RenderRow() : null;
+                bool onScreen = IsHandleCreated && (Visible || (Parent != null && Parent.Visible)) && Width > S(40) && Height > S(40);
+                var before = onScreen ? RenderRow() : null;
                 editMode = value;
                 hover = pressed = null;
                 hint.Cancel();
@@ -95,6 +107,25 @@ namespace Blend
             };
         }
 
+        protected override void OnInvalidated(InvalidateEventArgs e)
+        {
+            base.OnInvalidated(e);
+            LayeredInvalidated?.Invoke();
+        }
+
+        void SetBarCursor(Cursor c)
+        {
+            if (Cursor != c) Cursor = c;
+            if (IsLayeredHosted) LayeredCursorChanged?.Invoke(c);
+        }
+
+        void SetBarCapture(bool cap)
+        {
+            layeredCapture = cap;
+            if (IsLayeredHosted) LayeredCaptureRequested?.Invoke(cap);
+            else Capture = cap;
+        }
+
         void BuildFonts()
         {
             fText?.Dispose(); fSmall?.Dispose(); fIcon?.Dispose(); fIconBig?.Dispose(); fIconSmall?.Dispose();
@@ -122,11 +153,10 @@ namespace Blend
         public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare" || pressed == "in" || pressed == "out";
 
         // ---------------------------------------------------------------- layout (also used by the tests)
-        public Rectangle SeekRect => new Rectangle(S(16), S(8), Math.Max(S(40), Width - S(32)), S(EditMode ? 20 : 18));
+        public Rectangle SeekRect => new Rectangle(S(18), S(8), Math.Max(S(40), Width - S(36)), S(EditMode ? 20 : 18));
         public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
         public bool Shows(string key) { DoLayout(); return hits.ContainsKey(key); }
 
-        // what gives way first when the window gets narrow (the editor keeps its volume as long as it can)
         static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "queue", "bars", "speed", "mute", "anime4k", "skip", "audio", "subs" };
         static readonly string[] EditDropOrder = { "edtext", "duration", "snapkf", "redo", "volume", "delpart", "keep", "split", "crop", "undo", "mute", "parts", "time", "setout", "setin" };
 
@@ -145,11 +175,10 @@ namespace Blend
                 shortEdit = drop.Contains("edtext");
                 left = LeftSide(drop);
                 right = RightSide(drop);
-                return S(20) + left.Sum(x => x.W + x.Gap) + right.Sum(x => x.W + x.Gap) + S(8) <= Width;
+                return S(24) + left.Sum(x => x.W + x.Gap) + right.Sum(x => x.W + x.Gap) + S(8) <= Width;
             }
             int next = 0;
             while (!Fits() && next < order.Length) drop.Add(order[next++]);
-            // a wide item leaving can free room again: bring back whatever still fits, most wanted first
             for (int i = next - 2; i >= 0; i--)
             {
                 drop.Remove(order[i]);
@@ -157,9 +186,9 @@ namespace Blend
             }
             Fits();
             hits.Clear();
-            int y = S(32), h = S(36), px = S(10);
+            int y = S(32), h = S(36), px = S(12);
             foreach (var sl in left) { hits[sl.Key] = Place(sl.Key, px, y, sl.W, h); px += sl.W + sl.Gap; }
-            int r = Width - S(10);
+            int r = Width - S(12);
             foreach (var sl in right) { r -= sl.W; hits[sl.Key] = Place(sl.Key, r, y, sl.W, h); r -= sl.Gap; }
             var sr = SeekRect;
             hits["seek"] = sr;
@@ -182,7 +211,6 @@ namespace Blend
         int PillW(params string[] texts) => texts.Max(t => Measure(t, fSmall)) + S(22);
         string Zeroed(string t) => new string(t.Select(c => char.IsDigit(c) ? '0' : c).ToArray());
 
-        // ---------------------------------------------------------------- the editor's row
         List<Slot> EditRight(HashSet<string> drop)
         {
             var r = new List<Slot>();
@@ -236,7 +264,6 @@ namespace Blend
             Add("audio", S(36), S(8));
             if (ShowCopy) Add("copy", S(36), S(2));
             if (ShowBarsButton) Add("bars", S(36), S(2));
-            // Compare gives way together with the pill in a narrow bar
             if (!drop.Contains("anime4k"))
             {
                 if (ShowCompare) Add("compare", S(36), S(4));
@@ -245,17 +272,15 @@ namespace Blend
             return r;
         }
 
-        // wide enough for the longest label beside "Anime4K", so the pill never changes size or overlaps itself
         int PillWidth()
         {
-            int Measure(string t, Font f) => TextRenderer.MeasureText(t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-            int widest = new[] { "Off", "Fast", "Balanced", "HQ", "Original" }.Max(t => Measure(t, fSmall));
-            return Math.Max(S(126), S(24) + Measure("Anime4K", fText) + S(10) + widest + S(14));
+            int Measure_(string t, Font f) => TextRenderer.MeasureText(t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            int widest = new[] { "Off", "Fast", "Balanced", "HQ", "Original" }.Max(t => Measure_(t, fSmall));
+            return Math.Max(S(126), S(24) + Measure_("Anime4K", fText) + S(10) + widest + S(14));
         }
 
         int TimeWidth()
         {
-            // measured with every digit as 0, so the buttons never shuffle while the clock runs
             string end = Time(Duration);
             string widest = new string((shortTime ? end : end + " / " + end).Select(c => char.IsDigit(c) ? '0' : c).ToArray());
             return TextRenderer.MeasureText(widest, fText, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(18);
@@ -273,19 +298,43 @@ namespace Blend
         // ---------------------------------------------------------------- painting
         int RowTop => S(30);
 
+        float HoverVal(string key) => btnHoverT.TryGetValue(key, out float v) ? Motion.Clamp01(v) : (hover == key ? 1f : 0f);
+        float PressVal(string key) => btnPressT.TryGetValue(key, out float v) ? Motion.Clamp01(v) : (pressed == key ? 1f : 0f);
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            DoLayout();
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Theme.Bar);
-            Theme.DrawTopHighlight(g, new RectangleF(0, 0, Width, Height), S(8));
+            if (!IsLayeredHosted)
+            {
+                Theme.FillGradient(g, new RectangleF(0, 0, Width, Height), Theme.GlassTop, Theme.GlassBottom, 0f);
+                PaintLayered(g, floating: false);
+            }
+            else
+            {
+                g.Clear(Theme.Bar);
+                PaintLayered(g, floating: true);
+            }
+        }
+
+        public void PaintLayered(Graphics g, bool floating)
+        {
+            DoLayout();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            if (floating)
+            {
+                float rad = Width < S(520) ? S(14f) : S(18f);
+                byte glassA = (byte)(Theme.Mode == ThemeMode.Oled ? 236 : 228);
+                Surface.DrawSmokedGlass(g, new RectangleF(0, 0, Width, Height), rad, glassA, s);
+            }
+
             PaintSeek(g);
             if (swapFrom == null) { PaintRow(g); return; }
 
-            // switching rows: the old one rises and fades out, the new one rises into place
             float k = (float)Math.Min(1, swapClock.Elapsed.TotalMilliseconds / SwapMs);
-            k = 1 - (1 - k) * (1 - k) * (1 - k);
+            k = Motion.EaseOutQuint(k);
             using (var now = RenderRow())
             {
                 g.SetClip(new Rectangle(0, RowTop, Width, Height - RowTop));
@@ -307,15 +356,14 @@ namespace Blend
             }
         }
 
-        // the button row as it looks now, on the bar's colour (for the switch)
         Bitmap RenderRow()
         {
             DoLayout();
-            var bmp = new Bitmap(Math.Max(1, Width), Math.Max(1, Height));
+            var bmp = new Bitmap(Math.Max(1, Width), Math.Max(1, Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Theme.Bar);
+                g.Clear(Color.Transparent);
                 PaintRow(g);
             }
             return bmp;
@@ -323,13 +371,20 @@ namespace Blend
 
         void PaintSeek(Graphics g)
         {
-            // seek bar: thin track, accent fill, chapter/edit marks, knob on hover / drag
+            // Crisp fluid seekbar (honoring de44cd8):
+            // - Solid razor-sharp Theme.Accent played fill (NO gradient, NO fuzzy glow).
+            // - Idle sleek 4px track spring-inflating smoothly to 7px on hover.
+            // - Subtle translucent cursor hover ghost-fill following the mouse along the unplayed track.
+            // - Crisp circular knob blooming cleanly on hover/drag with 1:1 zero scrub lag.
             var sr = SeekRect;
             float frac = Seeking ? (float)seekFrac : (Duration > 0 ? (float)Math.Max(0, Math.Min(1, Position / Duration)) : 0);
-            bool seekHot = HasFile && (hover == "seek" || pressed == "seek");
-            float th = EditMode ? S(8) : (seekHot ? S(6) : S(4));
+            float hot = HasFile ? Motion.Clamp01(seekHotT) : 0f;
+            float th = EditMode ? S(8) : Motion.Lerp(4f * s, 7f * s, hot);
             var track = new RectangleF(sr.X, sr.Y + (sr.Height - th) / 2f, sr.Width, th);
-            Theme.Fill(g, track, Theme.Track, th / 2);
+
+            // Sleek translucent unplayed track
+            Color trackCol = Color.FromArgb(Theme.Mode == ThemeMode.Oled ? 185 : 165, Theme.Track);
+            Theme.Fill(g, track, trackCol, th / 2f);
 
             if (Editing && Duration > 0 && Timeline != null && Timeline.Segments.Count > 0)
             {
@@ -344,57 +399,73 @@ namespace Blend
                     if (seg.Keep)
                     {
                         Color fill = item.sel ? Theme.Accent : Theme.Mix(Theme.Accent, Theme.CardHi, 0.25f);
-                        Theme.Fill(g, segRect, fill, th / 2);
+                        Theme.Fill(g, segRect, fill, th / 2f);
                     }
                     else
                     {
-                        using (var path = Theme.Round(segRect, th / 2))
+                        using (var path = Theme.Round(segRect, th / 2f))
                         using (var hb = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(95, Theme.Dim), Theme.CardSoft))
                             g.FillPath(hb, path);
                     }
-                    if (item.sel) Theme.Stroke(g, segRect, Theme.Text, th / 2, Math.Max(1.5f, 1.5f * s));
+                    if (item.sel) Theme.Stroke(g, segRect, Theme.Text, th / 2f, Math.Max(1.5f, 1.5f * s));
                 }
-                // Crisp vertical split dividers between segments
                 for (int i = 0; i < chrono.Count - 1; i++)
                 {
                     double boundary = chrono[i].seg.End;
                     if (Math.Abs(chrono[i + 1].seg.Start - boundary) > 0.25) continue;
                     float bx = track.X + track.Width * (float)(boundary / Duration);
-                    using (var b = new SolidBrush(Theme.Bar)) g.FillRectangle(b, bx - S(1.5f), track.Y - S(2), S(3), track.Height + S(4));
-                    using (var p = new Pen(Theme.Text, Math.Max(1, s))) g.DrawLine(p, bx, track.Y - S(2), bx, track.Bottom + S(2));
+                    g.FillRectangle(Theme.Brush(Color.FromArgb(230, 14, 15, 18)), bx - S(1.5f), track.Y - S(2), S(3), track.Height + S(4));
+                    g.DrawLine(Theme.CachedPen(Theme.Text, Math.Max(1f, s)), bx, track.Y - S(2), bx, track.Bottom + S(2));
                 }
                 if (Keyframes != null && Keyframes.Length > 0)
                 {
                     int step = Keyframes.Length > 140 ? (int)Math.Ceiling(Keyframes.Length / 140.0) : 1;
-                    // keyframes: faint short ticks under the track, so they never compete with the playhead
-                    using (var b = new SolidBrush(Color.FromArgb(120, Theme.Sub)))
-                        for (int i = 0; i < Keyframes.Length; i += step)
-                        {
-                            double kf = Keyframes[i];
-                            if (kf <= 0.05 || kf >= Duration - 0.05) continue;
-                            float kx = track.X + track.Width * (float)(kf / Duration);
-                            g.FillRectangle(b, kx - 0.5f, track.Bottom + S(1.5f), Math.Max(1, s), S(2.5f));
-                        }
+                    var kfBrush = Theme.Brush(Color.FromArgb(120, Theme.Sub));
+                    for (int i = 0; i < Keyframes.Length; i += step)
+                    {
+                        double kf = Keyframes[i];
+                        if (kf <= 0.05 || kf >= Duration - 0.05) continue;
+                        float kx = track.X + track.Width * (float)(kf / Duration);
+                        g.FillRectangle(kfBrush, kx - 0.5f, track.Bottom + S(1.5f), Math.Max(1, s), S(2.5f));
+                    }
                 }
                 if (hits.TryGetValue("in", out var inh) && hits.TryGetValue("out", out var outh))
                 {
                     DrawHandle(g, inh, true, hover == "in" || pressed == "in");
                     DrawHandle(g, outh, false, hover == "out" || pressed == "out");
                 }
-                // the playhead last, on top of everything: a pointer cap above the bar and a needle through it
                 DrawPlayhead(g, track.X + track.Width * frac, track);
             }
             else
             {
-                if (frac > 0) Theme.Fill(g, new RectangleF(track.X, track.Y, Math.Max(th, track.Width * frac), th), Theme.Accent, th / 2);
+                // Subtle translucent cursor hover ghost-fill along the unplayed bar
+                if (hot > 0.01f && hasGhostPos && !Seeking && Duration > 0)
+                {
+                    float gf = Motion.Clamp01(ghostFrac);
+                    if (gf > 0.002f)
+                    {
+                        int ghostA = (int)Math.Round(54f * hot);
+                        float gw = Math.Max(th, track.Width * gf);
+                        Theme.Fill(g, new RectangleF(track.X, track.Y, gw, th), Color.FromArgb(ghostA, 255, 255, 255), th / 2f);
+                    }
+                }
+
+                // Razor-sharp solid Theme.Accent played fill (NO gradient, NO glow)
+                if (frac > 0)
+                    Theme.Fill(g, new RectangleF(track.X, track.Y, Math.Max(th, track.Width * frac), th), Theme.Accent, th / 2f);
+
+                // Crisp chapter & AniSkip markers
+                Color notchBg = Color.FromArgb(220, Theme.Mode == ThemeMode.Oled ? 10 : 20, Theme.Mode == ThemeMode.Oled ? 10 : 21, Theme.Mode == ThemeMode.Oled ? 13 : 24);
                 if (Duration > 0 && ChapterTicks)
+                {
                     foreach (var c in Chapters)
                         if (c > 0.5 && c < Duration - 0.5)
                         {
                             float cx = track.X + track.Width * (float)(c / Duration);
-                            g.FillRectangle(Theme.Brush(Theme.Bar), cx - S(1.5f), track.Y - 1, Math.Max(2, S(3)), track.Height + 2);
+                            g.FillRectangle(Theme.Brush(notchBg), cx - S(1.2f), track.Y - 0.5f, Math.Max(2f, 2.4f * s), track.Height + 1f);
                             g.FillRectangle(Theme.Brush(Theme.Sub), cx - 0.5f, track.Bottom + S(2), Math.Max(1, S(1)), S(3));
                         }
+                }
                 if (Duration > 0 && SkipMarkers != null && SkipMarkers.Count > 0)
                 {
                     foreach (var seg in SkipMarkers)
@@ -404,12 +475,24 @@ namespace Blend
                             if (t <= 0.5 || t >= Duration - 0.5) continue;
                             if (ChapterTicks && Chapters.Any(c => Math.Abs(c - t) < 1.5)) continue;
                             float cx = track.X + track.Width * (float)(t / Duration);
-                            g.FillRectangle(Theme.Brush(Theme.Bar), cx - S(1.5f), track.Y - 1, Math.Max(2, S(3)), track.Height + 2);
+                            g.FillRectangle(Theme.Brush(notchBg), cx - S(1.2f), track.Y - 0.5f, Math.Max(2f, 2.4f * s), track.Height + 1f);
                             g.FillRectangle(Theme.Brush(Theme.Accent), cx - 0.5f, track.Bottom + S(2), Math.Max(1, S(1)), S(3));
                         }
                     }
                 }
-                if (seekHot) Theme.Disc(g, new PointF(track.X + track.Width * frac, track.Y + th / 2), S(7), Theme.Text);
+
+                // Crisp circular knob blooming cleanly on hover/drag (1:1 zero scrub lag, no fuzzy neon glow)
+                if (hot > 0.01f)
+                {
+                    float targetKr = (pressed == "seek" ? 7.6f : 6.6f) * s;
+                    float kr = targetKr * hot;
+                    if (kr >= 0.8f)
+                    {
+                        var kp = new PointF(track.X + track.Width * frac, track.Y + th / 2f);
+                        Theme.Disc(g, new PointF(kp.X, kp.Y + 1.0f * s), kr + 0.5f * s, Color.FromArgb((int)Math.Round(90 * hot), 0, 0, 0));
+                        Theme.Disc(g, kp, kr, Color.White);
+                    }
+                }
             }
         }
 
@@ -421,10 +504,11 @@ namespace Blend
                 if (shortSkip) Button(g, "skip", Theme.GSkip, fIcon, false);
                 else
                 {
-                    Theme.Fill(g, skip, pressed == "skip" ? Theme.CardPress : hover == "skip" ? Theme.CardHi : Theme.Card, skip.Height / 2f);
-                    Theme.DrawTopHighlight(g, skip, skip.Height / 2f);
-                    Outline(g, skip, Theme.Hairline);
-                    TextRenderer.DrawText(g, ActiveSkip == SkipKind.Outro ? "Skip outro" : "Skip intro", fSmall, skip, Theme.Text, Ux.C);
+                    float hT = HoverVal("skip"), pT = PressVal("skip");
+                    float settle = pT * 0.9f * s;
+                    var sr = new RectangleF(skip.X, skip.Y + settle, skip.Width, skip.Height);
+                    Surface.DrawFrostedPill(g, sr, sr.Height / 2f, hT, pT, s, baseAlpha: 185);
+                    Surface.DrawText(g, ActiveSkip == SkipKind.Outro ? "Skip outro" : "Skip intro", fSmall, sr, Theme.Text, Ux.C);
                 }
             }
             if (hits.ContainsKey("mute")) Button(g, "mute", Muted || Volume <= 0 ? Theme.GMute : Theme.GVolume, fIcon, false);
@@ -432,30 +516,29 @@ namespace Blend
             // volume slider: 0..150, a mark at 100%
             if (hits.TryGetValue("volume", out var vr))
             {
-                float vh = pressed == "volume" ? 1f : volHoverT;
-                float vth = Motion.Lerp(S(3), S(4.5f), vh);
+                float vh = pressed == "volume" ? 1f : Motion.Clamp01(volHoverT);
+                float vth = Motion.Lerp(3.2f * s, 5.0f * s, vh);
                 var vt = new RectangleF(vr.X + S(4), vr.Y + (vr.Height - vth) / 2f, vr.Width - S(8), vth);
-                Theme.Fill(g, vt, Theme.Track, vth / 2f);
+                Theme.Fill(g, vt, Color.FromArgb(165, Theme.Track), vth / 2f);
                 float vf = (float)Math.Max(0, Math.Min(1, Volume / 150.0));
                 float tick = vt.X + vt.Width * (100f / 150f);
                 if (!Muted && vf > 0)
                 {
-                    Theme.FillAccent(g, new RectangleF(vt.X, vt.Y, Math.Max(vth, vt.Width * Math.Min(vf, 100f / 150f)), vt.Height), vth / 2f, topHighlight: false);
-                    // past 100% is boost, in a warning colour
+                    Surface.DrawPrimaryAccent(g, new RectangleF(vt.X, vt.Y, Math.Max(vth, vt.Width * Math.Min(vf, 100f / 150f)), vt.Height), vth / 2f, vh, 0f, s, specularRim: false);
                     if (Volume > 100) Theme.Fill(g, new RectangleF(tick, vt.Y, vt.X + vt.Width * vf - tick, vt.Height), Theme.Red, 0);
                 }
                 g.FillRectangle(Theme.Brush(Theme.Sub), tick - 0.5f, vt.Y - S(3), 1, vt.Height + S(6));
                 if (vh > 0.01f)
                 {
                     var vp = new PointF(vt.X + vt.Width * vf, vt.Y + vt.Height / 2f);
-                    float vkr = Motion.Lerp(S(2f), S(6f), vh);
-                    int vg = (int)Math.Round(Theme.KnobGlow.A * 0.45f * vh);
-                    if (vg > 1) Theme.Disc(g, vp, vkr + S(2.5f), Color.FromArgb(vg, Theme.Accent));
-                    Theme.Disc(g, vp, vkr, Color.FromArgb((int)Math.Round(255 * Math.Min(1f, vh * 1.4f)), Theme.Text));
+                    float vkr = Motion.Lerp(2f * s, 6.2f * s, vh);
+                    int vg = (int)Math.Round(Theme.KnobGlow.A * 0.4f * vh);
+                    if (vg > 1) Theme.Disc(g, vp, vkr + 2.4f * s, Color.FromArgb(vg, Theme.Accent));
+                    Theme.Disc(g, new PointF(vp.X, vp.Y + 0.8f * s), vkr, Color.FromArgb((int)Math.Round(70 * vh), 0, 0, 0));
+                    Theme.Disc(g, vp, vkr, Color.FromArgb((int)Math.Round(255 * Math.Min(1f, vh * 1.4f)), Color.White));
                 }
             }
 
-            // clock; over the seek bar it shows the time under the mouse, over the volume the percentage
             if (hits.TryGetValue("time", out var tr))
             {
                 string clock = shortTime ? Time(Position) : Time(Position) + " / " + Time(Duration);
@@ -465,26 +548,31 @@ namespace Blend
                 else if ((hover == "in" || pressed == "in") && Timeline?.Current != null) { clock = "Start " + Time(Timeline.Current.Start); cc = Theme.Accent; }
                 else if ((hover == "out" || pressed == "out") && Timeline?.Current != null) { clock = "End " + Time(Timeline.Current.End); cc = Theme.Accent; }
                 else if (hover == "volume" || pressed == "volume" || hover == "mute") { clock = "Volume " + (int)Math.Round(Volume) + "%"; cc = Theme.Sub; }
-                TextRenderer.DrawText(g, clock, fText, new Rectangle(tr.X + S(8), tr.Y, tr.Width - S(8), tr.Height), cc, Ux.L);
+                Surface.DrawText(g, clock, fText, new RectangleF(tr.X + S(8), tr.Y, tr.Width - S(8), tr.Height), cc, Ux.L);
             }
 
             if (hits.TryGetValue("open", out var or))
             {
-                Theme.FillAccent(g, or, or.Height / 2f, hover == "open" ? 1f : 0f, pressed == "open" ? 1f : 0f, topHighlight: true);
-                TextRenderer.DrawText(g, "Open video", fSmall, or, Theme.Ink, Ux.C);
+                float hT = HoverVal("open"), pT = PressVal("open");
+                float settle = pT * 0.9f * s;
+                var obr = new RectangleF(or.X, or.Y + settle, or.Width, or.Height);
+                Surface.DrawPrimaryAccent(g, obr, obr.Height / 2f, hT, pT, s, specularRim: true);
+                Surface.DrawText(g, "Open video", fSmall, obr, Theme.Ink, Ux.C);
             }
 
-            // Anime4K pill: "Anime4K  Off / Fast / Balanced / HQ"
             bool aOn = Anime4K != Anime4KMode.Off;
             if (hits.TryGetValue("anime4k", out var ar))
             {
-                Theme.Fill(g, ar, pressed == "anime4k" ? Theme.CardPress : hover == "anime4k" ? Theme.CardHi : Theme.Card, ar.Height / 2f);
-                Theme.DrawTopHighlight(g, ar, ar.Height / 2f);
-                Outline(g, ar, aOn && !Comparing ? Theme.Accent : Theme.Hairline);
-                Theme.Disc(g, new PointF(ar.X + S(14), ar.Y + ar.Height / 2f), S(3.5f), aOn ? (Comparing ? Theme.Sub : Theme.Accent) : Theme.Dim);
-                var lab = new Rectangle(ar.X + S(24), ar.Y, ar.Width - S(34), ar.Height);
-                TextRenderer.DrawText(g, "Anime4K", fText, lab, Theme.Sub, Ux.L);
-                TextRenderer.DrawText(g, Comparing ? "Original" : Blend.Anime4K.Label(Anime4K), fSmall, lab, aOn ? Theme.Text : Theme.Dim, Ux.R);
+                float hT = HoverVal("anime4k"), pT = PressVal("anime4k");
+                float settle = pT * 0.8f * s;
+                var abr = new RectangleF(ar.X, ar.Y + settle, ar.Width, ar.Height);
+                Surface.DrawFrostedPill(g, abr, abr.Height / 2f, hT, pT, s, baseAlpha: 180);
+                if (aOn && !Comparing)
+                    Theme.Stroke(g, new RectangleF(abr.X + 0.5f, abr.Y + 0.5f, abr.Width - 1f, abr.Height - 1f), Color.FromArgb(190, Theme.Accent), abr.Height / 2f, Math.Max(1f, s));
+                Theme.Disc(g, new PointF(abr.X + S(14), abr.Y + abr.Height / 2f), S(3.5f), aOn ? (Comparing ? Theme.Sub : Theme.Accent) : Theme.Dim);
+                var lab = new RectangleF(abr.X + S(24), abr.Y, abr.Width - S(34), abr.Height);
+                Surface.DrawText(g, "Anime4K", fText, lab, Theme.Sub, Ux.L);
+                Surface.DrawText(g, Comparing ? "Original" : Blend.Anime4K.Label(Anime4K), fSmall, lab, aOn ? Theme.Text : Theme.Dim, Ux.R);
             }
 
             if (hits.ContainsKey("compare")) Button(g, "compare", Theme.GCompare, fIcon, Comparing, aOn);
@@ -504,14 +592,39 @@ namespace Blend
             if (hits.TryGetValue("speed", out var spd))
             {
                 bool changed = Math.Abs(Speed - 1) > 0.001;
-                var inner = Rectangle.Inflate(spd, -S(2), -S(2));
-                if (changed) Theme.Fill(g, inner, Theme.AccentSoft, S(8));
-                else if (hover == "speed" || pressed == "speed") Theme.Fill(g, inner, pressed == "speed" ? Theme.CardHover : Theme.CardHi, S(8));
-                TextRenderer.DrawText(g, SpeedText(Speed), fSmall, inner, changed ? Theme.Accent : hover == "speed" ? Theme.Text : Theme.Sub, Ux.C);
+                float hT = HoverVal("speed"), pT = PressVal("speed");
+                float settle = pT * 0.8f * s;
+                var inner = new RectangleF(spd.X + S(2), spd.Y + S(2) + settle, spd.Width - S(4), spd.Height - S(4));
+                if (changed)
+                {
+                    Theme.Fill(g, inner, Color.FromArgb((int)Math.Round(Motion.Lerp(44, 68, hT)), Theme.Accent), S(9));
+                    Theme.Stroke(g, new RectangleF(inner.X + 0.5f, inner.Y + 0.5f, inner.Width - 1f, inner.Height - 1f), Color.FromArgb(120, Theme.Accent), S(9), 1f);
+                }
+                else if (hT > 0.01f || pT > 0.01f)
+                {
+                    DrawHoverHalo(g, inner, hT, pT, S(9));
+                }
+                Surface.DrawText(g, SpeedText(Speed), fSmall, inner, changed ? Theme.Accent : Motion.Lerp(Theme.Sub, Theme.Text, hT), Ux.C);
             }
             if (hits.ContainsKey("more")) Button(g, "more", Theme.GMore, fIcon, false);
             if (hits.ContainsKey("full")) Button(g, "full", Fullscreen ? Theme.GExitFull : Theme.GFull, fIcon, false);
             if (Editing) PaintEditRow(g);
+        }
+
+        void DrawHoverHalo(Graphics g, RectangleF box, float hoverT, float pressT, float rad)
+        {
+            float scaleF = Motion.Lerp(0.86f, 1f, hoverT) * (1f - 0.05f * pressT);
+            float w = box.Width * scaleF, h = box.Height * scaleF;
+            var hr = new RectangleF(box.X + (box.Width - w) * 0.5f, box.Y + (box.Height - h) * 0.5f, w, h);
+            float r = rad >= box.Height * 0.48f ? hr.Height * 0.5f : rad * scaleF;
+            int fillA = (int)Math.Round(Motion.Lerp(0f, 38f, hoverT) + 18f * pressT);
+            if (fillA > 1)
+            {
+                Theme.Fill(g, hr, Color.FromArgb(fillA, 255, 255, 255), r);
+                int rimA = (int)Math.Round(28f * hoverT * (1f - 0.4f * pressT));
+                if (rimA > 1)
+                    Surface.DrawSpecularRim(g, hr, r, Color.FromArgb(rimA, 255, 255, 255), Color.FromArgb(rimA / 3, 255, 255, 255), 1f);
+            }
         }
 
         void PaintEditRow(Graphics g)
@@ -530,44 +643,59 @@ namespace Blend
             if (hits.TryGetValue("parts", out var pr))
             {
                 int n = Timeline?.Segments.Count ?? 0;
-                bool hot = hover == "parts" || pressed == "parts";
-                Theme.Fill(g, pr, hot ? Theme.CardHi : Theme.Card, pr.Height / 2f);
-                Outline(g, pr, Theme.Hairline);
-                var lab = new Rectangle(pr.X + S(12), pr.Y, pr.Width - S(30), pr.Height);
-                TextRenderer.DrawText(g, n + (n == 1 ? " part" : " parts"), fSmall, lab, Theme.Text, Ux.L);
-                Theme.Glyph(g, Theme.GChevron, fIconSmall, new Rectangle(pr.Right - S(22), pr.Y, S(14), pr.Height), Theme.Sub);
+                float hT = HoverVal("parts"), pT = PressVal("parts");
+                var pbr = new RectangleF(pr.X, pr.Y + pT * 0.8f * s, pr.Width, pr.Height);
+                Surface.DrawFrostedPill(g, pbr, pbr.Height / 2f, hT, pT, s, baseAlpha: 180);
+                var lab = new RectangleF(pbr.X + S(12), pbr.Y, pbr.Width - S(30), pbr.Height);
+                Surface.DrawText(g, n + (n == 1 ? " part" : " parts"), fSmall, lab, Theme.Text, Ux.L);
+                Surface.DrawGlyph(g, Theme.GChevron, fIconSmall, new RectangleF(pbr.Right - S(22), pbr.Y, S(14), pbr.Height), Theme.Sub);
             }
             if (hits.ContainsKey("undo")) Button(g, "undo", Theme.GUndo, fIcon, false, History != null && History.CanUndo);
             if (hits.ContainsKey("redo")) Button(g, "redo", Theme.GRedo, fIcon, false, History != null && History.CanRedo);
             if (hits.TryGetValue("export", out var er))
             {
                 bool ok = Timeline != null && Timeline.KeptCount > 0;
-                if (!ok) Theme.Fill(g, er, Theme.CardSoft, er.Height / 2f);
-                else Theme.FillAccent(g, er, er.Height / 2f, hover == "export" ? 1f : 0f, pressed == "export" ? 1f : 0f, topHighlight: true);
-                TextRenderer.DrawText(g, "Export", fSmall, er, ok ? Theme.Ink : Theme.Dim, Ux.C);
+                float hT = HoverVal("export"), pT = PressVal("export");
+                var ebr = new RectangleF(er.X, er.Y + (ok ? pT * 0.8f * s : 0f), er.Width, er.Height);
+                if (!ok) Theme.Fill(g, ebr, Theme.CardSoft, ebr.Height / 2f);
+                else Surface.DrawPrimaryAccent(g, ebr, ebr.Height / 2f, hT, pT, s, specularRim: true);
+                Surface.DrawText(g, "Export", fSmall, ebr, ok ? Theme.Ink : Theme.Dim, Ux.C);
             }
             Pill(g, "done", "Done", false, false, true);
         }
 
-        // a text button in the editor row: active (accent), warn (cut, red) or plain
         void Pill(Graphics g, string key, string text, bool active, bool warn, bool enabled)
         {
             if (!hits.TryGetValue(key, out var r)) return;
-            bool hot = enabled && (hover == key || pressed == key);
-            Color bg = !enabled ? Theme.CardSoft : warn ? Color.FromArgb(hot ? 82 : 48, Theme.Red) : active ? Theme.AccentSoft
-                : pressed == key ? Theme.CardPress : hot ? Theme.CardHi : Theme.Card;
-            Theme.Fill(g, r, bg, r.Height / 2f);
-            if (enabled) Theme.DrawTopHighlight(g, r, r.Height / 2f);
-            Outline(g, r, !enabled ? Theme.Border : warn ? Theme.Red : active ? Theme.Accent : Theme.Hairline);
-            TextRenderer.DrawText(g, text, fSmall, r, !enabled ? Theme.Dim : warn ? Theme.Red : active ? Theme.Accent : Theme.Text, Ux.C);
+            float hT = enabled ? HoverVal(key) : 0f;
+            float pT = enabled ? PressVal(key) : 0f;
+            var pr = new RectangleF(r.X, r.Y + pT * 0.8f * s, r.Width, r.Height);
+            float rad = pr.Height / 2f;
+
+            if (!enabled)
+            {
+                Theme.Fill(g, pr, Color.FromArgb(140, Theme.CardSoft), rad);
+                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1f, pr.Height - 1f), Theme.Border, rad, Math.Max(1f, s));
+            }
+            else if (warn)
+            {
+                Theme.Fill(g, pr, Color.FromArgb((int)Math.Round(Motion.Lerp(48, 84, hT)), Theme.Red), rad);
+                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1f, pr.Height - 1f), Theme.Red, rad, Math.Max(1f, s));
+            }
+            else if (active)
+            {
+                Theme.Fill(g, pr, Color.FromArgb((int)Math.Round(Motion.Lerp(44, 68, hT)), Theme.Accent), rad);
+                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1f, pr.Height - 1f), Theme.Accent, rad, Math.Max(1f, s));
+            }
+            else
+            {
+                Surface.DrawFrostedPill(g, pr, rad, hT, pT, s, baseAlpha: 180);
+            }
+
+            Surface.DrawText(g, text, fSmall, pr, !enabled ? Theme.Dim : warn ? Theme.Red : active ? Theme.Accent : Theme.Text, Ux.C);
         }
 
-        void Outline(Graphics g, Rectangle r, Color c) => Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), c, r.Height / 2f, Math.Max(1, s));
-
-        // editor playhead: a bright needle taller than the track with an upside-down triangle cap, all behind a dark
-        // halo, so it reads on the bright selected part, on dim parts and on the bar alike
         public static readonly Color PlayheadHalo = Color.FromArgb(235, 6, 6, 8);
-
         public RectangleF PlayheadRect { get; private set; }
 
         void DrawPlayhead(Graphics g, float x, RectangleF track)
@@ -583,8 +711,7 @@ namespace Blend
                 });
                 using (var halo = new Pen(PlayheadHalo, S(3.5f)) { LineJoin = LineJoin.Round })
                     g.DrawPath(halo, path);
-                using (var b = new SolidBrush(Theme.Text))
-                    g.FillPath(b, path);
+                g.FillPath(Theme.Brush(Theme.Text), path);
             }
             PlayheadRect = RectangleF.FromLTRB(x - capW / 2 - S(1.75f), top - S(1.75f), x + capW / 2 + S(1.75f), bottom + S(1.75f));
         }
@@ -596,25 +723,105 @@ namespace Blend
             Color fill = hot ? Theme.AccentHover : Theme.Text;
             Theme.Fill(g, new RectangleF(x, y, w, h), fill, S(3));
             float notch = S(2);
-            using (var p = new Pen(Theme.Ink, Math.Max(1, s)))
-            {
-                float nx = x + w / 2f + (isIn ? notch * 0.3f : -notch * 0.3f);
-                g.DrawLine(p, nx, y + S(4), nx, y + h - S(4));
-            }
+            float nx = x + w / 2f + (isIn ? notch * 0.3f : -notch * 0.3f);
+            g.DrawLine(Theme.CachedPen(Theme.Ink, Math.Max(1f, s)), nx, y + S(4), nx, y + h - S(4));
         }
 
         void Button(Graphics g, string key, string glyph, Font f, bool active, bool enabled = true)
         {
             var r = hits[key];
-            var inner = Rectangle.Inflate(r, -S(2), -S(2));
-            if (active) Theme.Fill(g, inner, Theme.AccentSoft, S(8));
-            else if (enabled && (hover == key || pressed == key)) Theme.Fill(g, inner, pressed == key ? Theme.CardPress : Theme.CardHi, S(8));
-            Color c = !enabled ? Theme.Dim : active ? Theme.Accent : hover == key ? Theme.Text : Theme.Sub;
-            if (key == "play") c = Theme.Text;
-            Theme.Glyph(g, glyph, f, inner, c);
+            float hT = enabled ? HoverVal(key) : 0f;
+            float pT = enabled ? PressVal(key) : 0f;
+            float settle = pT * 0.9f * s;
+            var inner = new RectangleF(r.X + S(2), r.Y + S(2) + settle, r.Width - S(4), r.Height - S(4));
+            float haloRad = key == "play" ? inner.Height * 0.5f : S(9.5f);
+
+            if (active)
+            {
+                Theme.Fill(g, inner, Color.FromArgb((int)Math.Round(Motion.Lerp(46, 72, hT)), Theme.Accent), haloRad);
+                Theme.Stroke(g, new RectangleF(inner.X + 0.5f, inner.Y + 0.5f, inner.Width - 1f, inner.Height - 1f), Color.FromArgb(115, Theme.Accent), haloRad, 1f);
+            }
+            else if (enabled && (hT > 0.01f || pT > 0.01f))
+            {
+                DrawHoverHalo(g, inner, hT, pT, haloRad);
+            }
+            else if (key == "play")
+            {
+                // Subtle resting glass disc behind Play/Pause so primary transport anchor reads immediately
+                Theme.Fill(g, inner, Color.FromArgb(20, 255, 255, 255), haloRad);
+            }
+
+            Color c = !enabled ? Theme.Dim : active ? Theme.Accent : Motion.Lerp(Theme.Sub, Theme.Text, hT);
+            if (key == "play") c = Color.White;
+            Surface.DrawGlyph(g, glyph, f, inner, c);
         }
 
-        // ---------------------------------------------------------------- input
+        // ---------------------------------------------------------------- input & spring micro-animations
+        void SetHoverKey(string next)
+        {
+            if (hover == next) return;
+            string prev = hover;
+            hover = next;
+            if (prev != null && prev != "seek" && prev != "volume")
+                AnimateBtnHover(prev, 0f);
+            if (next != null && next != "seek" && next != "volume")
+                AnimateBtnHover(next, 1f);
+            AnimateSliderHovers();
+        }
+
+        void AnimateBtnHover(string key, float target)
+        {
+            float cur = btnHoverT.TryGetValue(key, out float v) ? v : 0f;
+            Motion.To(this, "bh:" + key, cur, target, Motion.HoverMs, val =>
+            {
+                btnHoverT[key] = val;
+                Invalidate();
+            }, Motion.EaseOutQuint, allowHidden: true);
+        }
+
+        void AnimateBtnPress(string key, float target)
+        {
+            if (key == null || key == "seek" || key == "volume" || key == "in" || key == "out") return;
+            float cur = btnPressT.TryGetValue(key, out float v) ? v : 0f;
+            Motion.SpringTo(this, "bp:" + key, cur, target, val =>
+            {
+                btnPressT[key] = val;
+                Invalidate();
+            }, naturalFreq: target > 0.5f ? 46f : 38f, dampingRatio: 0.84f, allowHidden: true);
+        }
+
+        void AnimateSliderHovers()
+        {
+            float volTarget = (hover == "volume" || pressed == "volume") ? 1f : 0f;
+            Motion.SpringTo(this, "volHover", volHoverT, volTarget, v => { volHoverT = v; Invalidate(); }, naturalFreq: 34f, dampingRatio: 0.86f, allowHidden: true);
+
+            float seekTarget = HasFile && (hover == "seek" || pressed == "seek") ? 1f : 0f;
+            Motion.SpringTo(this, "seekHot", seekHotT, seekTarget, v =>
+            {
+                seekHotT = v;
+                if (v <= 0.005f) hasGhostPos = false;
+                Invalidate();
+            }, naturalFreq: 36f, dampingRatio: 0.86f, allowHidden: true);
+        }
+
+        void UpdateGhostTarget(int x)
+        {
+            if (!HasFile || Duration <= 0) return;
+            float target = (float)Fraction(x);
+            if (!hasGhostPos || !Motion.AnimationsEnabled)
+            {
+                hasGhostPos = true;
+                ghostFrac = target;
+                Motion.Cancel(this, "seekGhost");
+                return;
+            }
+            Motion.SpringTo(this, "seekGhost", ghostFrac, target, v =>
+            {
+                ghostFrac = v;
+                Invalidate();
+            }, naturalFreq: 48f, dampingRatio: 0.92f, epsilon: 0.0005f, allowHidden: true);
+        }
+
         string HitAt(Point p)
         {
             DoLayout();
@@ -674,42 +881,53 @@ namespace Blend
             }
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        public void RouteMouseMove(MouseEventArgs e) => HandleMouseMove(e);
+        public void RouteMouseDown(MouseEventArgs e) => HandleMouseDown(e);
+        public void RouteMouseUp(MouseEventArgs e) => HandleMouseUp(e);
+        public void RouteMouseLeave() => HandleMouseLeave();
+        public void RouteMouseWheel(MouseEventArgs e) => HandleMouseWheel(e);
+        public void RouteCaptureChanged(bool hasCapture) => HandleCaptureChanged(hasCapture);
+
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (!IsLayeredHosted) HandleMouseMove(e); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (!IsLayeredHosted) HandleMouseLeave(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!IsLayeredHosted) HandleMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (!IsLayeredHosted) HandleMouseUp(e); }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if (!IsLayeredHosted) HandleMouseWheel(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!IsLayeredHosted) HandleCaptureChanged(Capture); }
+
+        Control ScreenAnchorControl => IsLayeredHosted && Parent != null ? Parent : (Control)this;
+
+        void HandleMouseMove(MouseEventArgs e)
         {
-            base.OnMouseMove(e);
-            if (pressed == "seek") { hoverX = e.X; SeekAt(e.X, false); UpdateSeekPreview(e.X); return; }
+            if (pressed == "seek") { hoverX = e.X; UpdateGhostTarget(e.X); SeekAt(e.X, false); UpdateSeekPreview(e.X); return; }
             if (pressed == "in" || pressed == "out") { hoverX = e.X; TrimAt(pressed == "in", e.X); return; }
             if (pressed == "volume") { VolumeAt(e.X); return; }
             string h = HitAt(e.Location);
-            if (h == "seek") { hoverX = e.X; UpdateSeekPreview(e.X); Invalidate(); }
+            if (h == "seek") { hoverX = e.X; UpdateGhostTarget(e.X); UpdateSeekPreview(e.X); Invalidate(); }
             else preview.HidePreview();
             if (h != hover)
             {
-                hover = h;
-                AnimateSliderHovers();
-                Cursor = (h == "in" || h == "out") ? Cursors.SizeWE : h != null && h != "time" ? Cursors.Hand : Cursors.Default;
+                SetHoverKey(h);
+                SetBarCursor((h == "in" || h == "out") ? Cursors.SizeWE : h != null && h != "time" ? Cursors.Hand : Cursors.Default);
                 Invalidate();
-                if (h != null && pressed == null) hint.Point(this, hits[h], Tip(h), true); else hint.Cancel();
+                if (h != null && pressed == null) hint.Point(ScreenAnchorControl, hits[h], Tip(h), true); else hint.Cancel();
             }
         }
 
-        void AnimateSliderHovers()
+        void HandleMouseLeave()
         {
-            float volTarget = (hover == "volume" || pressed == "volume") ? 1f : 0f;
-            Motion.To(this, "volHover", volHoverT, volTarget, Motion.HoverMs, v => { volHoverT = v; Invalidate(); }, Motion.EaseOut);
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
             hint.Cancel();
             preview.HidePreview();
-            if (pressed == null && hover != null) { hover = null; hoverX = -1; AnimateSliderHovers(); Invalidate(); }
+            if (pressed == null && hover != null)
+            {
+                hoverX = -1;
+                SetHoverKey(null);
+                Invalidate();
+            }
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        void HandleMouseDown(MouseEventArgs e)
         {
-            base.OnMouseDown(e);
             hint.Cancel();
             string h = HitAt(e.Location);
             Pressed?.Invoke(h);
@@ -720,10 +938,13 @@ namespace Blend
             }
             if (e.Button != MouseButtons.Left || h == null || h == "time") return;
             pressed = h;
-            Capture = true;
+            AnimateBtnPress(h, 1f);
+            AnimateSliderHovers();
+            SetBarCapture(true);
             if (h == "seek")
             {
                 hoverX = e.X;
+                UpdateGhostTarget(e.X);
                 if (Editing && Duration > 0 && Timeline != null && Timeline.Segments.Count > 1)
                     Timeline.SelectAt(Fraction(e.X) * Duration);
                 SeekAt(e.X, true);
@@ -734,13 +955,13 @@ namespace Blend
             Invalidate();
         }
 
-        protected override void OnMouseUp(MouseEventArgs e)
+        void HandleMouseUp(MouseEventArgs e)
         {
-            base.OnMouseUp(e);
             string was = pressed;
             pressed = null;
-            Capture = false;
-            if (was == "seek") { FinishSeek(); }
+            AnimateBtnPress(was, 0f);
+            SetBarCapture(false);
+            if (was == "seek") FinishSeek();
             if (was == "compare") CompareUp?.Invoke();
             if (was == "in" || was == "out") TrimDone?.Invoke();
             if (e.Button == MouseButtons.Left && was != null && was != "seek" && was != "in" && was != "out" && was == HitAt(e.Location)) Press(was);
@@ -748,7 +969,21 @@ namespace Blend
             Invalidate();
         }
 
-        // what a click on a button does (also how the tests press them)
+        void HandleCaptureChanged(bool hasCapture)
+        {
+            if (!hasCapture && pressed != null)
+            {
+                string was = pressed;
+                pressed = null;
+                AnimateBtnPress(was, 0f);
+                if (was == "seek") FinishSeek();
+                if (was == "compare") CompareUp?.Invoke();
+                if (was == "in" || was == "out") TrimDone?.Invoke();
+                AnimateSliderHovers();
+                Invalidate();
+            }
+        }
+
         public void Press(string key)
         {
             if (!Shows(key)) return;
@@ -786,25 +1021,10 @@ namespace Blend
             Invalidate();
         }
 
-        protected override void OnMouseCaptureChanged(EventArgs e)
-        {
-            base.OnMouseCaptureChanged(e);
-            if (!Capture && pressed != null)
-            {
-                string was = pressed;
-                pressed = null;
-                if (was == "seek") FinishSeek();
-                if (was == "compare") CompareUp?.Invoke();   // never stay stuck on the original
-                if (was == "in" || was == "out") TrimDone?.Invoke();
-                Invalidate();
-            }
-        }
-
         readonly VolumeWheel wheel = new VolumeWheel();
 
-        protected override void OnMouseWheel(MouseEventArgs e)
+        void HandleMouseWheel(MouseEventArgs e)
         {
-            base.OnMouseWheel(e);
             if (!(HitAt(e.Location) is string h && (h == "volume" || h == "mute"))) return;
             int n = wheel.Notches(e.Delta);
             if (n == 0) return;
@@ -844,7 +1064,7 @@ namespace Blend
             if (!hits.TryGetValue("volume", out var r)) return;
             double f = Math.Max(0, Math.Min(1, (x - r.X - S(4)) / (double)Math.Max(1, r.Width - S(8))));
             int v = (int)Math.Round(f * 150);
-            if (Math.Abs(v - 100) <= 3) v = 100;   // a little snap at 100%
+            if (Math.Abs(v - 100) <= 3) v = 100;
             Volume = v;
             VolumeChange?.Invoke(v);
             Invalidate();
@@ -852,26 +1072,58 @@ namespace Blend
 
         void UpdateSeekPreview(int mouseX)
         {
-            if (!HasFile || Duration <= 0 || !Visible) { preview.HidePreview(); return; }
+            bool barVisible = IsLayeredHosted ? (Parent != null && Parent.Visible) : Visible;
+            if (!HasFile || Duration <= 0 || !barVisible) { preview.HidePreview(); return; }
             double sec = Fraction(mouseX) * Duration;
             Image thumb = ShowSeekPreview ? SeekThumbProvider?.Invoke(sec) : null;
             preview.ShowAt(this, SeekRect, mouseX, sec, thumb);
         }
 
-        public void Calm() { hint.Cancel(); preview.HidePreview(); if (pressed == null) { hover = null; hoverX = -1; AnimateSliderHovers(); } Invalidate(); }
+        public void Calm()
+        {
+            hint.Cancel();
+            preview.HidePreview();
+            if (pressed == null)
+            {
+                hoverX = -1;
+                SetHoverKey(null);
+            }
+            Invalidate();
+        }
 
-        // offscreen pictures: draw as if the mouse were on a button (x for the seek bar)
         public void HoverForTest(string key, int x = -1)
         {
+            btnHoverT.Clear();
+            btnPressT.Clear();
             hover = key;
             hoverX = x;
+            if (key != null) btnHoverT[key] = 1f;
             volHoverT = key == "volume" ? 1f : 0f;
+            seekHotT = key == "seek" ? 1f : 0f;
+            if (key == "seek" && x >= 0)
+            {
+                hasGhostPos = true;
+                ghostFrac = (float)Fraction(x);
+            }
+            else
+            {
+                hasGhostPos = false;
+                ghostFrac = 0f;
+            }
             Invalidate();
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { Motion.Cancel(this); swapTimer.Dispose(); swapFrom?.Dispose(); hint.Dispose(); preview.Dispose(); fText.Dispose(); fSmall.Dispose(); fIcon.Dispose(); fIconBig.Dispose(); fIconSmall.Dispose(); }
+            if (disposing)
+            {
+                Motion.Cancel(this);
+                swapTimer.Dispose();
+                swapFrom?.Dispose();
+                hint.Dispose();
+                preview.Dispose();
+                fText.Dispose(); fSmall.Dispose(); fIcon.Dispose(); fIconBig.Dispose(); fIconSmall.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

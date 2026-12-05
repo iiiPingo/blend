@@ -210,6 +210,92 @@ namespace Blend
                         Theme.CachedVerticalGrad(Theme.AccentTop, Theme.AccentBottom, 12, 34)),
                         "Theme.CachedVerticalGrad reuses cached gradient across Y offsets");
                 }
+
+                // ---- Stage 2 checks: Seekbar solid-accent rule, SeekPreviewWindow, EmptyView, Toast/VolumeHud, PlaybackGlyph
+                foreach (var mode in new[] { ThemeMode.Dark, ThemeMode.Oled })
+                {
+                    Theme.SetMode(mode);
+                    Theme.SetAccent(Theme.DefaultAccent);
+
+                    // 1. Seekbar taste rule: played fill stays solid Theme.Accent (no muddy gradient),
+                    //    hover inflates height and paints subtle cursor ghost-fill along unplayed bar
+                    using (var bar = new BottomBar(1f) { Size = new Size(900, BottomBar.BarHeight), HasFile = true, Duration = 1000, Position = 400 })
+                    using (var idleBmp = new Bitmap(900, BottomBar.BarHeight, PixelFormat.Format32bppArgb))
+                    using (var hotBmp = new Bitmap(900, BottomBar.BarHeight, PixelFormat.Format32bppArgb))
+                    {
+                        using (var g = Graphics.FromImage(idleBmp)) { g.Clear(Color.Transparent); bar.PaintLayered(g, floating: true); }
+                        bar.HoverForTest("seek", 650);
+                        using (var g = Graphics.FromImage(hotBmp)) { g.Clear(Color.Transparent); bar.PaintLayered(g, floating: true); }
+
+                        int cy = bar.SeekRect.Y + bar.SeekRect.Height / 2;
+                        Color playedA = hotBmp.GetPixel(bar.SeekRect.X + 60, cy);
+                        Color playedB = hotBmp.GetPixel(bar.SeekRect.X + 180, cy);
+                        Ok(playedA.R == Theme.Accent.R && playedA.G == Theme.Accent.G && playedA.B == Theme.Accent.B &&
+                           playedA.ToArgb() == playedB.ToArgb(),
+                           mode + " seekbar played fill is razor-sharp solid Theme.Accent with zero gradient shift");
+
+                        Color ghostPx = hotBmp.GetPixel(560, cy);
+                        Color unplayedFarPx = hotBmp.GetPixel(800, cy);
+                        Ok(ghostPx.R > unplayedFarPx.R, mode + " seekbar hover paints subtle translucent ghost-fill up to cursor");
+                    }
+
+                    // 2. Atmospheric EmptyView: OLED outer corners stay true #000000 while center has subtle ambient glow + emblem
+                    using (var ev = new EmptyView(1f) { Size = new Size(960, 600), ShowStream = true, BackColor = Theme.Bg })
+                    using (var evBmp = new Bitmap(960, 600, PixelFormat.Format32bppArgb))
+                    {
+                        var hEv = ev.Handle;
+                        ev.DrawToBitmap(evBmp, new Rectangle(0, 0, 960, 600));
+                        Color farCorner = evBmp.GetPixel(8, 8);
+                        if (mode == ThemeMode.Oled)
+                            Ok(farCorner.R == 0 && farCorner.G == 0 && farCorner.B == 0, "OLED EmptyView outer canvas stays true #000000");
+                        Ok(!ev.BrowseRect.IntersectsWith(ev.StreamRect) && ev.BrowseRect.Width > 100 && ev.StreamRect.Width > 100,
+                            mode + " EmptyView Browse and Stream pills are cleanly spaced");
+                    }
+
+                    // 3. SeekPreviewWindow card with thumbnail + anchored bottom-center timestamp pill
+                    using (var thumb = new Bitmap(160, 90, PixelFormat.Format32bppArgb))
+                    using (var spw = new SeekPreviewWindow(1f) { Size = new Size(184, 106) })
+                    using (var spBmp = new Bitmap(184, 106, PixelFormat.Format32bppArgb))
+                    {
+                        using (var tg = Graphics.FromImage(thumb)) tg.Clear(Color.FromArgb(255, 80, 120, 180));
+                        var barDummy = new BottomBar(1f) { Size = new Size(800, 78), Visible = false };
+                        // Render card directly
+                        using (var g = Graphics.FromImage(spBmp)) { g.Clear(Color.Transparent); spw.PaintCard(g); }
+                        Ok(spBmp.GetPixel(1, 1).A == 0 && spBmp.GetPixel(92, 53).A >= 220,
+                            mode + " SeekPreviewWindow has clean transparent rounded corners and smoked-glass body");
+                        barDummy.Dispose();
+                    }
+
+                    // 4. Center PlaybackGlyph renders all 4 vector glyphs cleanly and honors SPI_GETCLIENTAREAANIMATION
+                    foreach (var gk in new[] { PlaybackGlyphKind.Play, PlaybackGlyphKind.Pause, PlaybackGlyphKind.SeekForward, PlaybackGlyphKind.SeekBack })
+                    {
+                        using (var gBmp = new Bitmap(112, 112, PixelFormat.Format32bppArgb))
+                        {
+                            using (var g = Graphics.FromImage(gBmp))
+                            {
+                                g.Clear(Color.Transparent);
+                                PlaybackGlyph.PaintGlyph(g, new RectangleF(0, 0, 112, 112), gk, 1.0f, 1.0f);
+                            }
+                            Ok(gBmp.GetPixel(2, 2).A == 0 && gBmp.GetPixel(56, 56).A >= 180, mode + " PlaybackGlyph " + gk + " renders frosted circle");
+                        }
+                    }
+                }
+
+                // Verify PlaybackGlyph is disabled when Windows Animation effects are off
+                var prevAnim = Motion.AnimationsEnabledOverride;
+                try
+                {
+                    Motion.AnimationsEnabledOverride = false;
+                    using (var pg = new PlaybackGlyph(1f))
+                    {
+                        pg.Trigger(IntPtr.Zero, new Rectangle(0, 0, 800, 600), PlaybackGlyphKind.Play);
+                        Ok(!pg.Visible && Motion.ActiveCount == 0, "PlaybackGlyph disabled when Windows Animation effects are off");
+                    }
+                }
+                finally
+                {
+                    Motion.AnimationsEnabledOverride = prevAnim;
+                }
             }
             finally
             {

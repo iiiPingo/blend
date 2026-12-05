@@ -73,6 +73,7 @@ namespace Blend
             skipToast?.SetScale(s);
             streamToast?.SetScale(s);
             volumeHud?.SetScale(s);
+            playbackGlyph?.SetScale(s);
             cropOverlay?.SetScale(s);
             ApplyIcon();
         }
@@ -627,6 +628,8 @@ namespace Blend
             if (!overlaysReady || closing || WindowState == FormWindowState.Minimized) return;
             var screenClient = RectangleToScreen(ClientRectangle);
             OverlayLayout(screenClient, s, out var t, out var b);
+            topWin.SetVideoBounds(screenClient);
+            barWin.SetVideoBounds(screenClient);
             topWin.SetTargetBounds(t);
             if (topProgressWin != null && !topProgressWin.IsDisposed)
             {
