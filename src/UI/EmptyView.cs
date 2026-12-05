@@ -11,12 +11,12 @@ namespace Blend
     {
         float s;
         Font fTitle, fBtn, fHint;
-        bool hoverBtn, pressedBtn, captionDown;
+        bool hoverBtn, pressedBtn, hoverStream, pressedStream, captionDown;
         Point captionOrigin;
 
-        public bool Fullscreen, Maximized, Mini;
+        public bool Fullscreen, Maximized, Mini, ShowStream;
 
-        public event Action BrowseClicked;
+        public event Action BrowseClicked, StreamClicked;
         public event Action<int> TopSizeMove;
         public event Action TopMaximize;
         public event Action<Point> TopSystemMenu, ContextMenuWanted;
@@ -58,7 +58,19 @@ namespace Blend
             {
                 int bw = S(124), bh = S(36);
                 int cy = Height / 2;
-                return new Rectangle((Width - bw) / 2, cy - S(8), bw, bh);
+                if (!ShowStream) return new Rectangle((Width - bw) / 2, cy - S(8), bw, bh);
+                int sw = S(112), gap = S(10), total = bw + gap + sw;
+                return new Rectangle((Width - total) / 2, cy - S(8), bw, bh);
+            }
+        }
+
+        public Rectangle StreamRect
+        {
+            get
+            {
+                if (!ShowStream) return Rectangle.Empty;
+                var br = BrowseRect;
+                return new Rectangle(br.Right + S(10), br.Y, S(112), br.Height);
             }
         }
 
@@ -84,6 +96,16 @@ namespace Blend
             Theme.Fill(g, br, bg, br.Height / 2f);
             TextRenderer.DrawText(g, "Browse", fBtn, br, Theme.Ink, Ux.C);
 
+            if (ShowStream)
+            {
+                var sr = StreamRect;
+                Color sbg = pressedStream ? Theme.CardHover : hoverStream ? Theme.CardHi : Theme.Card;
+                Theme.Fill(g, sr, sbg, sr.Height / 2f);
+                Color edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+                Theme.Stroke(g, new RectangleF(sr.X + 0.5f, sr.Y + 0.5f, sr.Width - 1, sr.Height - 1), edge, sr.Height / 2f, Math.Max(1, s));
+                TextRenderer.DrawText(g, "Stream", fBtn, sr, Theme.Text, Ux.C);
+            }
+
             var hintRect = new Rectangle(S(24), br.Bottom + S(14), Math.Max(S(100), Width - S(48)), S(24));
             TextRenderer.DrawText(g, "or drop a video here", fHint, hintRect, Theme.Dim, Ux.C);
         }
@@ -103,17 +125,18 @@ namespace Blend
             }
             int edge = TopEdgeAt(e.Location);
             bool h = edge == 0 && BrowseRect.Contains(e.Location);
+            bool hs = edge == 0 && ShowStream && StreamRect.Contains(e.Location);
             Cursor = edge == Native.HTTOPLEFT ? Cursors.SizeNWSE
                 : edge == Native.HTTOPRIGHT ? Cursors.SizeNESW
                 : edge == Native.HTTOP ? Cursors.SizeNS
-                : h ? Cursors.Hand : Cursors.Default;
-            if (h != hoverBtn) { hoverBtn = h; Invalidate(); }
+                : (h || hs) ? Cursors.Hand : Cursors.Default;
+            if (h != hoverBtn || hs != hoverStream) { hoverBtn = h; hoverStream = hs; Invalidate(); }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (hoverBtn || pressedBtn) { hoverBtn = pressedBtn = false; Invalidate(); }
+            if (hoverBtn || pressedBtn || hoverStream || pressedStream) { hoverBtn = pressedBtn = hoverStream = pressedStream = false; Invalidate(); }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -136,6 +159,13 @@ namespace Blend
                 Invalidate();
                 return;
             }
+            if (ShowStream && StreamRect.Contains(e.Location))
+            {
+                pressedStream = true;
+                Capture = true;
+                Invalidate();
+                return;
+            }
             if (InTopStrip(e.Location) && !Fullscreen)
             {
                 if (e.Clicks >= 2) { if (!Mini) TopMaximize?.Invoke(); }
@@ -147,14 +177,20 @@ namespace Blend
         {
             base.OnMouseUp(e);
             captionDown = false;
-            bool wasBtn = pressedBtn;
-            pressedBtn = false;
+            bool wasBtn = pressedBtn, wasStream = pressedStream;
+            pressedBtn = pressedStream = false;
             if (Capture) Capture = false;
             if (wasBtn)
             {
                 Invalidate();
                 if (e.Button == MouseButtons.Left && BrowseRect.Contains(e.Location))
                     BrowseClicked?.Invoke();
+            }
+            else if (wasStream)
+            {
+                Invalidate();
+                if (e.Button == MouseButtons.Left && ShowStream && StreamRect.Contains(e.Location))
+                    StreamClicked?.Invoke();
             }
         }
 
@@ -164,7 +200,7 @@ namespace Blend
             if (!Capture)
             {
                 captionDown = false;
-                if (pressedBtn) { pressedBtn = false; Invalidate(); }
+                if (pressedBtn || pressedStream) { pressedBtn = pressedStream = false; Invalidate(); }
             }
         }
 

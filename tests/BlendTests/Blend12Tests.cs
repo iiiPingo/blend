@@ -394,10 +394,10 @@ namespace Blend
             var merged = Settings.Load(ini);
             Ok(Math.Abs(merged.OsdSeconds - 1.5) < 0.001 && merged.SeekShort == 12, "OSD timer merges safely across two windows");
 
-            // 2. Settings 6-section reorganization + live search filter & synonyms
-            Eq(6, SettingsForm.PageNames.Length, "Settings has 6 clean sections");
-            Eq("General,Playback,Video & Audio,Discord,Anime & Tracking,Shortcuts",
-                string.Join(",", SettingsForm.PageNames.Select(p => p.Value)), "exact 6 section names");
+            // 2. Settings 7-section reorganization (including Streaming) + live search filter & synonyms
+            Eq(7, SettingsForm.PageNames.Length, "Settings has 7 clean sections");
+            Eq("General,Playback,Video & Audio,Discord,Anime & Tracking,Streaming,Shortcuts",
+                string.Join(",", SettingsForm.PageNames.Select(p => p.Value)), "exact 7 section names");
 
             var s2 = new Settings();
             int applied = 0;

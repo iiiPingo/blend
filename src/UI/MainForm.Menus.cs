@@ -210,6 +210,7 @@ namespace Blend
             Action back = () => turn(MorePage(turn));
             bool file = player?.State.HasFile == true;
             var list = new List<PopupItem> { new PopupItem { Text = "Open a video...", Detail = st.Shortcuts.Text("open"), Click = () => BeginInvoke((Action)OpenPicker) } };
+            if (st.Streaming) list.Add(new PopupItem { Text = "Open stream...", Detail = st.Shortcuts.Text("openstream"), Click = () => BeginInvoke((Action)ShowStreamWindow) });
             if (file)
             {
                 list.Add(new PopupItem { Text = "Close video", Detail = st.Shortcuts.Text("closevideo"), Click = CloseVideo });
@@ -350,6 +351,7 @@ namespace Blend
             if (!file)
             {
                 list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));
+                if (st.Streaming) list.Add(Row("Open stream...", "openstream", () => BeginInvoke((Action)ShowStreamWindow)));
                 list.Add(Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen));
                 list.Add(Row("Settings", "settings", () => BeginInvoke((Action)ShowSettings)));
                 return list;
@@ -369,6 +371,7 @@ namespace Blend
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
             list.Add(PopupItem.Line());
             list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));
+            if (st.Streaming) list.Add(Row("Open stream...", "openstream", () => BeginInvoke((Action)ShowStreamWindow)));
             list.Add(Row("Close video", "closevideo", CloseVideo));
             return list;
         }

@@ -123,6 +123,74 @@ namespace Blend
             Ok(ti.TorrServerReady && File.Exists(exePath), "torrserver downloaded atomically");
             Ok(!File.Exists(exePath + ".part"), "no leftover .part file");
             Ok(ti.RemoveTorrServer() && !ti.TorrServerReady, "RemoveTorrServer deletes binary cleanly");
+
+            // 7. NyaaClient RSS XML parser, URL builder, badges, batch detection, and sorting
+            string mirrorUrl = NyaaClient.BuildUrl("https://mirror.example/?page=rss&c=1_2&q={query}", "Solo Leveling", NyaaCategory.All, true);
+            Ok(mirrorUrl.StartsWith("https://mirror.example/"), "preserves custom mirror host");
+            Ok(mirrorUrl.Contains("q=Solo%20Leveling") && mirrorUrl.Contains("c=0_0") && mirrorUrl.Contains("f=2"), "sets query, category, and trusted filter");
+
+            string rssXml = @"<?xml version=""1.0"" encoding=""UTF-8""?>
+<rss version=""2.0"" xmlns:nyaa=""https://feed.example/xmlns/ext"">
+  <channel>
+    <item>
+      <title>[SubsPlease] Frieren - 28 (1080p) [ABCD1234].mkv</title>
+      <link>https://feed.example/download/1001.torrent</link>
+      <pubDate>Sat, 05 Dec 2026 10:00:00 -0000</pubDate>
+      <nyaa:seeders>320</nyaa:seeders>
+      <nyaa:leechers>14</nyaa:leechers>
+      <nyaa:infoHash>0123456789abcdef0123456789abcdef01234567</nyaa:infoHash>
+      <nyaa:size>1.4 GiB</nyaa:size>
+      <nyaa:trusted>Yes</nyaa:trusted>
+      <nyaa:remake>No</nyaa:remake>
+    </item>
+    <item>
+      <title>[EMBER] Frieren 01-28 Batch (2160p 4K)</title>
+      <link>https://feed.example/download/1002.torrent</link>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 -0000</pubDate>
+      <nyaa:seeders>85</nyaa:seeders>
+      <nyaa:infoHash>fedcba9876543210fedcba9876543210fedcba98</nyaa:infoHash>
+      <nyaa:size>22.5 GiB</nyaa:size>
+      <nyaa:trusted>No</nyaa:trusted>
+      <nyaa:remake>Yes</nyaa:remake>
+    </item>
+    <item>
+      <title>[SmallGroup] Frieren - 28 [720p].mkv</title>
+      <link>https://feed.example/download/1003.torrent</link>
+      <nyaa:seeders>40</nyaa:seeders>
+    </item>
+  </channel>
+</rss>";
+            var parsed = NyaaClient.ParseRss(rssXml);
+            Eq(3, parsed.Count, "parses all valid RSS items including ones with missing optional tags");
+            Eq("1080p", parsed[0].Resolution, "extracts 1080p badge");
+            Ok(parsed[0].Trusted && !parsed[0].Remake && !parsed[0].IsBatch, "parses trusted/remake/batch flags on single episode");
+            Ok(parsed[0].MagnetUri.StartsWith("magnet:?xt=urn:btih:0123456789abcdef"), "builds magnet URI from infoHash");
+            Eq("4K", parsed[1].Resolution, "extracts 4K badge from 2160p/4K");
+            Ok(parsed[1].IsBatch && parsed[1].Remake && !parsed[1].Trusted, "detects batch and remake flags");
+            Eq("720p", parsed[2].Resolution, "extracts 720p badge even when optional nyaa tags are absent");
+            Eq("", parsed[2].MagnetUri, "missing infoHash leaves magnet empty and keeps TorrentUrl");
+
+            // Malformed XML safety
+            Eq(0, NyaaClient.ParseRss("<rss><broken").Count, "malformed XML returns empty list safely");
+            Eq(0, NyaaClient.ParseRss("").Count, "empty XML returns empty list safely");
+
+            // Sorting: Seeders, Newest, Size
+            var bySeeds = NyaaClient.Sort(parsed, NyaaSort.Seeders);
+            Eq(320, bySeeds[0].Seeders, "sort by seeders puts highest first");
+            var byNew = NyaaClient.Sort(parsed, NyaaSort.Newest);
+            Ok(byNew[0].IsBatch, "sort by newest puts latest pubDate first");
+            var bySize = NyaaClient.Sort(parsed, NyaaSort.Size);
+            Ok(bySize[0].SizeBytes > bySize[1].SizeBytes, "sort by size puts 22.5 GiB batch first");
+
+            // Age formatting
+            var now = new DateTime(2026, 12, 5, 14, 0, 0, DateTimeKind.Utc);
+            Eq("2h ago", NyaaClient.FormatAge(now.AddHours(-2), now), "formats hours ago");
+            Eq("3d ago", NyaaClient.FormatAge(now.AddDays(-3), now), "formats days ago");
+
+            // Shortcut default
+            var sm = new ShortcutMap();
+            Eq("openstream", sm.Find(System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift | System.Windows.Forms.Keys.O),
+                "Ctrl+Shift+O bound to openstream by default");
         }
 
         static void BlendStreamWindow_()
@@ -135,6 +203,9 @@ namespace Blend
             {
                 f.Show();
                 Pump(60);
+                Ok(f.EmptyForTest.ShowStream && !f.EmptyForTest.StreamRect.IsEmpty, "EmptyView shows Stream button when Streaming is enabled");
+                Ok(f.ContextPage((_, __) => { }).Any(i => i.Text == "Open stream..."), "right-click menu includes Open stream... when enabled");
+
                 fp.State.Duration = 1440;
                 var pack = new[]
                 {
@@ -173,6 +244,42 @@ namespace Blend
                 Ok(!f.IsStream && f.CurrentDisplayName == null, "CloseVideo clears stream state");
                 Eq("auto", fp.Get("cache"), "local default cache=auto restored");
                 Eq("no", fp.Get("force-seekable"), "local default force-seekable=no restored");
+            }
+
+            // When Streaming is OFF: Stream button and menu item stay hidden
+            var stOff = new Settings { Streaming = false };
+            using (var fOff = new MainForm(stOff, null) { PlayerFactory = _ => new FakePlayer() })
+            {
+                fOff.Show();
+                Pump(60);
+                Ok(!fOff.EmptyForTest.ShowStream && fOff.EmptyForTest.StreamRect.IsEmpty, "EmptyView hides Stream button when Streaming is OFF");
+                Ok(!fOff.ContextPage((_, __) => { }).Any(i => i.Text == "Open stream..."), "right-click menu hides Open stream... when OFF");
+            }
+
+            // Settings > Streaming page + smart search keywords
+            var sSet = new Settings();
+            bool ready = true;
+            using (var sf = new SettingsForm(1f, sSet, () => false, _ => { }, () => { }) { TorrServerReady = () => ready, RemoveTorrServer = () => { ready = false; return true; } })
+            {
+                sf.Show();
+                Pump(60);
+                sf.Page = "streaming";
+                Pump(30);
+                Ok(sf.Hits.ContainsKey("streaming") && sf.Hits.ContainsKey("streamcache:64") && sf.Hits.ContainsKey("streamcache:128") && sf.Hits.ContainsKey("streamcache:256"),
+                    "Streaming page has toggle and all 3 RAM cache pills");
+                sf.Press("streaming");
+                Ok(sSet.Streaming && sSet.NyaaUrl == Settings.DefaultNyaaUrl, "enabling Streaming prefills RSS search URL cleanly");
+                sf.Press("streamcache:256");
+                Eq(256, sSet.StreamCacheMb, "clicking 256 MB pill updates StreamCacheMb");
+                sf.Press("streaming:remove");
+                Ok(!ready, "Remove engine button invokes removal callback");
+                foreach (var kw in new[] { "torrent", "stream", "rss", "magnet", "stremio", "cache" })
+                {
+                    sf.SearchQuery = kw;
+                    Pump(20);
+                    Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("nyaaurl") || sf.Hits.ContainsKey("streamcache:128"),
+                        "Settings search finds streaming setting for keyword: " + kw);
+                }
             }
             rpc.Dispose();
         }

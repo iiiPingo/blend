@@ -747,6 +747,8 @@ namespace Blend
                 f.Anime = aniSkip;
                 f.Trackers = trackers;
                 f.HookPicker = HookPicker;
+                f.TorrServerReady = () => tools.TorrServerReady;
+                f.RemoveTorrServer = () => { StopTorrEngineForSettings(); return tools.RemoveTorrServer(); };
                 f.AnimeChanged = () => { var ps = player?.State; if (ps?.HasFile == true) { aniSkipStartedPath = null; StartAniSkipLookup(ps.Path, ps.Duration); } };
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;   // a small corner window is no anchor
                 f.TopMost = TopMost;
@@ -810,6 +812,7 @@ namespace Blend
             zoom.StepPercent = st.ZoomStep;
             gestures.HoldEnabled = st.Hold2x;
             toast.HoldSeconds = skipToast.HoldSeconds = volumeHud.HoldSeconds = st.OsdSeconds;
+            if (emptyView.ShowStream != st.Streaming) { emptyView.ShowStream = st.Streaming; emptyView.Invalidate(); }
             ApplyBarSettings();
             if (player == null) return;
             Subtitles.Apply(player, st.Subs);

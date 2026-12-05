@@ -226,6 +226,23 @@ namespace Blend
             return false;
         }
 
+        public void ShowStreamWindow()
+        {
+            if (closing || setupShowing) return;
+            if (!st.Streaming)
+            {
+                ShowToast("Enable torrent streaming in Settings > Streaming first");
+                return;
+            }
+            using (var f = new StreamForm(s, st))
+            {
+                if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
+                f.TopMost = TopMost;
+                f.StreamSelected += link => _ = OpenTorrentAsync(link);
+                WithDialog(() => f.ShowDialog(this));
+            }
+        }
+
         void StopTorrEngineForSettings()
         {
             if (IsStream) CloseVideo();

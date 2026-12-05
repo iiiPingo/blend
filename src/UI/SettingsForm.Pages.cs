@@ -18,12 +18,13 @@ namespace Blend
             Pair("video", "Video & Audio"),
             Pair("discord", "Discord"),
             Pair("anime", "Anime & Tracking"),
+            Pair("streaming", "Streaming"),
             Pair("shortcuts", "Shortcuts"),
         };
 
         static KeyValuePair<string, string> Pair(string k, string v) => new KeyValuePair<string, string>(k, v);
 
-        enum RowKind { Switch, Segments, Pick, Slider, Swatches, Accents, Buttons, Shortcut, Note }
+        enum RowKind { Switch, Segments, Pick, Slider, Swatches, Accents, Buttons, Shortcut, Input, Note }
 
         sealed class Button_ { public string Key, Text; public bool Primary; public Func<bool> Enabled; }
 
@@ -31,7 +32,8 @@ namespace Blend
         {
             public RowKind Kind;
             public string Key, Label, Hint;
-            public Func<string> Value;                       // Segments: the chosen option; Pick, Slider, Note: the text shown
+            public Func<string> Value;                       // Segments: the chosen option; Pick, Slider, Input, Note: the text shown
+            public Action<string> SetText;                   // Input: called when edited text commits
             public KeyValuePair<string, string>[] Options;   // Segments
             public int SegmentWidth = 78;
             public Color[] Colors;                           // Swatches, Accents
@@ -46,6 +48,7 @@ namespace Blend
             public string Title;
             public string SectionLabel;                      // shown muted on the right when displaying search results
             public Func<string> Badge;
+            public Func<bool> BadgeActive;
             public List<Row> Rows = new List<Row>();
         }
 
@@ -98,6 +101,7 @@ namespace Blend
                     { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
                     { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
+                    { "streaming", On(() => st.Streaming, v => { st.Streaming = v; if (v && string.IsNullOrWhiteSpace(st.NyaaUrl)) st.NyaaUrl = Settings.DefaultNyaaUrl; }) },
                 };
             }
         }
@@ -136,6 +140,8 @@ namespace Blend
         static Row Toggle_(string key, string label, string hint = null, Func<bool> off = null) => new Row { Kind = RowKind.Switch, Key = key, Label = label, Hint = hint, Off = off };
         static Row Slide(string key, string label, Func<string> value) => new Row { Kind = RowKind.Slider, Key = key, Label = label, Value = value };
         static Row Pick(string key, string label, Func<string> value) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value };
+        static Row Input(string key, string label, Func<string> value, Action<string> set, string hint = null) =>
+            new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint };
         static Row Note(Func<string> text, string key = null, bool prominent = false) => new Row { Kind = RowKind.Note, Key = key, Value = text, Prominent = prominent };
         static Row Segments(string key, string label, int width, Func<string> chosen, params KeyValuePair<string, string>[] options) =>
             new Row { Kind = RowKind.Segments, Key = key, Label = label, SegmentWidth = width, Value = chosen, Options = options };
@@ -254,6 +260,26 @@ namespace Blend
                     foreach (var g in AnimeGroups()) yield return g;
                     break;
 
+                case "streaming":
+                    var streamCard = Card("Torrent streaming",
+                        Toggle_("streaming", "Enable torrent streaming (Experimental)",
+                            "Streams .torrent files and magnet links locally in RAM with no leftover files. Direct P2P shares your IP with peers."),
+                        Segments("streamcache", "RAM cache size", 76, () => st.StreamCacheMb.ToString(CultureInfo.InvariantCulture),
+                            Pair("64", "64 MB"), Pair("128", "128 MB"), Pair("256", "256 MB")),
+                        Note(() => IsTorrReady()
+                            ? "Streaming engine: Ready (downloaded in Blend's tools folder; runs locally in RAM only when streaming)."
+                            : "Streaming engine: Not downloaded (downloaded automatically on first use when streaming is enabled).", "streamstatus"),
+                        Buttons(new Button_ { Key = "streaming:remove", Text = "Remove engine", Enabled = IsTorrReady }));
+                    streamCard.Badge = () => IsTorrReady() ? "Ready" : "Not downloaded";
+                    streamCard.BadgeActive = IsTorrReady;
+                    yield return streamCard;
+
+                    yield return Card("Search source",
+                        Input("nyaaurl", "RSS search URL", () => st.EffectiveNyaaUrl, v => { st.NyaaUrl = (v ?? "").Trim(); Applied(); },
+                            "Use {query} for the search term. Mirrors like mirror.example work here too."),
+                        Buttons(Btn("streaming:reseturl", "Reset to default URL")));
+                    break;
+
                 case "shortcuts":
                     var keys = Card("Player");
                     keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen. The right-click menu shows them too."));
@@ -364,6 +390,11 @@ namespace Blend
             ["renamepad"] = "rename episode digits padding anime",
             ["renamefolder"] = "rename episode bulk folder undo anime",
             ["fm:add"] = "fix matches folder anime identify",
+            ["streaming"] = "torrent stream streaming rss magnet stremio p2p experimental",
+            ["streamcache"] = "torrent stream streaming cache ram memory buffer stremio",
+            ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
+            ["nyaaurl"] = "torrent stream streaming nyaa rss url mirror search stremio magnet",
+            ["streaming:reseturl"] = "torrent stream streaming rss rss url reset",
         };
 
         public static bool SearchMatches(string query, string haystack)

@@ -161,6 +161,38 @@ namespace Blend
             searched.SearchQuery = "skip";
             Snap(searched, dir, t + "-settings-search.png");
 
+            var streamSamples = new List<NyaaItem>
+            {
+                new NyaaItem
+                {
+                    Title = "[SubsPlease] Sousou no Frieren - 28 (1080p) [A1B2C3D4].mkv",
+                    Resolution = "1080p", SizeText = "1.4 GiB", SizeBytes = 1503238553, Seeders = 342, Leechers = 18,
+                    Trusted = true, PubDateUtc = DateTime.UtcNow.AddHours(-2), InfoHash = "0123456789abcdef0123456789abcdef01234567",
+                },
+                new NyaaItem
+                {
+                    Title = "[Judas] Sousou no Frieren (Season 1) [1080p][HEVC x265 10bit][Batch]",
+                    Resolution = "1080p", IsBatch = true, SizeText = "11.2 GiB", SizeBytes = 12025908428, Seeders = 189, Leechers = 24,
+                    Trusted = true, PubDateUtc = DateTime.UtcNow.AddDays(-4), InfoHash = "fedcba9876543210fedcba9876543210fedcba98",
+                },
+                new NyaaItem
+                {
+                    Title = "[Erai-raws] Sousou no Frieren - 28 [720p][Multiple Subtitle].mkv",
+                    Resolution = "720p", SizeText = "684.5 MiB", SizeBytes = 717750272, Seeders = 95, Leechers = 9,
+                    Trusted = false, PubDateUtc = DateTime.UtcNow.AddHours(-5), InfoHash = "1111222233334444555566667777888899990000",
+                },
+                new NyaaItem
+                {
+                    Title = "[EMBER] Sousou no Frieren - S01 01-28 [2160p 4K Upscale] [Dual Audio]",
+                    Resolution = "4K", IsBatch = true, SizeText = "24.8 GiB", SizeBytes = 26628797235, Seeders = 64, Leechers = 12,
+                    Trusted = false, PubDateUtc = DateTime.UtcNow.AddDays(-12), InfoHash = "aaaabbbbccccddddeeeeffff0000111122223333",
+                },
+            };
+            var streamWin = new StreamForm(Dpi, new Settings { Streaming = true }) { ShowInTaskbar = false, Opacity = 0 };
+            streamWin.SetSampleItemsForTest(streamSamples, "Frieren");
+            Handles(streamWin);
+            Snap(streamWin, dir, t + "-stream.png");
+
             var mal = new MalTracker { Vault = new TokenVault(Path.Combine(sandbox, "pic-mal.dat")) };
             var connectMal = new TrackerConnectForm(Dpi, mal, new Settings()) { ShowInTaskbar = false, Opacity = 0 };
             Snap(connectMal, dir, t + "-connect-mal.png");

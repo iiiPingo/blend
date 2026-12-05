@@ -99,7 +99,7 @@ namespace Blend
             resumeStore.Load(Paths.Resume);
             aniSkip = new AniSkipService(Paths.AniSkip);
             InitAnime();
-            emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true };
+            emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true, ShowStream = st.Streaming };
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
@@ -1163,6 +1163,7 @@ namespace Blend
         void WireEmpty()
         {
             emptyView.BrowseClicked += OpenPicker;
+            emptyView.StreamClicked += ShowStreamWindow;
             emptyView.TopSizeMove += hit => { if (!fullscreen) { Activate(); Native.StartSizeMove(Handle, hit); } };
             emptyView.TopMaximize += ToggleMaximize;
             emptyView.TopSystemMenu += ShowWindowSystemMenu;
@@ -1942,8 +1943,8 @@ namespace Blend
             if (action == null) return false;
             if (action == "fullscreen") { ToggleFullscreen(); return true; }
             if (player == null || setupShowing) return false;
-            // With no media open, ONLY Ctrl+O (open) and Settings work; all playback/seek/volume keys do nothing
-            if (!player.State.HasFile && action != "open" && action != "settings") return false;
+            // With no media open, ONLY Ctrl+O (open), Open stream, and Settings work; all playback/seek/volume keys do nothing
+            if (!player.State.HasFile && action != "open" && action != "openstream" && action != "settings") return false;
             // editor keys only mean something while it is open (Ctrl+Z in the player does nothing)
             if (!editMode && EditorOnly.Contains(action)) return false;
             RunAction(action);
@@ -1999,6 +2000,7 @@ namespace Blend
                 case "copy": CopyFrame(false); break;
                 case "copysubs": CopyFrame(true); break;
                 case "open": OpenPicker(); break;
+                case "openstream": ShowStreamWindow(); break;
                 case "closevideo": CloseVideo(); break;
             }
         }

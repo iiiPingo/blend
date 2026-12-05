@@ -24,6 +24,16 @@ namespace Blend
         readonly View view;
         string note;
 
+        public Func<bool> TorrServerReady;
+        public Func<bool> RemoveTorrServer;
+
+        bool IsTorrReady()
+        {
+            if (TorrServerReady != null) return TorrServerReady();
+            try { return System.IO.File.Exists(Paths.TorrServer) && new System.IO.FileInfo(Paths.TorrServer).Length > 1024 * 1024; }
+            catch { return false; }
+        }
+
         public SettingsForm(float scale, Settings settings, Func<bool> isRegistered, Action<bool> setRegistered, Action changed, Action pictureChanged = null)
         {
             this.pictureChanged = pictureChanged ?? changed;
@@ -183,6 +193,26 @@ namespace Blend
                 if (double.TryParse(key.Substring(11), NumberStyles.Float, CultureInfo.InvariantCulture, out double osd)) { st.OsdSeconds = osd; Applied(); }
             }
             else if (key.StartsWith("anime4k:")) { st.Anime4K = Anime4K.Parse(key.Substring(8)); Applied(); }
+            else if (key.StartsWith("streamcache:"))
+            {
+                if (int.TryParse(key.Substring(12), out int mb)) { st.StreamCacheMb = mb; Applied(); }
+            }
+            else if (key == "streaming:remove")
+            {
+                if (IsTorrReady())
+                {
+                    if (RemoveTorrServer != null) RemoveTorrServer();
+                    else new ToolInstaller(Paths.Tools).RemoveTorrServer();
+                    view.Invalidate();
+                }
+            }
+            else if (key == "streaming:reseturl")
+            {
+                st.NyaaUrl = Settings.DefaultNyaaUrl;
+                view.SyncInputBox();
+                Applied();
+            }
+            else if (key == "nyaaurl") view.FocusInput(key);
             else if (key.StartsWith("watch:")) { st.Watch = TrackPicker.ParseMode(key.Substring(6)); Applied(); }
             else if (key.StartsWith("subcolor:")) { st.Subs.Color = Theme.Hex(Subtitles.TextColors[int.Parse(key.Substring(9))]); Applied(); }
             else if (key.StartsWith("key:")) view.Listen(key.Substring(4));
@@ -258,6 +288,9 @@ namespace Blend
             float s;
             readonly SmoothScroller sc;
             readonly TextBox searchBox;
+            readonly TextBox inputBox;
+            string activeInputKey;
+            Action<string> activeInputSetter;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
             readonly List<Placed> placed = new List<Placed>();
             readonly List<Rectangle> cards = new List<Rectangle>();
@@ -307,13 +340,72 @@ namespace Blend
                     Invalidate();
                 };
                 Controls.Add(searchBox);
+
+                inputBox = new TextBox
+                {
+                    BorderStyle = BorderStyle.None,
+                    BackColor = Theme.CardSoft,
+                    ForeColor = Theme.Text,
+                    Font = fSmall,
+                    Visible = false,
+                };
+                inputBox.KeyDown += (o, e) =>
+                {
+                    if (e.KeyCode == Keys.Enter) { CommitInput(); e.SuppressKeyPress = true; }
+                    else if (e.KeyCode == Keys.Escape) { CancelInput(); e.SuppressKeyPress = true; }
+                };
+                inputBox.LostFocus += (o, e) => CommitInput();
+                Controls.Add(inputBox);
+            }
+
+            public void FocusInput(string key)
+            {
+                DoLayout();
+                var p = placed.FirstOrDefault(x => x.Row.Kind == RowKind.Input && x.Row.Key == key);
+                if (p == null || !hits.TryGetValue(key, out var box)) return;
+                activeInputKey = key;
+                activeInputSetter = p.Row.SetText;
+                inputBox.BackColor = Theme.CardSoft;
+                inputBox.ForeColor = Theme.Text;
+                inputBox.Font = fSmall;
+                inputBox.Text = p.Row.Value?.Invoke() ?? "";
+                int bh = inputBox.PreferredHeight;
+                inputBox.SetBounds(box.X + S(10), box.Y + (box.Height - bh) / 2, Math.Max(S(60), box.Width - S(20)), bh);
+                inputBox.Visible = true;
+                inputBox.Focus();
+                inputBox.SelectAll();
+                Invalidate();
+            }
+
+            public void SyncInputBox()
+            {
+                if (activeInputKey != null) CancelInput();
+            }
+
+            void CommitInput()
+            {
+                if (activeInputKey == null) return;
+                var setter = activeInputSetter;
+                string txt = inputBox.Text;
+                activeInputKey = null;
+                activeInputSetter = null;
+                inputBox.Visible = false;
+                setter?.Invoke(txt);
+                Invalidate();
+            }
+
+            void CancelInput()
+            {
+                activeInputKey = null;
+                activeInputSetter = null;
+                inputBox.Visible = false;
+                Invalidate();
             }
 
             public void SyncSearchTheme()
             {
-                if (searchBox == null) return;
-                searchBox.BackColor = Theme.Card;
-                searchBox.ForeColor = Theme.Text;
+                if (searchBox != null) { searchBox.BackColor = Theme.Card; searchBox.ForeColor = Theme.Text; }
+                if (inputBox != null) { inputBox.BackColor = Theme.CardSoft; inputBox.ForeColor = Theme.Text; }
             }
 
             public void FocusSearch()
@@ -373,6 +465,7 @@ namespace Blend
                 s = newScale;
                 BuildFonts();
                 if (searchBox != null) searchBox.Font = fBody;
+                if (inputBox != null) inputBox.Font = fSmall;
             }
 
             public void RelayoutAfterScale()
@@ -390,6 +483,7 @@ namespace Blend
             public void Show_(string page)
             {
                 if (!PageNames.Any(p => p.Key == page)) return;
+                CommitInput();
                 StopListening();
                 PopupMenu.CloseCurrent();
                 if (!string.IsNullOrEmpty(searchQuery))
@@ -415,8 +509,12 @@ namespace Blend
             {
                 switch (r.Kind)
                 {
-                    case RowKind.Switch: return r.Hint != null ? S(52) : S(40);
+                    case RowKind.Switch:
+                        if (r.Hint == null) return S(40);
+                        int hintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(Math.Max(S(80), width - S(92)), int.MaxValue), NoteFlags).Height;
+                        return Math.Max(S(52), S(32) + hintH + S(6));
                     case RowKind.Segments: case RowKind.Pick: case RowKind.Accents: return S(40);
+                    case RowKind.Input: return r.Hint != null ? S(82) : S(64);
                     case RowKind.Slider: return S(52);
                     case RowKind.Swatches: return S(58);
                     case RowKind.Buttons: return S(44);
@@ -472,6 +570,7 @@ namespace Blend
                         break;
                     }
                     case RowKind.Pick: hits[r.Key] = new Rectangle(at.Right - S(16) - S(180), at.Y + S(5), S(180), S(30)); break;
+                    case RowKind.Input: hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), at.Width - S(32), S(32)); break;
                     case RowKind.Slider: hits[r.Key] = new Rectangle(at.X + S(10), at.Y + S(28), at.Width - S(20), S(20)); break;
                     case RowKind.Swatches:
                     case RowKind.Accents:
@@ -530,8 +629,8 @@ namespace Blend
                     }
                     var badge = shown[i].Badge?.Invoke();
                     if (badge == null) continue;
-                    var pill = new Rectangle(c.Right - S(16) - S(104), c.Y + S(10), S(104), S(22));
-                    bool on = f.isRegistered();
+                    var pill = new Rectangle(c.Right - S(16) - S(110), c.Y + S(10), S(110), S(22));
+                    bool on = shown[i].BadgeActive != null ? shown[i].BadgeActive() : f.isRegistered();
                     Theme.Fill(g, pill, on ? Theme.AccentSoft : Theme.CardSoft, pill.Height / 2f);
                     TextRenderer.DrawText(g, badge, fSmall, pill, on ? Theme.Accent : Theme.Dim, Ux.C);
                 }
@@ -615,7 +714,7 @@ namespace Blend
                         int rightW = needsSetup ? S(110) : S(60);
                         var text = new Rectangle(label.X, at.Y + (r.Hint != null ? S(6) : 0), label.Width - rightW, r.Hint != null ? S(22) : at.Height);
                         TextRenderer.DrawText(g, r.Label, fBody, text, off ? Theme.Dim : needsSetup ? Theme.Sub : Theme.Text, Ux.L);
-                        if (r.Hint != null) TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), label.Width - rightW, S(18)), Theme.Dim, Ux.L);
+                        if (r.Hint != null) TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), label.Width - rightW, at.Height - S(30)), Theme.Dim, NoteFlags);
                         if (needsSetup)
                         {
                             var badge = new Rectangle(at.Right - S(16) - S(88), at.Y + (at.Height - S(22)) / 2, S(88), S(22));
@@ -651,6 +750,20 @@ namespace Blend
                         Box(g, box, hover == r.Key ? Theme.CardHover : Theme.CardHi, S(8));
                         TextRenderer.DrawText(g, r.Value(), fBody, new Rectangle(box.X + S(12), box.Y, box.Width - S(40), box.Height), Theme.Text, Ux.L);
                         Theme.Glyph(g, "", fGlyph, new Rectangle(box.Right - S(28), box.Y, S(22), box.Height), Theme.Sub);
+                        break;
+                    }
+                    case RowKind.Input:
+                    {
+                        TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y + S(2), label.Width, S(22)), Theme.Sub, Ux.L);
+                        var box = hits[r.Key];
+                        bool focused = activeInputKey == r.Key && inputBox.Visible;
+                        Theme.Fill(g, box, Theme.CardSoft, S(8));
+                        Color edge = focused ? Theme.Accent : (hover == r.Key ? Theme.Sub : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border));
+                        Theme.Stroke(g, new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1), edge, S(8), Math.Max(1, focused ? s * 1.4f : s));
+                        if (!focused)
+                            TextRenderer.DrawText(g, r.Value() ?? "", fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), Theme.Text, Ux.L);
+                        if (r.Hint != null)
+                            TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, box.Bottom + S(4), label.Width, S(18)), Theme.Dim, Ux.L);
                         break;
                     }
                     case RowKind.Slider:
