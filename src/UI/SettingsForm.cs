@@ -108,6 +108,11 @@ namespace Blend
         public void ScrollTo(int y) => view.ScrollTo(y);
         public void HoverForTest(string key) => view.HoverForTest(key);
         public float ScaleForTest => s;
+        public string ActiveInputKeyForTest => view.ActiveInputKey;
+        public Rectangle ActiveInputBoundsForTest => view.ActiveInputBounds;
+        public bool ActiveInputVisibleForTest => view.ActiveInputVisible;
+        public void SetActiveInputTextForTest(string text) => view.SetActiveInputText(text);
+        public void CommitInputForTest() => view.CommitInputIfActive();
 
         public void SetUpdateAvailableForTest(string version, string releaseUrl = null, string zipUrl = null)
         {
@@ -595,6 +600,7 @@ namespace Blend
                 {
                     string q = searchBox.Text ?? "";
                     if (q == searchQuery) return;
+                    CommitInput();
                     searchQuery = q;
                     StopListening();
                     PopupMenu.CloseCurrent();
@@ -626,29 +632,66 @@ namespace Blend
                 Controls.Add(inputBox);
             }
 
+            public string ActiveInputKey => activeInputKey;
+            public Rectangle ActiveInputBounds => inputBox?.Bounds ?? Rectangle.Empty;
+            public bool ActiveInputVisible => inputBox != null && inputBox.Visible;
+            public void SetActiveInputText(string text) { if (activeInputKey != null && inputBox != null) inputBox.Text = text ?? ""; }
+
             public void FocusInput(string key)
             {
+                if (activeInputKey != null && activeInputKey != key) CommitInput();
                 DoLayout();
                 var p = placed.FirstOrDefault(x => x.Row.Kind == RowKind.Input && x.Row.Key == key);
                 if (p == null || !hits.TryGetValue(key, out var box)) return;
+                var ca = CardsArea;
+                if (box.Top < ca.Y)
+                {
+                    sc.JumpTo(sc.Value - (ca.Y - box.Top) - S(8));
+                    DoLayout();
+                    if (!hits.TryGetValue(key, out box)) return;
+                }
+                else if (box.Bottom > Height)
+                {
+                    sc.JumpTo(sc.Value + (box.Bottom - Height) + S(24));
+                    DoLayout();
+                    if (!hits.TryGetValue(key, out box)) return;
+                }
                 activeInputKey = key;
                 activeInputSetter = p.Row.SetText;
                 inputBox.BackColor = Theme.FieldBottom;
                 inputBox.ForeColor = Theme.Text;
                 inputBox.Font = fSmall;
                 inputBox.Text = p.Row.Value?.Invoke() ?? "";
-                int bh = inputBox.PreferredHeight;
-                inputBox.SetBounds(box.X + S(10), box.Y + (box.Height - bh) / 2, Math.Max(S(60), box.Width - S(20)), bh);
+                PositionInputBox();
                 inputBox.Visible = true;
+                PositionInputBox();
                 inputBox.Focus();
                 inputBox.SelectAll();
                 Invalidate();
             }
 
-            public void SyncInputBox()
+            void PositionInputBox()
             {
-                if (activeInputKey != null) CancelInput();
+                if (activeInputKey == null || inputBox == null) return;
+                if (!hits.TryGetValue(activeInputKey, out var box))
+                {
+                    inputBox.SetBounds(-10000, -10000, Math.Max(S(60), inputBox.Width), inputBox.PreferredHeight);
+                    return;
+                }
+                int bh = inputBox.PreferredHeight;
+                int bx = box.X + S(10);
+                int bw = Math.Max(S(60), box.Width - S(20));
+                int by = box.Y + (box.Height - bh) / 2;
+                if (box.Top < CardsArea.Y || box.Bottom > Height)
+                {
+                    bx = -10000;
+                    by = -10000;
+                }
+                if (inputBox.Left != bx || inputBox.Top != by || inputBox.Width != bw || inputBox.Height != bh)
+                    inputBox.SetBounds(bx, by, bw, bh);
             }
+
+            public void SyncInputBox() => PositionInputBox();
 
             public void CommitInputIfActive()
             {
@@ -693,6 +736,7 @@ namespace Blend
             public void SetSearch(string query)
             {
                 string q = query ?? "";
+                CommitInput();
                 searchQuery = q;
                 if (searchBox.Text != q) searchBox.Text = q;
                 searchBox.Visible = q.Length > 0 || searchBox.Focused;
@@ -779,7 +823,7 @@ namespace Blend
                 Invalidate();
             }
 
-            public void ScrollTo(int y) { DoLayout(); sc.JumpTo(y); Invalidate(); }
+            public void ScrollTo(int y) { DoLayout(); sc.JumpTo(y); DoLayout(); Invalidate(); }
             public void HoverForTest(string key) { hover = key; Invalidate(); }
 
             // ------------------------------------------------------------ layout
@@ -842,6 +886,7 @@ namespace Blend
                     y += S(12);
                 }
                 contentHeight = (y + sc.Value) - area.Y + S(4);
+                PositionInputBox();
             }
 
             void Targets(Row r, Rectangle at)
@@ -1104,7 +1149,7 @@ namespace Blend
                         bool focused = activeInputKey == r.Key && inputBox.Visible;
                         float inpFocus = focused ? Math.Max(0.85f, TextInputs.FocusAmount(inputBox)) : 0f;
                         Surface.DrawRecessedField(g, box, S(8), s, hover == r.Key ? 1f : 0f, inpFocus);
-                        if (!focused)
+                        if (!focused || inputBox.Left < -5000)
                             TextRenderer.DrawText(g, r.Value() ?? "", fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), Theme.Text, Ux.L);
                         if (r.Hint != null)
                             TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, box.Bottom + S(4), label.Width, S(18)), Theme.Dim, Ux.L);
@@ -1314,6 +1359,7 @@ namespace Blend
                 }
                 if (sc.MouseDown(e)) return;
                 string h = HitAt(e.Location);
+                if (activeInputKey != null && h != activeInputKey) CommitInput();
                 PopupMenu.CloseUnless(this, h);
                 if (listening != null && h != "key:" + listening) StopListening();
                 if (e.Button != MouseButtons.Left) return;

@@ -1039,6 +1039,76 @@ namespace Blend
                     "Update available state shows Download & update button and Release notes button");
             }
 
+            // Settings > Streaming: multiple Input rows in one card (nyaaurl + streamtrackers) + stremio:url
+            // stay aligned inside their fields at 100% and 150% DPI, also after scrolling, and save values
+            foreach (float dpi in new[] { 1.0f, 1.5f })
+            {
+                var stIn = new Settings();
+                int savedCount = 0;
+                using (var sfIn = new SettingsForm(dpi, stIn, () => false, _ => { }, () => savedCount++) { ShowInTaskbar = false, Opacity = 0 })
+                {
+                    sfIn.Show();
+                    Pump(40);
+                    sfIn.Page = "streaming";
+                    Pump(30);
+
+                    void AssertInside(string key, string when)
+                    {
+                        Ok(sfIn.Hits.TryGetValue(key, out var hit), key + " hit exists " + when + " at " + dpi + "x");
+                        var tb = sfIn.ActiveInputBoundsForTest;
+                        Ok(sfIn.ActiveInputVisibleForTest && sfIn.ActiveInputKeyForTest == key, key + " input is active " + when + " at " + dpi + "x");
+                        Ok(tb.Left >= hit.Left && tb.Right <= hit.Right && tb.Top >= hit.Top && tb.Bottom <= hit.Bottom,
+                            key + " input box (" + tb + ") sits inside its field (" + hit + ") " + when + " at " + dpi + "x");
+                    }
+
+                    // Focus first input in Search source card
+                    sfIn.ScrollTo((int)Math.Round(180 * dpi));
+                    Pump(20);
+                    sfIn.Press("nyaaurl");
+                    Pump(20);
+                    AssertInside("nyaaurl", "when focused");
+                    sfIn.SetActiveInputTextForTest("https://feed.example/rss?q={query}");
+
+                    // Switching directly to second input in the same card commits the first and aligns the second
+                    sfIn.Press("streamtrackers");
+                    Pump(20);
+                    Eq("https://feed.example/rss?q={query}", stIn.NyaaUrl, "switching to Extra trackers commits RSS URL at " + dpi + "x");
+                    AssertInside("streamtrackers", "when focused");
+
+                    // Scrolling while focused keeps the TextBox locked inside its field
+                    sfIn.ScrollTo((int)Math.Round(240 * dpi));
+                    Pump(20);
+                    AssertInside("streamtrackers", "after scrolling down");
+
+                    sfIn.ScrollTo((int)Math.Round(160 * dpi));
+                    Pump(20);
+                    AssertInside("streamtrackers", "after scrolling up");
+
+                    // Editing and committing saves StreamTrackers
+                    sfIn.SetActiveInputTextForTest("  udp://example.invalid:1337/announce https://example.invalid/announce  ");
+                    sfIn.CommitInputForTest();
+                    Eq("udp://example.invalid:1337/announce https://example.invalid/announce", stIn.StreamTrackers, "Extra trackers saves trimmed value at " + dpi + "x");
+                    Ok(savedCount >= 2, "Applied callback ran when inputs committed at " + dpi + "x");
+
+                    // Third input (Stremio addons) also aligns inside its field when scrolled into view
+                    sfIn.ScrollTo(sfIn.ContentHeight);
+                    Pump(20);
+                    sfIn.Press("stremio:url");
+                    Pump(20);
+                    AssertInside("stremio:url", "when focused at bottom");
+                    sfIn.CommitInputForTest();
+
+                    // Extra trackers hint fits on one line without ellipsis at this DPI
+                    int labelWidth = sfIn.Hits["streamtrackers"].Width;
+                    using (var smallFont = Theme.Ui(8.75f, dpi))
+                    {
+                        int hintW = TextRenderer.MeasureText("Space-separated tracker URLs added to search magnets.", smallFont, Size.Empty,
+                            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+                        Ok(hintW <= labelWidth, "Extra trackers hint (" + hintW + "px) fits inside field width (" + labelWidth + "px) at " + dpi + "x");
+                    }
+                }
+            }
+
             // a blank RSS URL shows the paste card; adding a feed there brings up the search view and saves it
             foreach (float dpi in new[] { 1.0f, 1.5f })
             {

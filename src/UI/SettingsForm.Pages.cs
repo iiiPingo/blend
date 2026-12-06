@@ -284,7 +284,7 @@ namespace Blend
                         Input("nyaaurl", "RSS search URL", () => st.EffectiveNyaaUrl, v => { st.NyaaUrl = (v ?? "").Trim(); Applied(); },
                             "Paste an RSS feed URL using {query} for the search term."),
                         Input("streamtrackers", "Extra trackers", () => st.StreamTrackers, v => { st.StreamTrackers = (v ?? "").Trim(); Applied(); },
-                            "Optional tracker addresses added to search result magnets, separated by spaces."));
+                            "Space-separated tracker URLs added to search magnets."));
 
                     var addonsCard = Card("Stremio addons",
                         Input("stremio:url", "Addon manifest URL", () => stremioDraftUrl, v => { stremioDraftUrl = (v ?? "").Trim(); },
