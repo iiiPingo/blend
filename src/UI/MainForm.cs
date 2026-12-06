@@ -901,6 +901,66 @@ namespace Blend
             ShowToast("Subtitles added");
         }
 
+        public void ShowOnlineSubtitlesWindow()
+        {
+            if (closing || setupShowing || player == null || !player.State.HasFile)
+            {
+                ShowToast("Open a video first");
+                return;
+            }
+            PopupMenu.CloseCurrent();
+            string curName = IsStream && !string.IsNullOrWhiteSpace(CurrentDisplayName)
+                ? CurrentDisplayName
+                : (player.State.Path ?? "");
+            bool wasModal = modal;
+            modal = true;
+            try
+            {
+                using (var dlg = new SubtitleSearchForm(s, st, curName, IsStream))
+                {
+                    dlg.SubtitlePicked += (subPath, friendlyLang, asSecondary) => _ = AttachOnlineSubtitleAsync(subPath, friendlyLang, asSecondary);
+                    dlg.ShowDialog(this);
+                }
+            }
+            finally { modal = wasModal; }
+        }
+
+        async Task AttachOnlineSubtitleAsync(string subPath, string friendlyLang, bool asSecondary)
+        {
+            if (closing || player == null || !player.State.HasFile || string.IsNullOrEmpty(subPath)) return;
+            try
+            {
+                if (!asSecondary)
+                {
+                    player.Command("sub-add", subPath, "select");
+                    player.Set("sub-visibility", "yes");
+                    if (PlayerFactory != null) player.Refresh();
+                }
+                else
+                {
+                    var beforeIds = new HashSet<int>(Tracks("sub").Select(t => t.Id));
+                    player.Command("sub-add", subPath, "auto");
+                    MediaTrack added = null;
+                    for (int attempt = 0; attempt < 10; attempt++)
+                    {
+                        if (PlayerFactory != null) player.Refresh();
+                        added = Tracks("sub").LastOrDefault(t => !beforeIds.Contains(t.Id));
+                        if (added != null) break;
+                        await Task.Delay(80);
+                        if (closing || player == null) return;
+                    }
+                    if (added != null) SetSecondarySub(added);
+                }
+
+                string label = string.IsNullOrWhiteSpace(friendlyLang)
+                    ? (asSecondary ? "Loaded secondary subtitle" : "Loaded subtitle")
+                    : (asSecondary ? "Loaded " + friendlyLang + " as secondary subtitle" : "Loaded " + friendlyLang + " subtitle");
+                var r = new Rectangle(PointToScreen(video.Location), video.Size);
+                skipToast.Pop(this, r, label, "Sync", () => _ = SyncSubtitlesNow());
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
         void OpenPicker()
         {
             using (var d = new OpenFileDialog
@@ -2345,6 +2405,9 @@ namespace Blend
                 case "subload":
                     if (player.State.HasFile) BeginInvoke((Action)PickSubtitle);
                     break;
+                case "subonline":
+                    if (player.State.HasFile) BeginInvoke((Action)ShowOnlineSubtitlesWindow);
+                    break;
                 case "nextvideo": if (player.State.HasFile) Step(+1); break;
                 case "prevvideo": if (player.State.HasFile) Step(-1); break;
                 case "blackbars": ToggleBlackBars(); break;
@@ -2415,6 +2478,7 @@ namespace Blend
             PopupMenu.CloseCurrent();
             toast.Dismiss(); skipToast.Dismiss(); streamToast?.Dismiss(); volumeHud.Dismiss(); playbackGlyph?.Dismiss();
             DisposeStreaming();
+            OnlineSubtitles.CleanupTempDir();
             try
             {
                 SaveWindow();
@@ -2451,6 +2515,7 @@ namespace Blend
                 thumbCache?.Dispose();
                 setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); streamToast?.Dispose(); volumeHud.Dispose(); playbackGlyph?.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();
                 DisposeStreaming();
+            OnlineSubtitles.CleanupTempDir();
             }
             base.Dispose(disposing);
             if (disposing && ownedIcon != null) { try { ownedIcon.Dispose(); } catch { } ownedIcon = null; }

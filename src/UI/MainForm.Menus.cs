@@ -90,6 +90,7 @@ namespace Blend
                 });
             }
             list.Add(new PopupItem { Text = "Load a subtitle file...", Click = () => BeginInvoke((Action)PickSubtitle) });
+            list.Add(new PopupItem { Text = "Browse online subtitles...", Detail = ShortKey(st.Shortcuts.Text("subonline")), Click = () => BeginInvoke((Action)ShowOnlineSubtitlesWindow) });
             if (tracks.Count > 0)
             {
                 string second = player.SecondarySid();

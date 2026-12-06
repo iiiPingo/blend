@@ -41,6 +41,7 @@ namespace Blend
             public Button_[] Buttons;
             public Func<bool> Off;                           // greyed out: shown dim, can't be clicked
             public bool Prominent;                           // Note row: drawn in Theme.Text with a subtle top divider
+            public bool Masked;                              // Input row: API key masked with Show/Hide + Clear buttons
         }
 
         sealed class Group
@@ -144,6 +145,8 @@ namespace Blend
         static Row Pick(string key, string label, Func<string> value, string hint = null) => new Row { Kind = RowKind.Pick, Key = key, Label = label, Value = value, Hint = hint };
         static Row Input(string key, string label, Func<string> value, Action<string> set, string hint = null) =>
             new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint };
+        static Row MaskedInput(string key, string label, Func<string> value, Action<string> set, string hint = null) =>
+            new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint, Masked = true };
         static Row Folder(string key, string label, Func<string> value, string hint = null) =>
             new Row { Kind = RowKind.Folder, Key = key, Label = label, Value = value, Hint = hint };
         static Row Note(Func<string> text, string key = null, bool prominent = false) => new Row { Kind = RowKind.Note, Key = key, Value = text, Prominent = prominent };
@@ -248,6 +251,11 @@ namespace Blend
                         Toggle_("forceass", "Force style on .ASS", "Off keeps styled subtitles and signs exactly as they were made"),
                         Toggle_("autosyncsubs", "Auto-sync subtitles", "Lines subtitles up with speech when a video opens, with Undo"),
                         Buttons(Btn("subreset", "Reset style")));
+                    yield return Card("Online subtitles",
+                        MaskedInput("subsourceapikey", "SubSource API key", () => st.SubSourceApiKey, v => { st.SubSourceApiKey = (v ?? "").Trim(); Applied(); },
+                            "Free personal key from subsource.net (saved locally, never shared)."),
+                        MaskedInput("subdlapikey", "SubDL API key", () => st.SubDlApiKey, v => { st.SubDlApiKey = (v ?? "").Trim(); Applied(); },
+                            "Free personal key from subdl.com (saved locally, never shared)."));
                     break;
 
                 case "discord":
@@ -476,6 +484,8 @@ namespace Blend
             ["forceass"] = "sub subs subtitle ass ssa styled",
             ["autosyncsubs"] = "sub subs subtitle sync timing ffmpeg",
             ["subreset"] = "sub subs subtitle reset style",
+            ["subsourceapikey"] = "subsource subdl online subtitles arabic english download api key",
+            ["subdlapikey"] = "subdl subsource online subtitles arabic english download api key",
             ["discordrpc"] = "discord rpc status rich presence watching activity",
             ["discordposter"] = "discord poster cover art anilist",
             ["discordeptitle"] = "discord episode title mal myanimelist",

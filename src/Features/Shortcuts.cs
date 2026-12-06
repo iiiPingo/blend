@@ -112,6 +112,7 @@ namespace Blend
             new ShortcutAction("subsecondary", "Secondary subtitle menu", ShortcutCategory.Subtitles).WithKeywords("cc dual subtitle top"),
             new ShortcutAction("subsync", "Auto subtitle sync", ShortcutCategory.Subtitles).WithKeywords("timing delay align"),
             new ShortcutAction("subload", "Load subtitle file", ShortcutCategory.Subtitles).WithKeywords("srt ass external subtitle"),
+            new ShortcutAction("subonline", "Browse online subtitles", ShortcutCategory.Subtitles).WithKeywords("online subsource subdl download arabic english srt"),
 
             // Window & Tools
             new ShortcutAction("fullscreen", "Fullscreen", ShortcutCategory.WindowTools, Keys.F),

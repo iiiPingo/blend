@@ -111,6 +111,13 @@ namespace Blend
                 : c.ToString(CultureInfo.InvariantCulture) + " MB";
         }
         public Rectangle StreamWindow = Rectangle.Empty; // streamwindow=x,y,w,h
+        public string SubSourceApiKey = "";              // subsourceapikey: personal SubSource API key (local only)
+        public string SubDlApiKey = "";                  // subdlapikey: personal SubDL API key (local only)
+        public string OnlineSubProvider = "subsource";   // onlinesubprovider=subsource|subdl
+        public string OnlineSubLang = "ar,en";           // onlinesublang=ar,en|ar|en|all
+        public bool OnlineSubHideHi;                     // onlinesubhidehi=1
+        public bool OnlineSubSaveBeside;                 // onlinesubsavebeside=1
+        public Rectangle OnlineSubWindow = Rectangle.Empty; // onlinesubwindow=x,y,w,h
         public readonly ShortcutMap Shortcuts = new ShortcutMap();  // key.<action>=Shift+Left,J (only changed ones are written)
 
         public void Clamp()
@@ -131,6 +138,10 @@ namespace Blend
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
             StreamCacheMb = ClampStreamCacheMb(StreamCacheMb);
+            string prov = (OnlineSubProvider ?? "").Trim().ToLowerInvariant();
+            OnlineSubProvider = prov == "subdl" ? "subdl" : "subsource";
+            string lang = (OnlineSubLang ?? "").Trim().ToLowerInvariant();
+            OnlineSubLang = (lang == "ar" || lang == "en" || lang == "all" || lang == "ar,en") ? lang : "ar,en";
             Subs.Clamp();
         }
 
@@ -243,6 +254,13 @@ namespace Blend
                         case "streamcache": if (int.TryParse(v, out int sc)) s.StreamCacheMb = sc; break;
                         case "streamdownloaddir": s.StreamDownloadDir = v; break;
                         case "streamwindow": s.StreamWindow = Rect(v); break;
+                        case "subsourceapikey": s.SubSourceApiKey = v; break;
+                        case "subdlapikey": s.SubDlApiKey = v; break;
+                        case "onlinesubprovider": s.OnlineSubProvider = v; break;
+                        case "onlinesublang": s.OnlineSubLang = v; break;
+                        case "onlinesubhidehi": s.OnlineSubHideHi = v == "1"; break;
+                        case "onlinesubsavebeside": s.OnlineSubSaveBeside = v == "1"; break;
+                        case "onlinesubwindow": s.OnlineSubWindow = Rect(v); break;
                         case "keepontop": s.KeepOnTop = v == "1"; break;
                         case "mini": s.Mini = v == "1"; break;
                         case "pinstay": s.PinStayInPlace = v != "0"; break;
@@ -384,6 +402,10 @@ namespace Blend
                 ["clipsize"] = ClipMath.Stored(ClipSizeMb),
                 ["streaming"] = Flag(Streaming),
                 ["streamcache"] = StreamCacheMb.ToString(CultureInfo.InvariantCulture),
+                ["onlinesubprovider"] = OnlineSubProvider,
+                ["onlinesublang"] = OnlineSubLang,
+                ["onlinesubhidehi"] = Flag(OnlineSubHideHi),
+                ["onlinesubsavebeside"] = Flag(OnlineSubSaveBeside),
                 ["watch"] = TrackPicker.ModeName(Watch),
                 ["audiolang"] = AudioLang,
                 ["sublang"] = SubLang,
@@ -400,6 +422,9 @@ namespace Blend
             if (LastUpdateCheckUtc != default(DateTime)) m["lastupdatecheck"] = LastUpdateCheckUtc.ToString("o", CultureInfo.InvariantCulture);
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
             if (!StreamWindow.IsEmpty) m["streamwindow"] = Rect(StreamWindow);
+            if (!OnlineSubWindow.IsEmpty) m["onlinesubwindow"] = Rect(OnlineSubWindow);
+            if (!string.IsNullOrWhiteSpace(SubSourceApiKey)) m["subsourceapikey"] = SubSourceApiKey.Trim();
+            if (!string.IsNullOrWhiteSpace(SubDlApiKey)) m["subdlapikey"] = SubDlApiKey.Trim();
             if (!string.IsNullOrWhiteSpace(NyaaUrl)) m["nyaaurl"] = NyaaUrl.Trim();
             if (!string.IsNullOrWhiteSpace(StreamTrackers)) m["streamtrackers"] = StreamTrackers.Trim();
             if (!string.IsNullOrWhiteSpace(StreamDownloadDir)) m["streamdownloaddir"] = StreamDownloadDir.Trim();
@@ -425,7 +450,7 @@ namespace Blend
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "streamtrackers", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "streamtrackers", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

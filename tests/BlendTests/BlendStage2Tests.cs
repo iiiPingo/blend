@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Windows.Forms;
 
 namespace Blend
@@ -13,6 +15,7 @@ namespace Blend
         {
             RecentMediaStore_();
             EmptyViewRecentCards_();
+            OnlineSubtitlesLogic_();
         }
 
         static void RecentMediaStore_()
@@ -144,6 +147,130 @@ namespace Blend
                     Ok(!ev.ShowsRecentStrip, $"EmptyView hides recent strip after clear at {scale}x");
                 }
             }
+        }
+
+        static void OnlineSubtitlesLogic_()
+        {
+            // 1. CleanTitleForSubSearch
+            Eq("Frieren", OnlineSubtitles.CleanTitleForSubSearch("[SubsPlease] Frieren - 05 (1080p) [ABC12345].mkv"), "cleans anime release filename");
+            Eq("Dune Part Two", OnlineSubtitles.CleanTitleForSubSearch("Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.x265-FLUX.mkv"), "cleans movie WEB-DL filename");
+            Eq("Attack on Titan", OnlineSubtitles.CleanTitleForSubSearch(@"D:\Anime\Attack.on.Titan.S04E12.1080p.BluRay.x264-SPARKS.mkv"), "cleans series SxxExx path");
+            Eq("فيلم عربي رائع", OnlineSubtitles.CleanTitleForSubSearch("فيلم.عربي.رائع.2024.1080p.WEB-DL.mkv"), "preserves Arabic title cleanly");
+
+            // 2. IsReleaseTagMatch
+            Ok(OnlineSubtitles.IsReleaseTagMatch("Movie.2024.1080p.WEB-DL.x265-FLUX.mkv", "Movie.2024.720p.WEBDL.x264-NTb"), "WEB-DL matches WEBDL");
+            Ok(OnlineSubtitles.IsReleaseTagMatch("[SubsPlease] Show - 05 (1080p).mkv", "Show.05.SubsPlease.1080p"), "group tag SubsPlease matches");
+            Ok(OnlineSubtitles.IsReleaseTagMatch("Movie.2024.BluRay.1080p.mkv", "Movie.2024.BDRip.x264"), "BluRay matches BDRip");
+            Ok(!OnlineSubtitles.IsReleaseTagMatch("Movie.2024.BluRay.1080p-SPARKS.mkv", "Movie.2024.HDTV.x264-LOL"), "BluRay does not match HDTV");
+
+            // 3. SubSource & SubDL JSON parsing + filters + malformed JSON safety
+            string subSourceSearchJson = @"{""success"":true,""data"":[{""movieId"":101,""title"":""Dune: Part Two"",""releaseYear"":2024,""type"":""movie""},{""movieId"":102,""title"":""Frieren"",""releaseYear"":2023,""type"":""tvseries""}]}";
+            var ssTitles = OnlineSubtitles.ParseSubSourceSearch(subSourceSearchJson);
+            Eq(2, ssTitles.Count, "parses SubSource search titles");
+            Eq("Movie", ssTitles[0].Type, "SubSource movie type");
+            Eq("Series", ssTitles[1].Type, "SubSource series type");
+
+            string subSourceSubsJson = @"{""success"":true,""data"":[
+                {""subtitleId"":501,""releaseInfo"":[""Dune.2024.WEB-DL""],""language"":""arabic"",""hearingImpaired"":false,""author"":""Ali"",""commentary"":""Clean sync""},
+                {""subtitleId"":502,""releaseInfo"":""Dune.2024.BluRay.HI"",""language"":""english"",""hearingImpaired"":true,""author"":""Bob""},
+                {""subtitleId"":503,""releaseInfo"":""Dune.2024.WEB-DL"",""language"":""french"",""hearingImpaired"":false}
+            ]}";
+            var ssArEnNoHi = OnlineSubtitles.ParseSubSourceSubtitles(subSourceSubsJson, hideHi: true, OnlineSubLangFilter.ArEn);
+            Eq(1, ssArEnNoHi.Count, "SubSource AR+EN with hideHi filters out HI and French");
+            Eq("ar", ssArEnNoHi[0].LangCode, "SubSource maps arabic -> ar");
+
+            var ssAll = OnlineSubtitles.ParseSubSourceSubtitles(subSourceSubsJson, hideHi: false, OnlineSubLangFilter.All);
+            Eq(3, ssAll.Count, "SubSource All with hideHi=false keeps all 3");
+
+            string subDlJson = @"{""status"":true,""results"":[{""sd_id"":77,""name"":""Dune Part Two"",""year"":2024,""type"":""movie""}],""subtitles"":[
+                {""sd_id"":77,""release_name"":""Dune.2024.WEB-DL.FLUX"",""lang"":""AR"",""url"":""/subtitle/123.zip"",""hi"":false,""author"":""Omar""},
+                {""sd_id"":77,""release_name"":""Dune.2024.BluRay.HI"",""lang"":""EN"",""url"":""/subtitle/124.zip"",""hi"":true,""author"":""Sam""}
+            ]}";
+            var dlNoHi = OnlineSubtitles.ParseSubDlResponse(subDlJson, OnlineSubLangFilter.ArEn, hideHi: true);
+            Eq(1, dlNoHi.Titles.Count, "SubDL parses title list");
+            Eq(1, dlNoHi.Subtitles.Count, "SubDL hideHi filters HI entry");
+            Eq("https://dl.subdl.com/subtitle/123.zip", dlNoHi.Subtitles[0].DownloadUrl, "SubDL builds download URL");
+
+            Eq(0, OnlineSubtitles.ParseSubSourceSearch("{broken json!!!").Count, "malformed SubSource search returns empty safely");
+            Eq(0, OnlineSubtitles.ParseSubDlResponse("not json", OnlineSubLangFilter.All, false).Subtitles.Count, "malformed SubDL response returns empty safely");
+
+            // 4. Windows-1256 -> UTF-8 Arabic encoding repair (valid UTF-8 preserved untouched)
+            string arabicSample = "1\r\n00:00:01,000 --> 00:00:04,000\r\nمرحباً بالعالم، هذه ترجمة عربية\r\n";
+            byte[] utf8Orig = new UTF8Encoding(false).GetBytes(arabicSample);
+            byte[] utf8Checked = OnlineSubtitles.DecodeSubtitleBytesToUtf8(utf8Orig, "ar");
+            Ok(utf8Orig.SequenceEqual(utf8Checked), "valid UTF-8 Arabic subtitle preserved untouched");
+
+            Encoding win1256 = Encoding.GetEncoding(1256);
+            byte[] legacyArabic = win1256.GetBytes(arabicSample);
+            byte[] fixedUtf8 = OnlineSubtitles.DecodeSubtitleBytesToUtf8(legacyArabic, "ar");
+            Eq(arabicSample, new UTF8Encoding(false, true).GetString(fixedUtf8), "Windows-1256 Arabic subtitle accurately converted to UTF-8");
+
+            // 5. Safe zip extraction: zip-slip blocked, non-subs ignored, season pack auto-pick vs picker list
+            string zipDir = Path.Combine(sandbox, "online-sub-zips");
+            Directory.CreateDirectory(zipDir);
+            string outDir = Path.Combine(zipDir, "out");
+
+            // 5a. Zip-slip + non-subtitle ignored + single valid sub extracted
+            string zipSlip = Path.Combine(zipDir, "slip.zip");
+            using (var za = ZipFile.Open(zipSlip, ZipArchiveMode.Create))
+            {
+                var evil = za.CreateEntry("../../evil.srt");
+                using (var w = new StreamWriter(evil.Open())) w.Write("evil");
+                var exe = za.CreateEntry("readme.exe");
+                using (var w = new StreamWriter(exe.Open())) w.Write("nope");
+                var good = za.CreateEntry("sub/Movie.ar.srt");
+                using (var s = good.Open()) s.Write(legacyArabic, 0, legacyArabic.Length);
+            }
+            var rSlip = OnlineSubtitles.ExtractSubtitleFromZip(zipSlip, outDir, "Movie.2024.mkv", "ar");
+            Ok(rSlip.Ok && !string.IsNullOrEmpty(rSlip.ExtractedPath) && File.Exists(rSlip.ExtractedPath), "safe zip ignores zip-slip & non-subs and extracts valid srt");
+            Ok(File.ReadAllText(rSlip.ExtractedPath, Encoding.UTF8).Contains("مرحباً بالعالم"), "extracted Arabic srt was converted to UTF-8");
+
+            // 5b. Season pack zip: auto-matches current episode, or returns picker list when ambiguous
+            string seasonZip = Path.Combine(zipDir, "season.zip");
+            using (var za = ZipFile.Open(seasonZip, ZipArchiveMode.Create))
+            {
+                foreach (var name in new[] { "Show.S01E01.srt", "Show.S01E05.srt", "Show.S01E12.srt" })
+                {
+                    var e = za.CreateEntry(name);
+                    using (var w = new StreamWriter(e.Open())) w.Write("1\n00:00:01,000 --> 00:00:02,000\n" + name);
+                }
+            }
+            var rAuto = OnlineSubtitles.ExtractSubtitleFromZip(seasonZip, outDir, "Show.S01E05.1080p.mkv", "en");
+            Ok(rAuto.Ok && !string.IsNullOrEmpty(rAuto.ExtractedPath) && File.ReadAllText(rAuto.ExtractedPath).Contains("S01E05"), "season pack auto-picks unique matching episode S01E05");
+
+            var rPick = OnlineSubtitles.ExtractSubtitleFromZip(seasonZip, outDir, "MovieWithoutEpisode.mkv", "en");
+            Ok(rPick.Ok && string.IsNullOrEmpty(rPick.ExtractedPath) && rPick.AmbiguousEntries.Count == 3, "ambiguous season pack returns all 3 entries for inline picker");
+
+            // 6. Save beside video collision resolution + Settings round-trip + error sanitization
+            string vidPath = Path.Combine(zipDir, "MyMovie.mkv");
+            File.WriteAllText(vidPath, "fake");
+            string p1 = OnlineSubtitles.ResolveSaveBesidePath(vidPath, "ar", ".srt");
+            Eq(Path.Combine(zipDir, "MyMovie.ar.srt"), p1, "first save-beside path uses <stem>.<lang>.<ext>");
+            File.WriteAllText(p1, "existing");
+            string p2 = OnlineSubtitles.ResolveSaveBesidePath(vidPath, "ar", ".srt");
+            Eq(Path.Combine(zipDir, "MyMovie.ar.2.srt"), p2, "collision appends .2 cleanly without overwriting");
+
+            string stFile = Path.Combine(zipDir, "online-settings.ini");
+            var defSt = new Settings();
+            Eq("ar,en", defSt.OnlineSubLang, "default online sub language filter is AR + EN");
+            defSt.SubSourceApiKey = "secret-subsource-999";
+            defSt.SubDlApiKey = "secret-subdl-888";
+            defSt.OnlineSubProvider = "subdl";
+            defSt.OnlineSubLang = "ar";
+            defSt.OnlineSubHideHi = true;
+            defSt.OnlineSubSaveBeside = true;
+            defSt.Save(stFile);
+            var loadedSt = Settings.Load(stFile);
+            Eq("secret-subsource-999", loadedSt.SubSourceApiKey, "SubSource API key round-trip");
+            Eq("secret-subdl-888", loadedSt.SubDlApiKey, "SubDL API key round-trip");
+            Eq("subdl", loadedSt.OnlineSubProvider, "online provider round-trip");
+            Eq("ar", loadedSt.OnlineSubLang, "online lang filter round-trip");
+            Ok(loadedSt.OnlineSubHideHi && loadedSt.OnlineSubSaveBeside, "online HideHi and SaveBeside round-trip");
+
+            string leaked = "Request failed for https://api.subdl.com/api/v1/subtitles?api_key=secret-subdl-888&q=test with secret-subsource-999";
+            string safeErr = OnlineSubtitles.SanitizeError(leaked, "secret-subdl-888", "secret-subsource-999");
+            Ok(!safeErr.Contains("secret-subdl-888") && !safeErr.Contains("secret-subsource-999"), "SanitizeError strips API keys so they never leak");
+            Ok(ShortcutMap.Action("subonline") != null && new ShortcutMap().IsUnassigned("subonline"), "subonline shortcut registered as Unassigned by default");
         }
     }
 }

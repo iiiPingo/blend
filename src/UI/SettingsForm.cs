@@ -378,7 +378,10 @@ namespace Blend
                     view.Invalidate();
                 }
             }
-            else if (key == "nyaaurl" || key == "streamtrackers" || key == "stremio:url") view.FocusInput(key);
+            else if (key == "nyaaurl" || key == "streamtrackers" || key == "stremio:url" || key == "subsourceapikey" || key == "subdlapikey") view.FocusInput(key);
+            else if (key == "subsourceapikey:toggle" || key == "subdlapikey:toggle") view.ToggleMaskedReveal(key.Substring(0, key.Length - ":toggle".Length));
+            else if (key == "subsourceapikey:clear") { view.CommitInputIfActive(); st.SubSourceApiKey = ""; Applied(); }
+            else if (key == "subdlapikey:clear") { view.CommitInputIfActive(); st.SubDlApiKey = ""; Applied(); }
             else if (key == "stremio:add") { view.CommitInputIfActive(); _ = AddStremioAddonAsync(); }
             else if (key.StartsWith("stremio:remove:", StringComparison.Ordinal))
             {
@@ -554,6 +557,16 @@ namespace Blend
             readonly TextBox inputBox;
             string activeInputKey;
             Action<string> activeInputSetter;
+            readonly HashSet<string> revealedMasked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            public void ToggleMaskedReveal(string key)
+            {
+                if (revealedMasked.Contains(key)) revealedMasked.Remove(key);
+                else revealedMasked.Add(key);
+                if (string.Equals(activeInputKey, key, StringComparison.OrdinalIgnoreCase) && inputBox != null)
+                    inputBox.UseSystemPasswordChar = !revealedMasked.Contains(key);
+                Invalidate();
+            }
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
             readonly List<Placed> placed = new List<Placed>();
             readonly List<Rectangle> cards = new List<Rectangle>();
@@ -662,6 +675,7 @@ namespace Blend
                 inputBox.BackColor = Theme.FieldBottom;
                 inputBox.ForeColor = Theme.Text;
                 inputBox.Font = fSmall;
+                inputBox.UseSystemPasswordChar = p.Row.Masked && !revealedMasked.Contains(key);
                 inputBox.Text = p.Row.Value?.Invoke() ?? "";
                 PositionInputBox();
                 inputBox.Visible = true;
@@ -902,7 +916,22 @@ namespace Blend
                         break;
                     }
                     case RowKind.Pick: hits[r.Key] = new Rectangle(at.Right - S(16) - S(180), at.Y + (at.Height - S(30)) / 2, S(180), S(30)); break;
-                    case RowKind.Input: hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), at.Width - S(32), S(32)); break;
+                    case RowKind.Input:
+                    {
+                        if (r.Masked)
+                        {
+                            int clrW = S(56), togW = S(56), gap = S(6);
+                            int boxW = Math.Max(S(80), at.Width - S(32) - clrW - togW - gap * 2);
+                            hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), boxW, S(32));
+                            hits[r.Key + ":toggle"] = new Rectangle(at.X + S(16) + boxW + gap, at.Y + S(26), togW, S(32));
+                            hits[r.Key + ":clear"] = new Rectangle(at.X + S(16) + boxW + gap + togW + gap, at.Y + S(26), clrW, S(32));
+                        }
+                        else
+                        {
+                            hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), at.Width - S(32), S(32));
+                        }
+                        break;
+                    }
                     case RowKind.Folder:
                     {
                         int openW = TextRenderer.MeasureText("Open", fBold, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(24);
@@ -1165,7 +1194,25 @@ namespace Blend
                         float inpFocus = focused ? Math.Max(0.85f, TextInputs.FocusAmount(inputBox)) : 0f;
                         Surface.DrawRecessedField(g, box, S(8), s, hover == r.Key ? 1f : 0f, inpFocus);
                         if (!focused || inputBox.Left < -5000)
-                            TextRenderer.DrawText(g, r.Value() ?? "", fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), Theme.Text, Ux.L);
+                        {
+                            string rawVal = r.Value() ?? "";
+                            string shownVal = r.Masked && rawVal.Length > 0 && !revealedMasked.Contains(r.Key)
+                                ? new string('\u2022', Math.Min(24, rawVal.Length))
+                                : rawVal;
+                            Color valCol = rawVal.Length == 0 && r.Masked ? Theme.Dim : Theme.Text;
+                            if (rawVal.Length == 0 && r.Masked) shownVal = "Paste API key";
+                            TextRenderer.DrawText(g, shownVal, fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), valCol, Ux.L);
+                        }
+                        if (r.Masked)
+                        {
+                            string tk = r.Key + ":toggle", ck = r.Key + ":clear";
+                            var tBox = hits[tk];
+                            var cBox = hits[ck];
+                            Box(g, tBox, hover == tk || pressed == tk ? Theme.CardHover : Theme.CardHi, S(7));
+                            TextRenderer.DrawText(g, revealedMasked.Contains(r.Key) ? "Hide" : "Show", fSmall, tBox, Theme.Text, Ux.C);
+                            Box(g, cBox, hover == ck || pressed == ck ? Theme.CardHover : Theme.CardSoft, S(7));
+                            TextRenderer.DrawText(g, "Clear", fSmall, cBox, hover == ck ? Theme.Text : Theme.Sub, Ux.C);
+                        }
                         if (r.Hint != null)
                             TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, box.Bottom + S(4), label.Width, S(18)), Theme.Dim, Ux.L);
                         break;
