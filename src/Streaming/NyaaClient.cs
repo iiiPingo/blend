@@ -34,11 +34,9 @@ namespace Blend
         public string Group;
     }
 
-    // Minimal RSS 2.0 client for user-configured anime torrent feeds (defaults to feed.example; mirrors like mirror.example work too).
+    // Minimal RSS 2.0 client for user-configured torrent feeds. There is no built-in feed.
     sealed class NyaaClient : IDisposable
     {
-        static readonly XNamespace Ns = "https://feed.example/xmlns/ext";
-
         public const string GroupAll = "All";
         public const string GroupFamous = "Famous";
 
@@ -88,7 +86,8 @@ namespace Blend
 
         public static string BuildUrl(string template, string query, NyaaCategory category = NyaaCategory.AnimeEnglish, bool trustedOnly = false)
         {
-            string tpl = string.IsNullOrWhiteSpace(template) ? Settings.DefaultNyaaUrl : template.Trim();
+            if (string.IsNullOrWhiteSpace(template)) return "";
+            string tpl = template.Trim();
             string q = Uri.EscapeDataString((query ?? "").Trim());
             string url = tpl.Contains("{query}")
                 ? tpl.Replace("{query}", q)
@@ -290,6 +289,10 @@ namespace Blend
             return ((int)(span.TotalDays / 365)).ToString(CultureInfo.InvariantCulture) + "y ago";
         }
 
+        // Feed extras (seeders, size, info hash...) sit in the feed's own XML namespace, so match them by name in any namespace.
+        static string Extra(XElement item, string name) =>
+            (string)item.Elements().FirstOrDefault(e => e.Name.Namespace != XNamespace.None && e.Name.LocalName == name);
+
         public static List<NyaaItem> ParseRss(string xml)
         {
             var list = new List<NyaaItem>();
@@ -304,13 +307,13 @@ namespace Blend
                     string title = ((string)el.Element("title") ?? "").Trim();
                     if (title.Length == 0) continue;
                     string link = ((string)el.Element("link") ?? "").Trim();
-                    string hash = ((string)el.Element(Ns + "infoHash") ?? "").Trim();
-                    int.TryParse((string)el.Element(Ns + "seeders"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int seeds);
-                    int.TryParse((string)el.Element(Ns + "leechers"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int leech);
-                    int.TryParse((string)el.Element(Ns + "downloads"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int downloads);
-                    string sizeText = ((string)el.Element(Ns + "size") ?? "").Trim();
-                    bool trusted = string.Equals(((string)el.Element(Ns + "trusted") ?? "").Trim(), "Yes", StringComparison.OrdinalIgnoreCase);
-                    bool remake = string.Equals(((string)el.Element(Ns + "remake") ?? "").Trim(), "Yes", StringComparison.OrdinalIgnoreCase);
+                    string hash = (Extra(el, "infoHash") ?? "").Trim();
+                    int.TryParse(Extra(el, "seeders"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int seeds);
+                    int.TryParse(Extra(el, "leechers"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int leech);
+                    int.TryParse(Extra(el, "downloads"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int downloads);
+                    string sizeText = (Extra(el, "size") ?? "").Trim();
+                    bool trusted = string.Equals((Extra(el, "trusted") ?? "").Trim(), "Yes", StringComparison.OrdinalIgnoreCase);
+                    bool remake = string.Equals((Extra(el, "remake") ?? "").Trim(), "Yes", StringComparison.OrdinalIgnoreCase);
 
                     DateTime pubUtc = DateTime.MinValue;
                     string pubStr = ((string)el.Element("pubDate") ?? "").Trim();

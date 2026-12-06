@@ -373,12 +373,6 @@ namespace Blend
                     view.Invalidate();
                 }
             }
-            else if (key == "streaming:reseturl")
-            {
-                st.NyaaUrl = Settings.DefaultNyaaUrl;
-                view.SyncInputBox();
-                Applied();
-            }
             else if (key == "nyaaurl" || key == "stremio:url") view.FocusInput(key);
             else if (key == "stremio:add") { view.CommitInputIfActive(); _ = AddStremioAddonAsync(); }
             else if (key.StartsWith("stremio:remove:", StringComparison.Ordinal))

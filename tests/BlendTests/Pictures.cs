@@ -208,7 +208,7 @@ namespace Blend
                     Group = "EMBER", Trusted = false, PubDateUtc = DateTime.UtcNow.AddDays(-12), InfoHash = "aaaabbbbccccddddeeeeffff0000111122223333",
                 },
             };
-            var streamWin = new StreamForm(Dpi, new Settings { Streaming = true }) { ShowInTaskbar = false, Opacity = 0 };
+            var streamWin = new StreamForm(Dpi, new Settings { Streaming = true, NyaaUrl = "https://feed.example/?page=rss&c=1_2&q={query}" }) { ShowInTaskbar = false, Opacity = 0 };
             streamWin.SetSampleItemsForTest(streamSamples, "Frieren");
             streamWin.HoverDownloadRowForTest(1);
             Handles(streamWin);

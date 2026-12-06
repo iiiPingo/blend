@@ -88,9 +88,8 @@ namespace Blend
         public string ExportEncoder = "auto";            // exportenc: auto | nvenc | qsv | amf | x264
         public int ClipSizeMb = ClipMath.DefaultPreset;  // clipsize=10|25|50|100|500|original: size limit for Copy clip
         public bool Streaming;                           // streaming=1: experimental torrent streaming (off by default)
-        public const string DefaultNyaaUrl = "https://feed.example/?page=rss&c=1_2&q={query}";
-        public string NyaaUrl = "";                      // nyaaurl: editable RSS template; empty uses DefaultNyaaUrl when enabled
-        public string EffectiveNyaaUrl => !string.IsNullOrWhiteSpace(NyaaUrl) ? NyaaUrl.Trim() : DefaultNyaaUrl;
+        public string NyaaUrl = "";                      // nyaaurl: the user's own RSS search template; blank until they paste one
+        public string EffectiveNyaaUrl => (NyaaUrl ?? "").Trim();
         public List<string> StremioAddons = new List<string>(); // stremioaddons=url1|url2 (normalized base URLs)
         public const int MinStreamCacheMb = 64, MaxStreamCacheMb = 5120, DefaultStreamCacheMb = 256;
         public static readonly int[] StreamCachePresets = { 64, 128, 256, 512, 1024, 2048, 5120 };

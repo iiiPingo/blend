@@ -103,7 +103,7 @@ namespace Blend
                     { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
                     { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
-                    { "streaming", On(() => st.Streaming, v => { st.Streaming = v; if (v && string.IsNullOrWhiteSpace(st.NyaaUrl)) st.NyaaUrl = Settings.DefaultNyaaUrl; }) },
+                    { "streaming", On(() => st.Streaming, v => st.Streaming = v) },
                 };
             }
         }
@@ -282,8 +282,7 @@ namespace Blend
 
                     yield return Card("Search source",
                         Input("nyaaurl", "RSS search URL", () => st.EffectiveNyaaUrl, v => { st.NyaaUrl = (v ?? "").Trim(); Applied(); },
-                            "Use {query} for the search term. Mirrors like mirror.example work here too."),
-                        Buttons(Btn("streaming:reseturl", "Reset to default URL")));
+                            "Paste an RSS feed URL using {query} for the search term."));
 
                     var addonsCard = Card("Stremio addons",
                         Input("stremio:url", "Addon manifest URL", () => stremioDraftUrl, v => { stremioDraftUrl = (v ?? "").Trim(); },
@@ -480,12 +479,11 @@ namespace Blend
             ["renamepad"] = "rename episode digits padding anime",
             ["renamefolder"] = "rename episode bulk folder undo anime",
             ["fm:add"] = "fix matches folder anime identify",
-            ["streaming"] = "torrent stream streaming rss magnet stremio p2p experimental movies series debrid addon",
+            ["streaming"] = "torrent stream streaming rss feed search magnet stremio p2p experimental movies series debrid addon",
             ["streamcache"] = "torrent stream streaming cache ram memory buffer stremio",
             ["streamdownloaddir"] = "download save folder directory path stream streaming torrent",
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
-            ["nyaaurl"] = "torrent stream streaming nyaa rss url mirror search stremio magnet",
-            ["streaming:reseturl"] = "torrent stream streaming rss rss url reset",
+            ["nyaaurl"] = "torrent stream streaming rss feed url search stremio magnet",
             ["stremio:url"] = "stremio addon torrentio movies series debrid manifest url stream streaming",
             ["stremio:add"] = "stremio addon torrentio movies series debrid add stream streaming",
             ["stremio:empty"] = "stremio addon torrentio movies series debrid",

@@ -14,7 +14,7 @@ namespace Blend
     enum MediaFilter { All, Movies, Series }
     enum MediaScreen { Search, SeriesDetail, Streams }
 
-    // Minimal Dark/OLED stream picker: RSS, Movies & Series (Stremio addons + Cinemeta), and Magnet / File.
+    // Minimal Dark/OLED stream picker: RSS search, Movies & Series (Stremio addons + Cinemeta), and Magnet / File.
     sealed class StreamForm : Form
     {
         public const int DefaultWidth = 780, DefaultHeight = 580;
@@ -203,7 +203,7 @@ namespace Blend
             readonly StreamForm f;
             float s;
             readonly SmoothScroller sc;
-            readonly TextBox searchBox, mediaSearchBox, addonBox, magnetBox;
+            readonly TextBox searchBox, mediaSearchBox, rssBox, addonBox, magnetBox;
             readonly System.Windows.Forms.Timer debounce = new System.Windows.Forms.Timer { Interval = 250 };
             readonly System.Windows.Forms.Timer mediaDebounce = new System.Windows.Forms.Timer { Interval = 320 };
             readonly HintWindow hint;
@@ -216,6 +216,7 @@ namespace Blend
             int lastViewKey = -1;
 
             // --- RSS tab state ---
+            string rssError;
             NyaaCategory category = NyaaCategory.AnimeEnglish;
             bool trustedOnly;
             NyaaSort sort = NyaaSort.Seeders;
@@ -271,6 +272,7 @@ namespace Blend
             int titleLineH;
 
             bool HasAddons => f.st.StremioAddons != null && f.st.StremioAddons.Count > 0;
+            bool HasFeed => f.st.EffectiveNyaaUrl.Length > 0;
 
             public View(StreamForm form)
             {
@@ -331,6 +333,19 @@ namespace Blend
                     }
                 };
                 Controls.Add(mediaSearchBox);
+
+                rssBox = MakeInput(Theme.CardSoft);
+                rssBox.Visible = false;
+                rssBox.TextChanged += (o, e) => { rssError = null; Invalidate(); };
+                rssBox.KeyDown += (o, e) =>
+                {
+                    if (e.KeyCode == Keys.Enter)
+                    {
+                        e.SuppressKeyPress = true;
+                        SaveFeedFromCard();
+                    }
+                };
+                Controls.Add(rssBox);
 
                 addonBox = MakeInput(Theme.CardSoft);
                 addonBox.Visible = false;
@@ -400,6 +415,7 @@ namespace Blend
                 hint.SetScale(newScale);
                 searchBox.Font = fBody;
                 mediaSearchBox.Font = fBody;
+                rssBox.Font = fBody;
                 addonBox.Font = fBody;
                 magnetBox.Font = fBody;
                 DoLayout();
@@ -432,7 +448,11 @@ namespace Blend
             void FocusActiveInput()
             {
                 if (activeTab == StreamTab.Magnet) { magnetBox.Focus(); magnetBox.SelectAll(); }
-                else if (activeTab == StreamTab.Nyaa) { searchBox.Focus(); searchBox.SelectAll(); }
+                else if (activeTab == StreamTab.Nyaa)
+                {
+                    if (!HasFeed) { PlaceInput(rssBox, addonInputRect, S(10), S(10), true); rssBox.Focus(); rssBox.SelectAll(); }
+                    else { searchBox.Focus(); searchBox.SelectAll(); }
+                }
                 else if (activeTab == StreamTab.MoviesSeries)
                 {
                     if (!HasAddons) { PlaceInput(addonBox, addonInputRect, S(10), S(10), true); addonBox.Focus(); addonBox.SelectAll(); }
@@ -661,6 +681,25 @@ namespace Blend
                         : "Couldn't reach the search source. Check your connection or RSS URL in Settings.";
                     Invalidate();
                 }
+            }
+
+            void SaveFeedFromCard()
+            {
+                string raw = (rssBox.Text ?? "").Trim();
+                if (!raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                    !raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    rssError = "Paste a feed URL that starts with http:// or https://.";
+                    Invalidate();
+                    return;
+                }
+                f.st.NyaaUrl = raw;
+                f.st.Save();
+                rssBox.Text = "";
+                rowsDirty = true;
+                DoLayout();
+                FocusActiveInput();
+                Invalidate();
             }
 
             // ---------------------------------------------------------------- Movies & Series logic
@@ -938,7 +977,7 @@ namespace Blend
             }
 
             bool IsDownloadableList => !showingRecent && (
-                activeTab == StreamTab.Nyaa ||
+                (activeTab == StreamTab.Nyaa && HasFeed) ||
                 (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Streams));
 
             Rectangle RowRectAt(int index)
@@ -1082,7 +1121,7 @@ namespace Blend
             void RefreshRecent()
             {
                 bool eligible;
-                if (activeTab == StreamTab.Nyaa) eligible = !sampleMode && searchBox.Text.Trim().Length == 0;
+                if (activeTab == StreamTab.Nyaa) eligible = HasFeed && !sampleMode && searchBox.Text.Trim().Length == 0;
                 else if (activeTab == StreamTab.MoviesSeries)
                     eligible = HasAddons && mediaScreen == MediaScreen.Search && !mediaSampleMode && mediaSearchBox.Text.Trim().Length == 0;
                 else eligible = true;
@@ -1351,7 +1390,7 @@ namespace Blend
             int ActiveRowCount()
             {
                 if (showingRecent) return recent.Count;
-                if (activeTab == StreamTab.Nyaa) return shownItems.Count;
+                if (activeTab == StreamTab.Nyaa) return HasFeed ? shownItems.Count : 0;
                 if (activeTab == StreamTab.MoviesSeries && HasAddons)
                 {
                     if (mediaScreen == MediaScreen.Search) return catalogShown.Count;
@@ -1485,6 +1524,26 @@ namespace Blend
                     box.SetBounds(bx, by, bw, bh);
             }
 
+            // the centred paste-a-URL card shown while a tab has no source yet
+            void LayoutSetupCard(int contentTop, int pad, int fullW, TextBox box, string buttonKey)
+            {
+                int cardW = Math.Min(S(540), fullW);
+                int cardH = S(214);
+                int cardX = (Width - cardW) / 2;
+                int cardY = contentTop + Math.Max(S(16), (Height - contentTop - pad - cardH) / 2 - S(16));
+                addonCardRect = new Rectangle(cardX, cardY, cardW, cardH);
+
+                int innerPad = S(22);
+                int inputY = cardY + S(74);
+                int btnW = S(110);
+                addonInputRect = new Rectangle(cardX + innerPad, inputY, Math.Max(S(120), cardW - innerPad * 2 - btnW - S(10)), S(36));
+                hits[buttonKey] = new Rectangle(addonInputRect.Right + S(10), inputY, btnW, S(36));
+
+                PlaceInput(box, addonInputRect, S(10), S(10), box.Focused || !string.IsNullOrEmpty(box.Text));
+                listArea = Rectangle.Empty;
+                contentHeight = 0;
+            }
+
             void DoLayout()
             {
                 hits.Clear();
@@ -1517,7 +1576,17 @@ namespace Blend
                 recentHeaderRect = Rectangle.Empty;
                 RefreshRecent();
 
-                if (activeTab == StreamTab.Nyaa)
+                if (activeTab != StreamTab.Nyaa || HasFeed) rssBox.Visible = false;
+
+                if (activeTab == StreamTab.Nyaa && !HasFeed)
+                {
+                    searchBox.Visible = false;
+                    mediaSearchBox.Visible = false;
+                    addonBox.Visible = false;
+                    magnetBox.Visible = false;
+                    LayoutSetupCard(contentTop, pad, fullW, rssBox, "rss:save");
+                }
+                else if (activeTab == StreamTab.Nyaa)
                 {
                     searchRect = new Rectangle(pad, contentTop, fullW, S(36));
                     clearRect = new Rectangle(searchRect.Right - S(30), searchRect.Y + S(6), S(24), S(24));
@@ -1565,21 +1634,7 @@ namespace Blend
                     if (!HasAddons)
                     {
                         mediaSearchBox.Visible = false;
-                        int cardW = Math.Min(S(540), fullW);
-                        int cardH = S(214);
-                        int cardX = (Width - cardW) / 2;
-                        int cardY = contentTop + Math.Max(S(16), (Height - contentTop - pad - cardH) / 2 - S(16));
-                        addonCardRect = new Rectangle(cardX, cardY, cardW, cardH);
-
-                        int innerPad = S(22);
-                        int inputY = cardY + S(74);
-                        int btnW = S(110);
-                        addonInputRect = new Rectangle(cardX + innerPad, inputY, Math.Max(S(120), cardW - innerPad * 2 - btnW - S(10)), S(36));
-                        hits["addon:add"] = new Rectangle(addonInputRect.Right + S(10), inputY, btnW, S(36));
-
-                        PlaceInput(addonBox, addonInputRect, S(10), S(10), addonBox.Focused || !string.IsNullOrEmpty(addonBox.Text));
-                        listArea = Rectangle.Empty;
-                        contentHeight = 0;
+                        LayoutSetupCard(contentTop, pad, fullW, addonBox, "addon:add");
                     }
                     else if (mediaScreen == MediaScreen.Search)
                     {
@@ -1809,6 +1864,14 @@ namespace Blend
             // --- RSS Tab Painting ---
             void DrawNyaaTab(Graphics g)
             {
+                if (!HasFeed)
+                {
+                    DrawSetupCard(g, "Add an RSS search feed", "Paste an RSS feed URL using {query} for the search term.",
+                        rssBox, "https://.../rss?q={query}", "rss:save", "Add feed", true, rssError,
+                        "Change or clear it anytime in Settings > Streaming.");
+                    return;
+                }
+
                 DrawSearchBar(g, searchRect, searchBox, "Search anime releases...", "search:clear");
 
                 var ca = hits["cat:anime"];
@@ -1923,39 +1986,47 @@ namespace Blend
 
             void DrawAddonSetupCard(Graphics g)
             {
+                DrawSetupCard(g, "Connect a Stremio addon", "Paste a Stremio addon manifest URL to stream movies and series.",
+                    addonBox, "https://.../manifest.json or stremio://...", "addon:add", addonBusy ? "Checking..." : "Add addon", !addonBusy, addonError,
+                    "Supports both P2P and Debrid addon links. Manage addons anytime in Settings > Streaming.");
+            }
+
+            void DrawSetupCard(Graphics g, string title, string subtitle, TextBox box, string placeholder,
+                string buttonKey, string buttonText, bool idle, string error, string note)
+            {
                 var c = addonCardRect;
                 Theme.Fill(g, c, Theme.Card, S(12));
                 Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1),
                     Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(12), Math.Max(1, s));
 
                 int pad = S(22);
-                TextRenderer.DrawText(g, "Connect a Stremio addon", fHeading,
+                TextRenderer.DrawText(g, title, fHeading,
                     new Rectangle(c.X + pad, c.Y + S(20), c.Width - pad * 2, S(24)), Theme.Text, SingleClipL);
-                TextRenderer.DrawText(g, "Paste a Stremio addon manifest URL to stream movies and series.", fSmall,
+                TextRenderer.DrawText(g, subtitle, fSmall,
                     new Rectangle(c.X + pad, c.Y + S(46), c.Width - pad * 2, S(20)), Theme.Sub, SingleClipL);
 
                 var addonSr = new RectangleF(addonInputRect.X + 0.5f, addonInputRect.Y + 0.5f, addonInputRect.Width - 1, addonInputRect.Height - 1);
                 Theme.Fill(g, addonInputRect, Theme.CardSoft, S(8));
                 Theme.Stroke(g, addonSr, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(8), Math.Max(1, s));
-                float addonFocusT = TextInputs.FocusAmount(addonBox);
+                float addonFocusT = TextInputs.FocusAmount(box);
                 if (addonFocusT > 0.01f) Theme.DrawFocusRing(g, addonSr, S(8), addonFocusT, s);
 
-                if (string.IsNullOrEmpty(addonBox.Text) && !addonBox.Focused)
-                    TextRenderer.DrawText(g, "https://.../manifest.json or stremio://...", fBody,
+                if (string.IsNullOrEmpty(box.Text) && !box.Focused)
+                    TextRenderer.DrawText(g, placeholder, fBody,
                         new Rectangle(addonInputRect.X + S(10), addonInputRect.Y, addonInputRect.Width - S(20), addonInputRect.Height), Theme.Dim, SingleClipL);
 
-                bool canAdd = !addonBusy && !string.IsNullOrWhiteSpace(addonBox.Text);
-                DrawButton(g, hits["addon:add"], addonBusy ? "Checking..." : "Add addon", true, hoverKey == "addon:add", pressedKey == "addon:add", canAdd);
+                bool canAdd = idle && !string.IsNullOrWhiteSpace(box.Text);
+                DrawButton(g, hits[buttonKey], buttonText, true, hoverKey == buttonKey, pressedKey == buttonKey, canAdd);
 
                 int noteY = addonInputRect.Bottom + S(14);
-                if (!string.IsNullOrEmpty(addonError))
+                if (!string.IsNullOrEmpty(error))
                 {
-                    TextRenderer.DrawText(g, addonError, fSmall,
+                    TextRenderer.DrawText(g, error, fSmall,
                         new Rectangle(c.X + pad, noteY, c.Width - pad * 2, S(20)), ErrorCoral, SingleClipL);
                     noteY += S(22);
                 }
 
-                TextRenderer.DrawText(g, "Supports both P2P and Debrid addon links. Manage addons anytime in Settings > Streaming.", fSmall,
+                TextRenderer.DrawText(g, note, fSmall,
                     new Rectangle(c.X + pad, noteY, c.Width - pad * 2, S(36)), Theme.Dim, TitleWrapFlags);
             }
 
@@ -2502,6 +2573,12 @@ namespace Blend
                 if (pressedKey != null) { Invalidate(); return; }
 
                 if (activeTab == StreamTab.Nyaa && searchRect.Contains(e.Location)) { searchBox.Focus(); return; }
+                if (activeTab == StreamTab.Nyaa && !HasFeed && addonInputRect.Contains(e.Location))
+                {
+                    PlaceInput(rssBox, addonInputRect, S(10), S(10), true);
+                    rssBox.Focus();
+                    return;
+                }
                 if (activeTab == StreamTab.MoviesSeries && !HasAddons && addonInputRect.Contains(e.Location))
                 {
                     PlaceInput(addonBox, addonInputRect, S(10), S(10), true);
@@ -2610,6 +2687,7 @@ namespace Blend
                     case "magnet:play": SubmitMagnet(false); break;
                     case "magnet:download": SubmitMagnet(true); break;
                     case "magnet:browse": BrowseTorrent(); break;
+                    case "rss:save": SaveFeedFromCard(); break;
                     case "addon:add": _ = AddAddonFromCardAsync(); break;
                     case "mfilter:all": if (mediaFilter != MediaFilter.All) { mediaFilter = MediaFilter.All; ApplyMediaFilter(); DoLayout(); Invalidate(); } break;
                     case "mfilter:movies": if (mediaFilter != MediaFilter.Movies) { mediaFilter = MediaFilter.Movies; ApplyMediaFilter(); DoLayout(); Invalidate(); } break;

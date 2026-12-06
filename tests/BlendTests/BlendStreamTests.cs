@@ -82,13 +82,13 @@ namespace Blend
                 store.Record(entry("two", StreamTab.Nyaa, "[SubsPlease] Frieren - 02 (1080p).mkv"));
                 store.Record(entry("mag", StreamTab.Magnet, "Some torrent"));
                 string picked = null;
-                using (var sf = new StreamForm(dpi, new Settings { Streaming = true }, store) { ShowInTaskbar = false, Opacity = 0 })
+                using (var sf = new StreamForm(dpi, new Settings { Streaming = true, NyaaUrl = "https://feed.example/?page=rss&c=1_2&q={query}" }, store) { ShowInTaskbar = false, Opacity = 0 })
                 {
                     sf.StreamSelected += link => picked = link;
                     sf.Show();
                     sf.SetTabForTest(StreamTab.Nyaa);
                     Pump(30);
-                    Ok(sf.RecentForTest.Count == 2 && sf.HitsForTest.ContainsKey("recent:clear"), "an empty Nyaa search shows Recently opened with Clear at " + dpi + "x");
+                    Ok(sf.RecentForTest.Count == 2 && sf.HitsForTest.ContainsKey("recent:clear"), "an empty RSS search shows Recently opened with Clear at " + dpi + "x");
                     sf.SetSearchTextForTest("frieren");
                     Ok(sf.RecentForTest.Count == 0 && !sf.HitsForTest.ContainsKey("recent:clear"), "typing switches to search at " + dpi + "x");
                     sf.SetSearchTextForTest("");
@@ -119,7 +119,8 @@ namespace Blend
             var defSt = new Settings();
             Ok(!defSt.Streaming, "streaming is OFF by default");
             Eq(256, defSt.StreamCacheMb, "stream cache defaults to 256 MB");
-            Eq(Settings.DefaultNyaaUrl, defSt.EffectiveNyaaUrl, "effective nyaa url falls back to default");
+            Eq("", defSt.EffectiveNyaaUrl, "no RSS search URL is built in");
+            Eq("", NyaaClient.BuildUrl(defSt.EffectiveNyaaUrl, "x"), "a blank RSS URL builds no request");
 
             string sf = Path.Combine(sandbox, "stream-settings.ini");
             var st1 = new Settings { Streaming = true, StreamCacheMb = 5120, NyaaUrl = "https://mirror.example/?page=rss&c=1_2&q={query}" };
@@ -343,10 +344,10 @@ namespace Blend
             Eq("hello ", p2.Text, "DeletePrevWord skips trailing spaces and deletes word");
             Eq(6, p2.Caret, "DeletePrevWord caret after trailing spaces");
 
-            var p3 = TextInputs.DeletePrevWord("https://feed.example/test", 20, 0);
-            Eq("https://feed.example/", p3.Text, "DeletePrevWord stops at URL slash");
+            var p3 = TextInputs.DeletePrevWord("https://feed.io/test", 20, 0);
+            Eq("https://feed.io/", p3.Text, "DeletePrevWord stops at URL slash");
             var p4 = TextInputs.DeletePrevWord(p3.Text, p3.Caret, 0);
-            Eq("https://feed.example", p4.Text, "DeletePrevWord removes punctuation run");
+            Eq("https://feed.io", p4.Text, "DeletePrevWord removes punctuation run");
 
             var p5 = TextInputs.DeletePrevWord("hello world", 0, 0);
             Eq("hello world", p5.Text, "DeletePrevWord at start of string is no-op");
@@ -380,8 +381,8 @@ namespace Blend
             Eq("fri", n4.Text, "DeleteNextWord mid-word removes right half");
             Eq(3, n4.Caret, "DeleteNextWord mid-word caret stays 3");
 
-            var n5 = TextInputs.DeleteNextWord("https://feed.example", 5, 0);
-            Eq("httpsfeed.example", n5.Text, "DeleteNextWord deletes punctuation run in URL");
+            var n5 = TextInputs.DeleteNextWord("https://feed.io", 5, 0);
+            Eq("httpsfeed.io", n5.Text, "DeleteNextWord deletes punctuation run in URL");
             Eq(5, n5.Caret, "DeleteNextWord URL caret stays 5");
 
             var n6 = TextInputs.DeleteNextWord("hello world", 2, 3);
@@ -1002,12 +1003,12 @@ namespace Blend
                 Eq("256 MB (default)", cacheItems[2].Text, "default 256 MB option is marked");
                 Eq("5 GB", cacheItems[6].Text, "last option is 5 GB");
                 sf.Press("streaming");
-                Ok(sSet.Streaming && sSet.NyaaUrl == Settings.DefaultNyaaUrl, "enabling Streaming prefills RSS search URL cleanly");
+                Ok(sSet.Streaming && sSet.NyaaUrl == "", "enabling Streaming leaves the RSS search URL blank");
                 cacheItems[6].Click();
                 Eq(5120, sSet.StreamCacheMb, "picking 5 GB in dropdown updates StreamCacheMb to 5120");
                 sf.Press("streaming:remove");
                 Ok(!ready, "Remove engine button invokes removal callback");
-                foreach (var kw in new[] { "torrent", "stream", "rss", "magnet", "stremio", "cache", "addon", "torrentio", "movies", "series", "debrid" })
+                foreach (var kw in new[] { "torrent", "stream", "rss", "feed", "magnet", "stremio", "cache", "addon", "torrentio", "movies", "series", "debrid" })
                 {
                     sf.SearchQuery = kw;
                     Pump(20);
@@ -1038,6 +1039,30 @@ namespace Blend
                     "Update available state shows Download & update button and Release notes button");
             }
 
+            // a blank RSS URL shows the paste card; adding a feed there brings up the search view and saves it
+            foreach (float dpi in new[] { 1.0f, 1.5f })
+            {
+                var blank = new Settings { Streaming = true };
+                using (var sfBlank = new StreamForm(dpi, blank) { ShowInTaskbar = false, Opacity = 0 })
+                {
+                    sfBlank.Show();
+                    Pump(30);
+                    var h = sfBlank.HitsForTest;
+                    Ok(h.ContainsKey("rss:save") && !h.ContainsKey("sort") && !h.ContainsKey("cat:all"), "a blank RSS URL shows only the paste card at " + dpi + "x");
+                    var box = sfBlank.Controls[0].Controls.OfType<TextBox>().ElementAt(2);
+                    var save = h["rss:save"];
+                    var at = new Point(save.X + save.Width / 2, save.Y + save.Height / 2);
+                    box.Text = "not a url";
+                    sfBlank.ClickForTest(at);
+                    Eq("", blank.NyaaUrl, "the card refuses text that isn't a web address at " + dpi + "x");
+                    box.Text = " https://feed.example/rss?q={query} ";
+                    sfBlank.ClickForTest(at);
+                    Eq("https://feed.example/rss?q={query}", blank.NyaaUrl, "the card saves the pasted feed at " + dpi + "x");
+                    h = sfBlank.HitsForTest;
+                    Ok(!h.ContainsKey("rss:save") && h.ContainsKey("sort"), "the search view replaces the card at " + dpi + "x");
+                }
+            }
+
             // StreamForm Download & Stream row icon buttons + Magnet tab button at 100% and 150% DPI
             var dlSampleNyaa = new List<NyaaItem>
             {
@@ -1045,13 +1070,13 @@ namespace Blend
             };
             foreach (float dpi in new[] { 1.0f, 1.5f })
             {
-                using (var sfWin = new StreamForm(dpi, new Settings { Streaming = true, StremioAddons = new List<string> { "https://addon.example.com" } }) { ShowInTaskbar = false, Opacity = 0 })
+                using (var sfWin = new StreamForm(dpi, new Settings { Streaming = true, NyaaUrl = "https://feed.example/?page=rss&c=1_2&q={query}", StremioAddons = new List<string> { "https://addon.example.com" } }) { ShowInTaskbar = false, Opacity = 0 })
                 {
                     sfWin.SetSampleItemsForTest(dlSampleNyaa, "Frieren");
                     sfWin.Show();
                     Pump(30);
                     var dlBtn = sfWin.DownloadButtonRectForTest(0);
-                    Ok(!dlBtn.IsEmpty && dlBtn.Width >= (int)Math.Round(28 * dpi), "Nyaa row has DPI-scaled Download & Stream icon button at " + (int)(dpi * 100) + "% DPI");
+                    Ok(!dlBtn.IsEmpty && dlBtn.Width >= (int)Math.Round(28 * dpi), "RSS row has DPI-scaled Download & Stream icon button at " + (int)(dpi * 100) + "% DPI");
 
                     sfWin.SetTabForTest(StreamTab.Magnet);
                     Pump(20);
