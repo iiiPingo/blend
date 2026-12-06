@@ -2,15 +2,22 @@
 
 All notable changes to Blend. Newest entries go at the top.
 
-## 1.4.3 BETA (1.4.3-beta) - 2026-12-06
+## 1.5.0 BETA (1.5.0-beta) - 2026-12-07
 
 **BETA:** This is a test version and may have bugs.
+
+Everything new since the last public release (1.4.2).
 
 ### New
 
 - Online subtitle browser (SubSource, SubDL, and OpenSubtitles v3) with Season/Episode filtering and an `L` shortcut in the Subtitles menu
 - Spacebar quick-resume and a Recently played strip on the home screen, with non-black thumbnails and toggles in Settings
-- Non-blocking MyAnimeList start status prompt when starting an anime not yet marked as watching (asked once per session)
+- My List tab in the stream window: browse your AniList and MyAnimeList Watching, Plan to Watch, and Completed lists with posters, and click any show to search your configured feeds
+- Download manager and live Downloads library tab: queue background downloads with speed, ETA, cancel, retry, and a clickable progress pill in the top bar
+- Linked library folders in Settings > Streaming: add extra folders (such as OneDrive or another drive) to browse alongside your Downloads folder, with OneDrive Files On-Demand safety so cloud-only files are not hydrated during scans
+- Multiple named RSS search feeds in Settings > Streaming, plus a toggle to hide anime from Movies & Series results
+- Optional TorBox and Real-Debrid API key integration in Settings > Streaming
+- Non-blocking MyAnimeList start status prompt when starting an anime not yet marked as Watching (asked once per session)
 - Crisp Arabic text rendering with bundled Noto Sans Arabic, plus multi-step Undo/Redo in text boxes
 
 ### Fixed
