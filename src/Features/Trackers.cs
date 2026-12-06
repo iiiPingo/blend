@@ -17,6 +17,77 @@ namespace Blend
         public int Progress;
         public string Status;
         public int EntryId;      // AniList's list entry id (to remove an entry Blend added)
+        public bool IsRewatching;
+    }
+
+    enum MalStartPromptKind
+    {
+        None,
+        SetRewatching,
+        SetWatching,
+        AddWatching,
+    }
+
+    sealed class MalStartPrompt
+    {
+        public int MalId;
+        public string AnimeName;
+        public MalStartPromptKind Kind;
+        public ListEntry Current;
+
+        public string TargetStatus => Kind == MalStartPromptKind.SetRewatching ? "rewatching" : "watching";
+        public int TargetProgress => Current?.Progress ?? 0;
+
+        public string Message
+        {
+            get
+            {
+                string title = ShortTitle(AnimeName);
+                switch (Kind)
+                {
+                    case MalStartPromptKind.SetRewatching: return title + " is Completed on MAL";
+                    case MalStartPromptKind.SetWatching: return title + " is Plan to Watch on MAL";
+                    case MalStartPromptKind.AddWatching: return title + " isn't on your MAL list";
+                    default: return "";
+                }
+            }
+        }
+
+        public string ActionLabel
+        {
+            get
+            {
+                switch (Kind)
+                {
+                    case MalStartPromptKind.SetRewatching: return "Set to Rewatching";
+                    case MalStartPromptKind.SetWatching: return "Set to Watching";
+                    case MalStartPromptKind.AddWatching: return "Add to Watching";
+                    default: return null;
+                }
+            }
+        }
+
+        public string SuccessMessage
+        {
+            get
+            {
+                string title = ShortTitle(AnimeName);
+                switch (Kind)
+                {
+                    case MalStartPromptKind.SetRewatching: return "MAL: " + title + " set to Rewatching";
+                    case MalStartPromptKind.SetWatching: return "MAL: " + title + " set to Watching";
+                    case MalStartPromptKind.AddWatching: return "MAL: " + title + " added to Watching";
+                    default: return "";
+                }
+            }
+        }
+
+        static string ShortTitle(string name)
+        {
+            name = (name ?? "").Trim();
+            if (name.Length == 0) return "This anime";
+            return name.Length > 34 ? name.Substring(0, 33).TrimEnd() + "\u2026" : name;
+        }
     }
 
     sealed class TrackerOffline : Exception { public TrackerOffline(string m) : base(m) { } }
@@ -280,8 +351,18 @@ namespace Blend
         static string Status(string blend) => blend == "planning" ? "plan_to_watch" : blend == "paused" ? "on_hold" : blend == "rewatching" ? "watching" : blend ?? "watching";
         static string Blend_(string mal) => mal == "plan_to_watch" ? "planning" : mal == "on_hold" ? "paused" : mal ?? "watching";
 
-        static ListEntry Read(Dictionary<string, object> o) =>
-            o == null || MiniJson.Str(o, "status") == null ? null : new ListEntry { Progress = (int)MiniJson.Num(o, "num_episodes_watched"), Status = Blend_(MiniJson.Str(o, "status")) };
+        static ListEntry Read(Dictionary<string, object> o)
+        {
+            if (o == null || MiniJson.Str(o, "status") == null) return null;
+            bool rewatching = o.TryGetValue("is_rewatching", out var rw) &&
+                (rw is bool b ? b : string.Equals(rw as string, "true", StringComparison.OrdinalIgnoreCase));
+            return new ListEntry
+            {
+                Progress = (int)MiniJson.Num(o, "num_episodes_watched"),
+                Status = Blend_(MiniJson.Str(o, "status")),
+                IsRewatching = rewatching,
+            };
+        }
 
         public override Task<ListEntry> GetAsync(int mediaId, CancellationToken ct) => Task.Run(() =>
         {
@@ -293,7 +374,10 @@ namespace Blend
         public override Task<ListEntry> SetAsync(int mediaId, int progress, string status, CancellationToken ct) => Task.Run(() =>
         {
             Fresh();
-            var json = Send("PATCH", Api + mediaId + "/my_list_status", Form("status", Status(status), "num_watched_episodes", progress.ToString(CultureInfo.InvariantCulture)), "application/x-www-form-urlencoded");
+            string body = status == "rewatching"
+                ? Form("status", "completed", "is_rewatching", "true")
+                : Form("status", Status(status), "num_watched_episodes", progress.ToString(CultureInfo.InvariantCulture));
+            var json = Send("PATCH", Api + mediaId + "/my_list_status", body, "application/x-www-form-urlencoded");
             return Read(MiniJson.Parse(json) as Dictionary<string, object>) ?? throw new InvalidOperationException("MAL didn't save the update");
         }, ct);
 
@@ -322,6 +406,7 @@ namespace Blend
         readonly Settings st;
         readonly string queuePath;
         readonly object gate = new object();
+        readonly HashSet<int> malPromptedIds = new HashSet<int>();
         public AnimeFolderStore Folders;
 
         public TrackerSync(Settings settings, TokenVault vault, string queueFile)
@@ -332,9 +417,59 @@ namespace Blend
         }
 
         public bool IsOn(Tracker t) => t.Connected && (t.Site == "anilist" ? st.TrackAniList : st.TrackMal);
+        public bool IsMalOn { get { var m = Get("mal"); return m != null && IsOn(m); } }
         public IEnumerable<Tracker> Active => Trackers.Where(IsOn);
         public bool AnyOn => Active.Any();
         public Tracker Get(string site) => Trackers.FirstOrDefault(t => t.Site == site);
+
+        public bool HasPromptedMal(int malId) { lock (gate) return malPromptedIds.Contains(malId); }
+        public bool TryMarkMalPrompted(int malId) { if (malId <= 0) return false; lock (gate) return malPromptedIds.Add(malId); }
+
+        public static MalStartPromptKind DecideMalStartPrompt(ListEntry now)
+        {
+            if (now == null) return MalStartPromptKind.AddWatching;
+            if (now.IsRewatching || now.Status == "rewatching") return MalStartPromptKind.None;
+            if (now.Status == "completed") return MalStartPromptKind.SetRewatching;
+            if (now.Status == "planning") return MalStartPromptKind.SetWatching;
+            return MalStartPromptKind.None;
+        }
+
+        // Checks MAL's current list status on anime start. Silent on offline/network errors.
+        public async Task<MalStartPrompt> CheckMalStartPromptAsync(JikanCandidate anime, CancellationToken ct)
+        {
+            if (anime == null || anime.MalId <= 0) return null;
+            var mal = Get("mal");
+            if (mal == null || !IsOn(mal)) return null;
+            if (HasPromptedMal(anime.MalId)) return null;
+            try
+            {
+                var now = await mal.GetAsync(anime.MalId, ct).ConfigureAwait(false);
+                var kind = DecideMalStartPrompt(now);
+                if (kind == MalStartPromptKind.None) return null;
+                return new MalStartPrompt { MalId = anime.MalId, AnimeName = anime.Name, Kind = kind, Current = now };
+            }
+            catch (TrackerOffline) { return null; }
+            catch (TrackerAuthExpired) { return null; }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { return null; }
+        }
+
+        // Sends the MAL status update only after the user explicitly confirms. Returns null on success or a plain error.
+        public async Task<string> ApplyMalStartPromptAsync(MalStartPrompt prompt, CancellationToken ct)
+        {
+            if (prompt == null || prompt.MalId <= 0 || prompt.Kind == MalStartPromptKind.None) return null;
+            var mal = Get("mal");
+            if (mal == null || !IsOn(mal)) return "MAL isn't connected";
+            try
+            {
+                await mal.SetAsync(prompt.MalId, prompt.TargetProgress, prompt.TargetStatus, ct).ConfigureAwait(false);
+                return null;
+            }
+            catch (TrackerOffline) { return "Couldn't update MAL: you're offline"; }
+            catch (TrackerAuthExpired) { return "MAL sign-in expired: reconnect in Settings > Tracking"; }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { Log.Crash(ex); return "Couldn't update MAL"; }
+        }
 
         // ---------------------------------------------------------------- the rules (pure, tested)
         public static bool Due(Settings st, double pos, double dur, double playedSec, double? outroStart, bool eof)

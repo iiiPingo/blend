@@ -17,7 +17,7 @@ namespace Blend
         string currentAnimePath;
         double playedSec;
         long lastPlayMs = -1;
-        bool syncedForCurrent, syncBusy;
+        bool syncedForCurrent, syncBusy, folderMatchPromptActive, malPromptShowing;
         readonly HashSet<string> askedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public AnimeFolderStore AnimeFoldersForTest => animeFolders;
@@ -71,6 +71,14 @@ namespace Blend
             playedSec = 0;
             lastPlayMs = -1;
             syncedForCurrent = false;
+            DismissMalStartPrompt();
+        }
+
+        void DismissMalStartPrompt()
+        {
+            if (!malPromptShowing) return;
+            malPromptShowing = false;
+            skipToast?.Dismiss();
         }
 
         async void StartAniSkipLookup(string path, double duration)
@@ -116,9 +124,12 @@ namespace Blend
                     askedFolders.Add(id.Folder);
                     BeginInvoke((Action)(() => AskIdentify(id.Folder, path)));
                 }
-                else if (st.TrackWatching && trackers.AnyOn && id.Match != null)
+                else if (id.Match != null)
                 {
-                    if (animeFolders.IsConfirmed(id.Folder, id.Match)) _ = MarkWatchingLogged(id.Match);
+                    if (st.TrackWatching && trackers.AnyOn && animeFolders.IsConfirmed(id.Folder, id.Match))
+                        _ = MarkWatchingLogged(id.Match);
+                    if (trackers.IsMalOn && id.Match.MalId > 0)
+                        _ = StartMalStatusPromptAsync(path, id.Match, cts.Token);
                 }
             }
             catch (OperationCanceledException) { }
@@ -128,6 +139,55 @@ namespace Blend
         async Task MarkWatchingLogged(JikanCandidate anime)
         {
             try { await trackers.MarkWatchingAsync(anime, CancellationToken.None); }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        async Task StartMalStatusPromptAsync(string path, JikanCandidate anime, CancellationToken ct)
+        {
+            if (closing || IsDisposed || Disposing || folderMatchPromptActive || syncBusy) return;
+            if (anime == null || anime.MalId <= 0 || !trackers.IsMalOn || trackers.HasPromptedMal(anime.MalId)) return;
+            try
+            {
+                var prompt = await trackers.CheckMalStartPromptAsync(anime, ct);
+                if (prompt == null || closing || IsDisposed || Disposing || ct.IsCancellationRequested) return;
+                if (folderMatchPromptActive || syncBusy || !Visible) return;
+                if (player?.State.Path != path || CurrentMatch?.MalId != prompt.MalId) return;
+                if (!trackers.TryMarkMalPrompted(prompt.MalId)) return;
+                ShowMalStartPrompt(path, prompt);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { }
+        }
+
+        void ShowMalStartPrompt(string path, MalStartPrompt prompt)
+        {
+            if (closing || IsDisposed || Disposing || folderMatchPromptActive || player?.State.Path != path) return;
+            toast.Dismiss();
+            malPromptShowing = true;
+            skipToast.Pop(
+                this,
+                ToastArea(true),
+                prompt.Message,
+                prompt.ActionLabel,
+                () =>
+                {
+                    malPromptShowing = false;
+                    ConfirmMalStartPrompt(path, prompt);
+                },
+                "No",
+                () => { malPromptShowing = false; });
+        }
+
+        async void ConfirmMalStartPrompt(string path, MalStartPrompt prompt)
+        {
+            if (closing || IsDisposed || Disposing || player?.State.Path != path) return;
+            try
+            {
+                string err = await trackers.ApplyMalStartPromptAsync(prompt, CancellationToken.None);
+                if (closing || IsDisposed || Disposing || player?.State.Path != path) return;
+                ShowToast(err ?? prompt.SuccessMessage);
+            }
+            catch (OperationCanceledException) { }
             catch (Exception ex) { Log.Crash(ex); }
         }
 
@@ -165,7 +225,10 @@ namespace Blend
                 f.TopMost = TopMost;
                 HookPicker(f);
                 if (PickerShownForTest != null) { PickerShownForTest(folder, mode); return; }
-                WithDialog(() => f.ShowDialog(this));
+                DismissMalStartPrompt();
+                folderMatchPromptActive = true;
+                try { WithDialog(() => f.ShowDialog(this)); }
+                finally { folderMatchPromptActive = false; }
                 if (f.Choice == PickerChoice.Remember || f.Choice == PickerChoice.Renamed || f.Choice == PickerChoice.Picked)
                 {
                     if (f.Choice == PickerChoice.Picked) aniSkip.Override(folder, f.Picked, file);
@@ -348,17 +411,23 @@ namespace Blend
             // the first update from a folder for this anime shows the match once, to confirm or change
             if (!animeFolders.IsConfirmed(id.Folder, anime))
             {
-                using (var f = new AnimePickerForm(s, aniSkip, st, id.Folder, PickerMode.Pick,
-                    "Before Blend updates your list: is this folder " + anime.Name + "? Pick it again to confirm, or search for the right one.", anime))
+                DismissMalStartPrompt();
+                folderMatchPromptActive = true;
+                try
                 {
-                    f.TopMost = TopMost;
-                    WithDialog(() => f.ShowDialog(this));
-                    if (f.Choice != PickerChoice.Picked) { ShowToast("Not synced. Blend will ask again next episode."); return; }
-                    if (f.Picked.AniListId != anime.AniListId || f.Picked.MalId != anime.MalId) aniSkip.Override(id.Folder, f.Picked, currentAnimePath);
-                    animeFolders.Confirm(id.Folder, f.Picked);
-                    anime = f.Picked;
-                    id.Match = anime;
+                    using (var f = new AnimePickerForm(s, aniSkip, st, id.Folder, PickerMode.Pick,
+                        "Before Blend updates your list: is this folder " + anime.Name + "? Pick it again to confirm, or search for the right one.", anime))
+                    {
+                        f.TopMost = TopMost;
+                        WithDialog(() => f.ShowDialog(this));
+                        if (f.Choice != PickerChoice.Picked) { ShowToast("Not synced. Blend will ask again next episode."); return; }
+                        if (f.Picked.AniListId != anime.AniListId || f.Picked.MalId != anime.MalId) aniSkip.Override(id.Folder, f.Picked, currentAnimePath);
+                        animeFolders.Confirm(id.Folder, f.Picked);
+                        anime = f.Picked;
+                        id.Match = anime;
+                    }
                 }
+                finally { folderMatchPromptActive = false; }
             }
             // "ep 25" of a 23-episode season is a later season's numbering: marking this one Completed would be wrong
             if (anime.Episodes.HasValue && ep > anime.Episodes.Value)

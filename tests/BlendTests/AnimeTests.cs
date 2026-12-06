@@ -349,6 +349,111 @@ namespace Blend
             vault.Set("mal", null);
             vault.Set("anilist", null);
             Ok(!File.Exists(vaultFile), "disconnecting everything leaves no token file");
+
+            MalStartPrompt_();
+        }
+
+        static void MalStartPrompt_()
+        {
+            // ---- decision logic for all MAL states
+            Eq(MalStartPromptKind.SetRewatching, TrackerSync.DecideMalStartPrompt(new ListEntry { Status = "completed", Progress = 25, IsRewatching = false }), "completed + not rewatching -> prompt SetRewatching");
+            Eq(MalStartPromptKind.None, TrackerSync.DecideMalStartPrompt(new ListEntry { Status = "completed", Progress = 25, IsRewatching = true }), "completed + already rewatching -> no prompt");
+            Eq(MalStartPromptKind.SetWatching, TrackerSync.DecideMalStartPrompt(new ListEntry { Status = "planning", Progress = 0, IsRewatching = false }), "plan_to_watch -> prompt SetWatching");
+            Eq(MalStartPromptKind.AddWatching, TrackerSync.DecideMalStartPrompt(null), "not in MAL list -> prompt AddWatching");
+            Eq(MalStartPromptKind.None, TrackerSync.DecideMalStartPrompt(new ListEntry { Status = "watching", Progress = 3, IsRewatching = false }), "already watching -> no prompt");
+            Eq(MalStartPromptKind.None, TrackerSync.DecideMalStartPrompt(new ListEntry { Status = "watching", Progress = 3, IsRewatching = true }), "watching + rewatching -> no prompt");
+            Eq(MalStartPromptKind.None, TrackerSync.DecideMalStartPrompt(new ListEntry { Status = "paused", Progress = 4, IsRewatching = false }), "on_hold -> no prompt");
+            Eq(MalStartPromptKind.None, TrackerSync.DecideMalStartPrompt(new ListEntry { Status = "dropped", Progress = 2, IsRewatching = false }), "dropped -> no prompt");
+
+            // ---- MAL API parsing of is_rewatching & PATCH payloads + offline/disabled guards
+            string vf = Path.Combine(sandbox, "mal-prompt-tokens.dat");
+            var vault = new TokenVault(vf);
+            vault.Set("mal", new TrackerToken { Access = "tok", Refresh = "ref", ExpiresUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 30 * 86400 });
+            var st = new Settings { TrackMal = true, TrackAniList = false };
+            var sync = new TrackerSync(st, vault, Path.Combine(sandbox, "mal-prompt-queue.ini"));
+            var mal = (MalTracker)sync.Get("mal");
+            mal.ClientId = "cid";
+
+            var responses = new Dictionary<int, string>
+            {
+                [101] = "{\"id\":101,\"my_list_status\":{\"status\":\"completed\",\"num_episodes_watched\":25,\"is_rewatching\":false}}",
+                [102] = "{\"id\":102,\"my_list_status\":{\"status\":\"completed\",\"num_episodes_watched\":25,\"is_rewatching\":true}}",
+                [103] = "{\"id\":103,\"my_list_status\":{\"status\":\"plan_to_watch\",\"num_episodes_watched\":0,\"is_rewatching\":false}}",
+                [104] = "{\"id\":104}",
+                [105] = "{\"id\":105,\"my_list_status\":{\"status\":\"watching\",\"num_episodes_watched\":5,\"is_rewatching\":false}}",
+                [106] = "{\"id\":106,\"my_list_status\":{\"status\":\"on_hold\",\"num_episodes_watched\":4,\"is_rewatching\":false}}",
+                [107] = "{\"id\":107,\"my_list_status\":{\"status\":\"dropped\",\"num_episodes_watched\":1,\"is_rewatching\":false}}",
+            };
+            var patches = new List<string>();
+            bool online = true;
+            mal.Http = (m, u, b, a) =>
+            {
+                if (!online) return null;
+                if (m == "GET")
+                {
+                    foreach (var kv in responses)
+                        if (u.Contains("/anime/" + kv.Key + "?")) return kv.Value;
+                    return "{\"id\":0}";
+                }
+                patches.Add(m + " " + u + " " + b);
+                return "{\"status\":\"watching\",\"num_episodes_watched\":0,\"is_rewatching\":true}";
+            };
+
+            var p101 = sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 101, Title = "Toradora!" }, CancellationToken.None).GetAwaiter().GetResult();
+            Ok(p101 != null && p101.Kind == MalStartPromptKind.SetRewatching && p101.ActionLabel == "Set to Rewatching", "MAL completed + !rewatching yields SetRewatching prompt");
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 102, Title = "Show 2" }, CancellationToken.None).GetAwaiter().GetResult() == null, "MAL completed + is_rewatching=true yields no prompt");
+            var p103 = sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 103, Title = "Frieren" }, CancellationToken.None).GetAwaiter().GetResult();
+            Ok(p103 != null && p103.Kind == MalStartPromptKind.SetWatching && p103.ActionLabel == "Set to Watching", "MAL plan_to_watch yields SetWatching prompt");
+            var p104 = sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 104, Title = "Bocchi" }, CancellationToken.None).GetAwaiter().GetResult();
+            Ok(p104 != null && p104.Kind == MalStartPromptKind.AddWatching && p104.ActionLabel == "Add to Watching", "MAL not in list yields AddWatching prompt");
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 105, Title = "Show 5" }, CancellationToken.None).GetAwaiter().GetResult() == null, "MAL watching yields no prompt");
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 106, Title = "Show 6" }, CancellationToken.None).GetAwaiter().GetResult() == null, "MAL on_hold yields no prompt");
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 107, Title = "Show 7" }, CancellationToken.None).GetAwaiter().GetResult() == null, "MAL dropped yields no prompt");
+            Eq(0, patches.Count, "checking status never sends a MAL PATCH before confirmation");
+
+            // offline silently returns null without throwing
+            online = false;
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 101, Title = "Toradora!" }, CancellationToken.None).GetAwaiter().GetResult() == null, "offline MAL check returns null silently");
+            online = true;
+
+            // TrackMal disabled returns null
+            st.TrackMal = false;
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 101, Title = "Toradora!" }, CancellationToken.None).GetAwaiter().GetResult() == null, "TrackMal off yields no prompt");
+            st.TrackMal = true;
+
+            // ---- session deduplication
+            Ok(sync.TryMarkMalPrompted(101), "first prompt marks anime id 101");
+            Ok(!sync.TryMarkMalPrompted(101), "second mark for same anime id 101 is rejected");
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 101, Title = "Toradora!" }, CancellationToken.None).GetAwaiter().GetResult() == null, "already prompted anime id 101 is skipped this session");
+            Ok(sync.CheckMalStartPromptAsync(new JikanCandidate { MalId = 103, Title = "Frieren" }, CancellationToken.None).GetAwaiter().GetResult() != null, "different anime id 103 still prompts in same session");
+
+            // ---- confirmed vs dismissed / timed out
+            // confirm sends PATCH with is_rewatching=true for SetRewatching
+            string err1 = sync.ApplyMalStartPromptAsync(p101, CancellationToken.None).GetAwaiter().GetResult();
+            Ok(err1 == null && patches.Count == 1 && patches[0].Contains("/anime/101/my_list_status") && patches[0].Contains("is_rewatching=true"), "confirming SetRewatching sends MAL PATCH with is_rewatching=true");
+            string err3 = sync.ApplyMalStartPromptAsync(p103, CancellationToken.None).GetAwaiter().GetResult();
+            Ok(err3 == null && patches.Count == 2 && patches[1].Contains("/anime/103/my_list_status") && patches[1].Contains("status=watching"), "confirming SetWatching sends MAL PATCH with status=watching");
+
+            // Toast confirm vs dismiss vs timeout behavior & DPI layout
+            int confirmCalls = 0, dismissCalls = 0;
+            using (var toast = new Toast(1.5f, clickable: true))
+            {
+                toast.Prepare(p101.Message, p101.ActionLabel, () => confirmCalls++, "No", () => dismissCalls++);
+                Ok(!toast.ActionRect.IsEmpty && !toast.DismissRect.IsEmpty && !toast.ActionRect.IntersectsWith(toast.DismissRect), "confirmation toast lays out non-overlapping confirm and dismiss buttons at 1.5x DPI");
+                Ok(toast.ClientRectangle.Contains(toast.ActionRect) && toast.ClientRectangle.Contains(toast.DismissRect), "both buttons fit inside toast bounds");
+                toast.DismissAction_();
+                Ok(confirmCalls == 0 && dismissCalls == 1, "clicking No dismisses without calling confirm");
+
+                toast.Prepare(p103.Message, p103.ActionLabel, () => confirmCalls++, "No", () => dismissCalls++);
+                toast.Dismiss();
+                Ok(confirmCalls == 0 && dismissCalls == 1, "timeout dismiss never calls confirm");
+
+                toast.Prepare(p104.Message, p104.ActionLabel, () => confirmCalls++, "No", () => dismissCalls++);
+                toast.Invoke_();
+                Ok(confirmCalls == 1 && dismissCalls == 1, "clicking confirm runs the confirm action only");
+            }
+
+            vault.Set("mal", null);
         }
 
         static void AnimeSettings_()
@@ -413,6 +518,7 @@ namespace Blend
                 Ok(f.Choice == PickerChoice.NoAsk && svc.Folders.IsNoAsk(dir), "don't ask again is remembered per folder");
             }
             AskThroughPlayback_();
+            MalPromptThroughPlayback_();
             FolderPicker_();
         }
 
@@ -481,6 +587,80 @@ namespace Blend
                 Ok(f.AnimeFoldersForTest.Get(dir)?.Anime == null, "and Desktop is not mapped to a wrong anime");
                 string log = File.Exists(Paths.CrashLog) ? File.ReadAllText(Paths.CrashLog) : "";
                 Ok(!log.Contains("identify popup:") && !log.Contains(file), "crash.log does not record normal identify info or file paths");
+            }
+        }
+
+        static void MalPromptThroughPlayback_()
+        {
+            string dir1 = TempFolder("ToradoraMal");
+            string ep1 = Path.Combine(dir1, "Toradora - 01.mkv");
+            string ep2 = Path.Combine(dir1, "Toradora - 02.mkv");
+            Touch(ep1); Touch(ep2);
+
+            string dir2 = TempFolder("OtherMal");
+            string otherEp1 = Path.Combine(dir2, "OtherShow - 01.mkv");
+            Touch(otherEp1);
+
+            const string OtherAniList = "{\"data\":{\"Page\":{\"media\":[{\"id\":9001,\"idMal\":9001,\"format\":\"TV\",\"episodes\":12,\"seasonYear\":2024,\"coverImage\":{\"large\":\"https://s4.anilist.co/cover.jpg\"},\"title\":{\"romaji\":\"OtherShow\",\"english\":\"OtherShow\",\"native\":\"OtherShow\"},\"synonyms\":[]}]}}}";
+
+            var st = new Settings { AniSkip = false, TrackMal = true, TrackAniList = false };
+            FakePlayer fp = null;
+            var patches = new List<string>();
+            int gets = 0;
+
+            using (var f = new MainForm(st, null) { PlayerFactory = _ => fp = new FakePlayer(), CursorSource = () => new Point(-4000, -4000) })
+            {
+                var mal = (MalTracker)f.TrackersForTest.Get("mal");
+                mal.Vault.Set("mal", new TrackerToken { Access = "tok", Refresh = "ref", ExpiresUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 30 * 86400 });
+                mal.Http = (m, u, b, a) =>
+                {
+                    if (m == "GET")
+                    {
+                        gets++;
+                        if (u.Contains("/anime/4224?"))
+                            return "{\"id\":4224,\"my_list_status\":{\"status\":\"completed\",\"num_episodes_watched\":25,\"is_rewatching\":false}}";
+                        if (u.Contains("/anime/9001?"))
+                            return "{\"id\":9001}";
+                        return "{\"id\":0}";
+                    }
+                    patches.Add(m + " " + u + " " + b);
+                    return "{\"status\":\"watching\",\"num_episodes_watched\":0}";
+                };
+                f.AniSkipForTest.PostOverride = (u, b, c) => b.Contains("OtherShow") ? OtherAniList : ToradoraAniList;
+                f.AniSkipForTest.FetchOverride = (u, c) => "{\"data\":[]}";
+                f.Show();
+                Pump(60);
+
+                // 1) Start Toradora ep 1 -> Completed prompt appears; dismiss with No -> no PATCH sent
+                fp.State.Duration = 1420;
+                fp.State.Position = 1;
+                f.Open(ep1);
+                var w = Stopwatch.StartNew();
+                while ((f.SkipToastForTest.ActionText != "Set to Rewatching" || !f.SkipToastForTest.Visible) && w.ElapsedMilliseconds < 3000) Pump(20);
+                Eq("Set to Rewatching", f.SkipToastForTest.ActionText, "playback start shows Set to Rewatching prompt for completed MAL anime");
+                Eq("No", f.SkipToastForTest.DismissText, "prompt includes No dismiss button");
+                f.SkipToastForTest.DismissAction_();
+                Pump(40);
+                Eq(0, patches.Count, "dismissing prompt does not send MAL PATCH");
+
+                // 2) Start Toradora ep 2 in same session -> deduped, no second prompt or GET
+                int getsBefore = gets;
+                f.Open(ep2);
+                Pump(200);
+                Eq(getsBefore, gets, "same anime ID is deduped for the rest of the session");
+                Ok(!f.SkipToastForTest.Visible, "no duplicate prompt shown for same anime ID");
+
+                // 3) Start a different anime (not on MAL list) -> prompts Add to Watching; confirm sends PATCH
+                f.Open(otherEp1);
+                w.Restart();
+                while ((f.SkipToastForTest.ActionText != "Add to Watching" || !f.SkipToastForTest.Visible) && w.ElapsedMilliseconds < 3000) Pump(20);
+                Eq("Add to Watching", f.SkipToastForTest.ActionText, "different anime ID still prompts Add to Watching");
+                f.SkipToastForTest.Invoke_();
+                w.Restart();
+                while (patches.Count == 0 && w.ElapsedMilliseconds < 3000) Pump(20);
+                Ok(patches.Count == 1 && patches[0].Contains("/anime/9001/my_list_status") && patches[0].Contains("status=watching"), "confirming Add to Watching sends MAL PATCH");
+
+                mal.Vault.Set("mal", null);
             }
         }
     }

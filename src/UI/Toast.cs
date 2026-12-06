@@ -15,15 +15,15 @@ namespace Blend
         readonly Surface.LayeredPresenter presenter = new Surface.LayeredPresenter();
         readonly Surface.LayeredPopupWindow shadowWin = new Surface.LayeredPopupWindow(clickThrough: true);
 
-        string text = "", actionText;
-        Action action;
-        int actionW;
-        bool hot, pressedAct, sticky;
-        float actionHoverT, actionPressT;
+        string text = "", actionText, dismissText;
+        Action action, onDismiss;
+        int actionW, dismissW;
+        bool hot, pressedAct, hotDismiss, pressedDismiss, sticky;
+        float actionHoverT, actionPressT, dismissHoverT, dismissPressT;
         float currentAlpha = 1f;
         Point restLoc;
         DateTime shownAt;
-        const double ActionHoldMs = 5000, FadeMs = 215;
+        const double ActionHoldMs = 5000, PromptHoldMs = 8000, FadeMs = 215;
         const int BaseSlidePx = 12;
         public double HoldSeconds { get; set; } = Settings.DefaultOsdSeconds;
 
@@ -58,14 +58,19 @@ namespace Blend
 
         public string Message => text;
         public string ActionText => actionText;
-        public Rectangle ActionRect => action == null ? Rectangle.Empty : new Rectangle(Width - actionW - S(7), S(6), actionW, Height - S(12));
+        public string DismissText => dismissText;
+        public Rectangle DismissRect => dismissW <= 0 ? Rectangle.Empty : new Rectangle(Width - dismissW - S(7), S(6), dismissW, Height - S(12));
+        public Rectangle ActionRect => action == null ? Rectangle.Empty : new Rectangle(Width - actionW - S(7) - (dismissW > 0 ? dismissW + S(6) : 0), S(6), actionW, Height - S(12));
 
-        public void Prepare(string message, string actionLabel = null, Action run = null)
+        public void Prepare(string message, string actionLabel = null, Action run = null, string dismissLabel = null, Action dismiss = null)
         {
             text = message ?? "";
             actionText = actionLabel;
             action = run;
-            hot = pressedAct = false;
+            dismissText = string.IsNullOrEmpty(dismissLabel) ? null : dismissLabel;
+            onDismiss = dismiss;
+            hot = pressedAct = hotDismiss = pressedDismiss = false;
+            actionHoverT = actionPressT = dismissHoverT = dismissPressT = 0f;
             int w;
             using (var f = Theme.UiSemi(9.75f, s))
                 w = TextRenderer.MeasureText(text, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(56);
@@ -75,13 +80,25 @@ namespace Blend
                     actionW = Math.Max(S(60), TextRenderer.MeasureText(actionText ?? "", f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(22));
             }
             else actionW = 0;
-            Size = new Size(w + (run != null ? actionW + S(12) : 0), S(40));
+            if (dismissText != null)
+            {
+                using (var f = Theme.UiSemi(9f, s))
+                    dismissW = Math.Max(S(38), TextRenderer.MeasureText(dismissText, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20));
+            }
+            else dismissW = 0;
+            int buttonsW = (run != null ? actionW + S(12) : 0) + (dismissW > 0 ? dismissW + (run != null ? S(6) : S(12)) : 0);
+            Size = new Size(w + buttonsW, S(40));
         }
 
-        public void Pop(Form owner, Rectangle videoScreenRect, string message, string actionLabel = null, Action run = null)
+        public void Pop(Form owner, Rectangle videoScreenRect, string message, string actionLabel = null, Action run = null, string dismissLabel = null, Action dismiss = null)
         {
             sticky = false;
-            Prepare(message, actionLabel, run);
+            Prepare(message, actionLabel, run, dismissLabel, dismiss);
+            if (videoScreenRect.Width > 0)
+            {
+                int maxW = Math.Max(S(240), videoScreenRect.Width - S(24));
+                if (Width > maxW) Size = new Size(maxW, Height);
+            }
             restLoc = new Point(videoScreenRect.X + (videoScreenRect.Width - Width) / 2, videoScreenRect.Bottom - Height - S(24));
             shownAt = DateTime.UtcNow;
             ShowAnimated(owner);
@@ -160,12 +177,23 @@ namespace Blend
             run?.Invoke();
         }
 
+        public void DismissAction_()
+        {
+            var run = onDismiss;
+            Dismiss();
+            run?.Invoke();
+        }
+
         public void Dismiss()
         {
             sticky = false;
             timer.Stop();
             Motion.Cancel(this, "pop");
             action = null;
+            onDismiss = null;
+            dismissText = null;
+            dismissW = 0;
+            hot = pressedAct = hotDismiss = pressedDismiss = false;
             shadowWin.Hide();
             if (Visible) Hide();
         }
@@ -173,7 +201,7 @@ namespace Blend
         void Step()
         {
             if (sticky) return;
-            if (action != null && Bounds.Contains(Cursor.Position))
+            if ((action != null || dismissW > 0) && Bounds.Contains(Cursor.Position))
             {
                 shownAt = DateTime.UtcNow;
                 if (currentAlpha < 0.99f || Location != restLoc)
@@ -185,7 +213,7 @@ namespace Blend
                 return;
             }
             double holdMs = Math.Max(Settings.MinOsdSeconds, Math.Min(Settings.MaxOsdSeconds, HoldSeconds)) * 1000.0;
-            double hold = action != null ? Math.Max(ActionHoldMs, holdMs) : holdMs;
+            double hold = dismissW > 0 ? Math.Max(PromptHoldMs, holdMs) : action != null ? Math.Max(ActionHoldMs, holdMs) : holdMs;
             double ms = (DateTime.UtcNow - shownAt).TotalMilliseconds;
             if (ms < hold) return;
             if (!Motion.AnimationsEnabled) { Dismiss(); return; }
@@ -201,21 +229,35 @@ namespace Blend
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            bool now = ActionRect.Contains(e.Location);
-            if (now == hot) return;
-            hot = now;
-            Cursor = hot ? Cursors.Hand : Cursors.Default;
-            Motion.To(this, "act", actionHoverT, hot ? 1f : 0f, Motion.HoverMs, v =>
+            bool nowAct = ActionRect.Contains(e.Location);
+            bool nowDis = DismissRect.Contains(e.Location);
+            Cursor = (nowAct || nowDis) ? Cursors.Hand : Cursors.Default;
+            if (nowAct != hot)
             {
-                actionHoverT = v;
-                if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
-                else Invalidate();
-            }, Motion.EaseOutQuint, allowHidden: true);
+                hot = nowAct;
+                Motion.To(this, "act", actionHoverT, hot ? 1f : 0f, Motion.HoverMs, v =>
+                {
+                    actionHoverT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                    else Invalidate();
+                }, Motion.EaseOutQuint, allowHidden: true);
+            }
+            if (nowDis != hotDismiss)
+            {
+                hotDismiss = nowDis;
+                Motion.To(this, "dis", dismissHoverT, hotDismiss ? 1f : 0f, Motion.HoverMs, v =>
+                {
+                    dismissHoverT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                    else Invalidate();
+                }, Motion.EaseOutQuint, allowHidden: true);
+            }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            Cursor = Cursors.Default;
             if (hot || pressedAct)
             {
                 hot = false;
@@ -232,12 +274,29 @@ namespace Blend
                     if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
                 }, allowHidden: true);
             }
+            if (hotDismiss || pressedDismiss)
+            {
+                hotDismiss = false;
+                pressedDismiss = false;
+                Motion.To(this, "dis", dismissHoverT, 0f, Motion.HoverMs, v =>
+                {
+                    dismissHoverT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                    else Invalidate();
+                }, Motion.EaseOutQuint, allowHidden: true);
+                Motion.SpringTo(this, "disP", dismissPressT, 0f, v =>
+                {
+                    dismissPressT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                }, allowHidden: true);
+            }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left && ActionRect.Contains(e.Location))
+            if (e.Button != MouseButtons.Left) return;
+            if (ActionRect.Contains(e.Location))
             {
                 pressedAct = true;
                 Motion.SpringTo(this, "actP", actionPressT, 1f, v =>
@@ -246,13 +305,24 @@ namespace Blend
                     if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
                 }, naturalFreq: 44f, dampingRatio: 0.86f, allowHidden: true);
             }
+            else if (DismissRect.Contains(e.Location))
+            {
+                pressedDismiss = true;
+                Motion.SpringTo(this, "disP", dismissPressT, 1f, v =>
+                {
+                    dismissPressT = v;
+                    if (Visible && IsHandleCreated) PresentCapsule(Location, currentAlpha);
+                }, naturalFreq: 44f, dampingRatio: 0.86f, allowHidden: true);
+            }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            pressedAct = false;
-            if (e.Button == MouseButtons.Left && ActionRect.Contains(e.Location)) Log.Safe(Invoke_);
+            bool wasAct = pressedAct, wasDis = pressedDismiss;
+            pressedAct = pressedDismiss = false;
+            if (e.Button == MouseButtons.Left && wasAct && ActionRect.Contains(e.Location)) Log.Safe(Invoke_);
+            else if (e.Button == MouseButtons.Left && wasDis && DismissRect.Contains(e.Location)) Log.Safe(DismissAction_);
         }
 
         protected override void WndProc(ref Message m)
@@ -292,17 +362,34 @@ namespace Blend
             Theme.Stroke(g, new RectangleF(cx - badgeR, cy - badgeR, badgeR * 2f, badgeR * 2f), Color.FromArgb(84, tint), badgeR, 1f);
             DrawToastIcon(g, cx, cy, tint, isErr);
 
-            int right = action != null ? actionW + S(12) : 0;
+            int right = (action != null ? actionW + S(12) : 0) + (dismissW > 0 ? dismissW + (action != null ? S(6) : S(12)) : 0);
             using (var f = Theme.UiSemi(9.75f, s))
-                Surface.DrawText(g, text, f, new RectangleF(S(38), 0, Width - S(46) - right, Height), Theme.Text, Ux.L);
+                Surface.DrawText(g, text, f, new RectangleF(S(38), 0, Math.Max(0, Width - S(46) - right), Height), Theme.Text, Ux.L);
 
-            if (action == null) return;
-            var ar = ActionRect;
-            float settle = Motion.Clamp01(actionPressT) * 0.8f * s;
-            var arF = new RectangleF(ar.X, ar.Y + settle, ar.Width, ar.Height);
-            Surface.DrawPrimaryAccent(g, arF, arF.Height * 0.5f, actionHoverT, actionPressT, s, specularRim: true);
-            using (var f = Theme.UiSemi(9f, s))
-                Surface.DrawText(g, actionText ?? "", f, arF, Theme.Ink, Ux.C);
+            if (action != null)
+            {
+                var ar = ActionRect;
+                float settle = Motion.Clamp01(actionPressT) * 0.8f * s;
+                var arF = new RectangleF(ar.X, ar.Y + settle, ar.Width, ar.Height);
+                Surface.DrawPrimaryAccent(g, arF, arF.Height * 0.5f, actionHoverT, actionPressT, s, specularRim: true);
+                using (var f = Theme.UiSemi(9f, s))
+                    Surface.DrawText(g, actionText ?? "", f, arF, Theme.Ink, Ux.C);
+            }
+            if (dismissW > 0)
+            {
+                var dr = DismissRect;
+                float dSettle = Motion.Clamp01(dismissPressT) * 0.8f * s;
+                var drF = new RectangleF(dr.X, dr.Y + dSettle, dr.Width, dr.Height);
+                Color fill = dismissPressT > 0.02f
+                    ? Theme.Mix(Theme.CardHi, Theme.CardPress, Motion.Clamp01(dismissPressT))
+                    : Theme.Mix(Theme.CardHi, Theme.CardHover, Motion.Clamp01(dismissHoverT));
+                Color edge = Theme.Mix(Theme.Border, Theme.BorderHover, Motion.Clamp01(dismissHoverT));
+                Color ink = Theme.Mix(Theme.Sub, Theme.Text, Motion.Clamp01(dismissHoverT));
+                Theme.Fill(g, drF, fill, drF.Height * 0.5f);
+                Theme.Stroke(g, drF, edge, drF.Height * 0.5f, 1f);
+                using (var f = Theme.UiSemi(9f, s))
+                    Surface.DrawText(g, dismissText ?? "", f, drF, ink, Ux.C);
+            }
         }
 
         void DrawToastIcon(Graphics g, float cx, float cy, Color col, bool isErr)
@@ -331,7 +418,8 @@ namespace Blend
                 else if (text.IndexOf("copied", StringComparison.OrdinalIgnoreCase) >= 0 ||
                          text.IndexOf("Saved", StringComparison.OrdinalIgnoreCase) >= 0 ||
                          text.IndexOf("Synced", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                         text.IndexOf("added", StringComparison.OrdinalIgnoreCase) >= 0)
+                         text.IndexOf("added", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         text.IndexOf("set to ", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     // Crisp checkmark
                     g.DrawLines(pen, new[]
