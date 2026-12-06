@@ -4,6 +4,8 @@ using System.Linq;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Blend
@@ -401,11 +403,245 @@ namespace Blend
             }
         }
 
+        static bool WriteFrame(string path, int w, int h, Color color)
+        {
+            using (var bmp = new Bitmap(w, h))
+            {
+                using (var g = Graphics.FromImage(bmp)) g.Clear(color);
+                bmp.Save(path, ImageFormat.Jpeg);
+            }
+            return true;
+        }
+
+        static bool Disposed(Image img)
+        {
+            try { int w = img.Width; return w < 0; }
+            catch (ArgumentException) { return true; }
+        }
+
+        static T Wait<T>(Task<T> task)
+        {
+            for (int i = 0; i < 600 && !task.IsCompleted; i++) Pump(5);
+            return task.IsCompleted ? task.Result : default(T);
+        }
+
+        static void StreamFrames_()
+        {
+            string saved = null;
+            var shot = Wait(StreamFrames.GrabAsync(path => { saved = path; return Task.FromResult(WriteFrame(path, 640, 480, Color.Red)); }));
+            Ok(shot != null && shot.Width == 160 && shot.Height == 90, "a player frame becomes a 160x90 row picture");
+            using (var b = new Bitmap(shot))
+                Ok(b.GetPixel(80, 45).R > 200 && b.GetPixel(5, 45).R < 20, "a 4:3 frame is fitted with black at the sides");
+            Ok(saved != null && saved.EndsWith(".jpg") && !File.Exists(saved), "the temp frame file is deleted at once");
+            string half = null;
+            Ok(Wait(StreamFrames.GrabAsync(path => { half = path; File.WriteAllText(path, "partial"); return Task.FromResult(false); })) == null && !File.Exists(half),
+                "a failed grab gives no picture and leaves no file");
+            Ok(Wait(StreamFrames.GrabAsync(path => { throw new IOException("no player"); })) == null, "a grab that throws is swallowed");
+
+            const string a = "http://127.0.0.1:8090/a", b2 = "http://127.0.0.1:8090/b";
+            var q = new UpNextQueue();
+            var pack = new[] { (a, "Show.S01E01.mkv", 1), (b2, "Show.S01E02.mkv", 2) };
+            q.SyncStream(a, pack);
+            var frames = new StreamFrames(q);
+            frames.Put(a, shot);
+            Ok(ReferenceEquals(q.Items.First(i => i.Path == a).Thumbnail, shot) && q.Items.First(i => i.Path == b2).Thumbnail == null,
+                "the picture goes on the playing stream's row only");
+            var newer = new Bitmap(160, 90);
+            frames.Put(a, newer);
+            Ok(Disposed(shot) && ReferenceEquals(q.Items.First(i => i.Path == a).Thumbnail, newer), "a replaced picture is disposed and the row gets the new one");
+            q.SyncStream(b2, pack);
+            Ok(frames.Attach() && ReferenceEquals(q.Items.First(i => i.Path == a).Thumbnail, newer), "a rebuilt queue gets its pictures back");
+            for (int i = 0; i < StreamFrames.Cap; i++) frames.Put("http://127.0.0.1:8090/x" + i, new Bitmap(160, 90));
+            Ok(frames.Count == StreamFrames.Cap && Disposed(newer) && q.Items.All(i => i.Thumbnail == null), "the oldest picture is dropped, disposed and taken off its row");
+            var last = new Bitmap(160, 90);
+            frames.Put(b2, last);
+            frames.Dispose();
+            Ok(frames.Count == 0 && Disposed(last) && q.Items.All(i => i.Thumbnail == null), "closing disposes every picture and leaves no row pointing at one");
+
+            Eq(5, LibMpv.EvCommandReply, "command replies use mpv's MPV_EVENT_COMMAND_REPLY number");
+
+            if (!OnHiddenDesktop) return;
+            var fp = new FakePlayer();
+            fp.OnSaveFrame = path => WriteFrame(path, 1920, 1080, Color.Green);
+            Image shown;
+            using (var mf = new MainForm(new Settings { Streaming = true }, null) { PlayerFactory = _ => fp, StreamFrameDelayMs = 0 })
+            {
+                mf.Show();
+                Pump(60);
+                string url = "https://debrid.example.com/dl/Blue.Box.S02E05.mkv";
+                mf.OpenDirectStream(url, "Blue Box S02E05");
+                for (int i = 0; i < 100 && mf.StreamFramesForTest.Count == 0; i++) Pump(10);
+                shown = mf.QueueForTest.Items.FirstOrDefault(i => i.Path == url)?.Thumbnail;
+                Ok(shown != null && shown.Width == 160, "a playing stream's queue row gets a frame from the player");
+                Ok(fp.SavedFrames.Count == 1 && !File.Exists(fp.SavedFrames[0]), "one frame is taken and its file removed");
+                Ok(!fp.Log.Any(l => l.StartsWith("seek")), "taking the frame never seeks");
+                fp.RaisePlaybackRestart();
+                Pump(60);
+                Eq(1, fp.SavedFrames.Count, "a later seek does not take another");
+                string local = Path.Combine(sandbox, "frame-local.mkv");
+                File.WriteAllText(local, "x");
+                mf.Open(local);
+                Pump(80);
+                Eq(1, fp.SavedFrames.Count, "a local file never asks the player for a frame");
+            }
+            Ok(Disposed(shown), "closing the window disposes the stream pictures");
+        }
+
+        static string OfferJson(string tag, string flags = "", string body = "") =>
+            "{\"tag_name\":\"" + tag + "\"," + flags + "\"body\":\"" + body + "\",\"assets\":[{\"name\":\"Blend-x.zip\",\"browser_download_url\":\"https://example.com/Blend-x.zip\"}]}";
+
+        static void UpdateCheck_()
+        {
+            Ok(!new Settings().AutoCheckUpdates, "Auto-check for updates is off by default");
+            string f = Path.Combine(sandbox, "autocheck.ini");
+            new Settings().Save(f);
+            Ok(File.ReadAllText(f).Contains("autocheckupdates=0") && !File.ReadAllText(f).Contains("lastupdatecheck"), "off is saved as 0, with no check time yet");
+            var when = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+            var one = Settings.Load(f);
+            var two = Settings.Load(f);
+            one.AutoCheckUpdates = true;
+            one.Save(f);
+            two.LastUpdateCheckUtc = when;
+            two.Save(f);
+            var merged = Settings.Load(f);
+            Ok(merged.AutoCheckUpdates && merged.LastUpdateCheckUtc == when, "the switch and the check time round-trip and merge between windows");
+
+            Ok(!AppUpdater.AutoCheckDue(false, default(DateTime), when), "never due while switched off");
+            Ok(AppUpdater.AutoCheckDue(true, default(DateTime), when), "due when never checked");
+            Ok(!AppUpdater.AutoCheckDue(true, when.AddHours(-23.99), when), "not due inside 24 hours");
+            Ok(AppUpdater.AutoCheckDue(true, when.AddHours(-24), when), "due after 24 hours");
+            Ok(!AppUpdater.AutoCheckDue(true, when.AddMinutes(1), when) && AppUpdater.AutoCheckDue(true, when.AddDays(3), when),
+                "a slightly early clock waits; one moved far back checks again");
+
+            Func<string, string, ReleaseInfo> rel = (tag, flags) => AppUpdater.ParseLatestRelease(OfferJson(tag, flags));
+            Ok(AppUpdater.IsOffer("1.4.0-beta", rel("v1.4.1", "")), "a newer published release is offered");
+            Ok(!AppUpdater.IsOffer("1.4.0-beta", rel("v1.4.0", "")) && !AppUpdater.IsOffer("1.4.0-beta", rel("v1.3.9", "")), "this build and older ones are not");
+            Ok(!AppUpdater.IsOffer("1.4.0-beta", rel("v1.5.0", "\"prerelease\":true,")), "a pre-release is skipped");
+            Ok(!AppUpdater.IsOffer("1.4.0-beta", rel("v1.5.0", "\"draft\":true,")), "a draft is skipped");
+            Ok(!AppUpdater.IsOffer("1.4.0-beta", rel("v1.5.0-rc1", "")), "a pre-release tag is skipped");
+
+            var lines = ReleaseNotes.Parse("<!-- hidden -->\r\n## What's **new**\r\n\r\n\r\n- Added [Rename](https://x.example) in `Up_next`\r\n  * nested _point_\r\n---\r\n![shot](a.png)\r\nKeep file_name_here &amp; <b>bold</b>\r\n");
+            Eq("Heading:What's new|Gap:|Bullet:Added Rename in Up_next|Bullet:nested point|Text:Keep file_name_here & bold",
+                string.Join("|", lines.Select(l => l.Kind + ":" + l.Text)),
+                "release notes come out as plain headings, bullets and text");
+            Eq(1, lines.First(l => l.Text == "nested point").Level, "nested bullets are indented");
+            Eq(ReleaseNotes.Empty, ReleaseNotes.Parse("  ").Single().Text, "an empty body says so");
+
+            var prevFetch = AppUpdater.FetchJsonOverride;
+            var prevAnim = Motion.AnimationsEnabledOverride;
+            try
+            {
+                Motion.AnimationsEnabledOverride = false;
+                AppUpdater.FetchJsonOverride = (u, ct) => { throw new System.Net.Http.HttpRequestException("offline"); };
+                Ok(Wait(AppUpdater.FindUpdateAsync("1.4.0-beta")) == null, "offline stays silent");
+                AppUpdater.FetchJsonOverride = (u, ct) => Task.FromResult(OfferJson("v99.0.0", "", "- one"));
+                Eq("- one", Wait(AppUpdater.FindUpdateAsync("1.4.0-beta"))?.Body, "a newer release comes back with its notes");
+
+                var info = AppUpdater.ParseLatestRelease(OfferJson("v1.5.0", "", string.Join("\\n", Enumerable.Range(1, 60).Select(i => "- change " + i))));
+                foreach (float scale in new[] { 1.0f, 1.5f })
+                    using (var d = new WhatsNewDialog(scale, info, "1.4.0-beta", null))
+                    {
+                        Ok(d.Heading == "Blend 1.5.0 is available" && d.VersionLine.StartsWith("1.4.0 BETA") && d.VersionLine.EndsWith("1.5.0"), "dialog header names both versions at " + scale + "x");
+                        Ok(!d.LaterBoundsForTest.IntersectsWith(d.DownloadBoundsForTest) && d.NotesBoundsForTest.Bottom < d.LaterBoundsForTest.Top &&
+                           d.DownloadBoundsForTest.Right <= d.ClientSize.Width, "dialog parts never overlap at " + scale + "x");
+                        d.WheelForTest(-240);
+                        Ok(d.NotesHeightForTest > d.NotesBoundsForTest.Height && d.NotesScrollForTest > 0, "long notes scroll at " + scale + "x");
+                        d.PressDownloadForTest();
+                        Eq(DialogResult.OK, d.DialogResult, "without its own installer, Download hands the choice back");
+                    }
+
+                if (!OnHiddenDesktop) return;
+                int updated = 0;
+                using (var d = new WhatsNewDialog(1f, info, "1.4.0-beta", async (p, ct) => { await Task.Yield(); throw new IOException("disk full"); }) { Opacity = 0 })
+                {
+                    d.Updated += () => updated++;
+                    d.Show();
+                    d.PressDownloadForTest();
+                    Pump(80);
+                    Ok(updated == 0 && !d.IsDisposed && d.Status == "Update failed. Previous version kept.", "a failed update keeps the dialog and the old version");
+                }
+                using (var d = new WhatsNewDialog(1f, info, "1.4.0-beta", (p, ct) => Task.CompletedTask) { Opacity = 0 })
+                {
+                    d.Updated += () => updated++;
+                    d.Show();
+                    d.PressDownloadForTest();
+                    Pump(80);
+                    Eq(1, updated, "a finished update asks the old window to close");
+                }
+
+                using (var sf = new SettingsForm(1f, new Settings(), () => false, _ => { }, () => { }) { Opacity = 0 })
+                {
+                    sf.Show();
+                    foreach (var kw in new[] { "auto", "update", "updates", "whats new", "version" })
+                    {
+                        sf.SearchQuery = kw;
+                        sf.ScrollTo(0);
+                        Pump(20);
+                        sf.ScrollTo(sf.ContentHeight);
+                        Pump(10);
+                        sf.ScrollTo(0);
+                        Pump(10);
+                        Ok(FindHit(sf, "autocheckupdates"), "Settings search finds Auto-check for updates for: " + kw);
+                    }
+                    sf.ClearSearch();
+                    sf.Page = "general";
+                    sf.OfferUpdate(info);
+                    sf.ScrollTo(sf.ContentHeight);
+                    Pump(30);
+                    var h = sf.Hits;
+                    Ok(h.ContainsKey("autocheckupdates") && h.ContainsKey("update:download") && h.ContainsKey("update:whatsnew"),
+                        "the Updates card has the switch, Download & update and What's new");
+                    Ok(h.ContainsKey("update:whatsnew") && !h["update:whatsnew"].IntersectsWith(h["update:download"]) && !h["update:whatsnew"].IntersectsWith(h["update:notes"]),
+                        "What's new sits beside Download & update without overlap");
+                    string heading = null;
+                    sf.ShowWhatsNewOverride = d => { heading = d.Heading; return DialogResult.Cancel; };
+                    sf.Press("update:whatsnew");
+                    Eq("Blend 1.5.0 is available", heading, "What's new opens the dialog for the found release");
+                }
+
+                int asked = 0;
+                AppUpdater.FetchJsonOverride = (u, ct) => { Interlocked.Increment(ref asked); return Task.FromResult(OfferJson("v99.0.0")); };
+                foreach (bool on in new[] { false, true })
+                {
+                    var st = new Settings { AutoCheckUpdates = on };
+                    for (int run = 0; run < 2; run++)
+                        using (var mf = new MainForm(st, null) { PlayerFactory = _ => new FakePlayer() })
+                        {
+                            mf.Show();
+                            for (int i = 0; i < 100 && (mf.AutoUpdateTaskForTest == null || !mf.AutoUpdateTaskForTest.IsCompleted); i++) Pump(10);
+                            bool expect = on && run == 0;
+                            Ok((mf.WhatsNewForTest != null) == expect, "What's new at startup only when switched on and due (on=" + on + ", run " + run + ")");
+                            mf.WhatsNewForTest?.Close();
+                        }
+                    Eq(on ? 1 : 0, asked, on ? "switched on: one look per 24 hours" : "switched off: GitHub is never asked");
+                }
+            }
+            finally
+            {
+                AppUpdater.FetchJsonOverride = prevFetch;
+                Motion.AnimationsEnabledOverride = prevAnim;
+            }
+        }
+
+        // a Settings row may sit below the fold: look down the page for it
+        static bool FindHit(SettingsForm sf, string key)
+        {
+            for (int y = 0; ; y += 200)
+            {
+                sf.ScrollTo(y);
+                Pump(5);
+                if (sf.Hits.ContainsKey(key)) return true;
+                if (y > sf.ContentHeight) return false;
+            }
+        }
+
         static void BlendPolish_()
         {
             PopupGlide_();
             QueueRenameButtons_();
             SmoothUi_();
+            StreamFrames_();
+            UpdateCheck_();
             if (OnHiddenDesktop) { OverlayInput_(); OverlayMove_(); }
             // ---- Quintic & S-curve easing bounds and monotonicity
             Ok(Math.Abs(Motion.EaseOutQuint(0f)) < 1e-6f, "EaseOutQuint(0) == 0");

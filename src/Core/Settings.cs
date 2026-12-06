@@ -76,6 +76,8 @@ namespace Blend
         public bool AutoPlayNext = true;                 // autoplaynext=0: stop after a video ends instead of advancing Up Next
         public QueueOrder QueueOrder = QueueOrder.Auto;  // queueorder=auto|name-asc|name-desc|created-asc|created-desc|modified-asc|modified-desc
         public bool SmoothUi = true;                     // smoothui=0: no animations or momentum scrolling (weak CPUs)
+        public bool AutoCheckUpdates;                    // autocheckupdates=1: look for a new release at startup (off by default)
+        public DateTime LastUpdateCheckUtc;              // lastupdatecheck: when that automatic look last ran
         public bool QueueShuffle;                        // queueshuffle=1: play Up Next in random order
         public RepeatMode QueueRepeat = RepeatMode.Off;  // queuerepeat=off|all|one
         public bool SnapKeyframes = true;                // snapkeyframes=0: free trim without snapping to keyframes
@@ -221,6 +223,8 @@ namespace Blend
                         case "introskip": if (int.TryParse(v, out int secs)) s.SkipSeconds = secs; break;
                         case "autoplaynext": s.AutoPlayNext = v != "0"; break;
                         case "smoothui": s.SmoothUi = v != "0"; break;
+                        case "autocheckupdates": s.AutoCheckUpdates = v == "1"; break;
+                        case "lastupdatecheck": if (DateTime.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var checkedAt)) s.LastUpdateCheckUtc = checkedAt.ToUniversalTime(); break;
                         case "queueorder": s.QueueOrder = QueueMeta.ParseOrder(v); break;
                         case "queueshuffle": s.QueueShuffle = v == "1"; break;
                         case "queuerepeat": s.QueueRepeat = QueueMeta.ParseRepeat(v); break;
@@ -369,6 +373,7 @@ namespace Blend
                 ["queueorder"] = QueueMeta.OrderName(QueueOrder),
                 ["queueshuffle"] = Flag(QueueShuffle),
                 ["smoothui"] = Flag(SmoothUi),
+                ["autocheckupdates"] = Flag(AutoCheckUpdates),
                 ["queuerepeat"] = QueueMeta.RepeatName(QueueRepeat),
                 ["snapkeyframes"] = Flag(SnapKeyframes),
                 ["exportcopy"] = Flag(ExportCopyFile),
@@ -391,6 +396,7 @@ namespace Blend
                 ["forceass"] = Flag(Subs.ForceAss),
             };
             if (!Window.IsEmpty) m["window"] = Rect(Window);
+            if (LastUpdateCheckUtc != default(DateTime)) m["lastupdatecheck"] = LastUpdateCheckUtc.ToString("o", CultureInfo.InvariantCulture);
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
             if (!StreamWindow.IsEmpty) m["streamwindow"] = Rect(StreamWindow);
             if (!string.IsNullOrWhiteSpace(NyaaUrl)) m["nyaaurl"] = NyaaUrl.Trim();
@@ -411,7 +417,7 @@ namespace Blend
 
         static readonly string[] KeyOrder =
         {
-            "theme", "accent", "smoothui", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
+            "theme", "accent", "smoothui", "autocheckupdates", "lastupdatecheck", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "pinstay", "screensharebar", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",

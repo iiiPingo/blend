@@ -67,6 +67,7 @@ namespace Blend
                 Switch_ On(Func<bool> get, Action<bool> set) => new Switch_ { Get = get, Set = set };
                 return switches = new Dictionary<string, Switch_>
                 {
+                    { "autocheckupdates", On(() => st.AutoCheckUpdates, v => st.AutoCheckUpdates = v) },
                     { "smoothui", On(() => st.SmoothUi, v => { st.SmoothUi = v; Motion.SmoothUi = v; }) },
                     { "showskip", On(() => st.ShowSkip, v => st.ShowSkip = v) },
                     { "showanime4k", On(() => st.ShowAnime4K, v => st.ShowAnime4K = v) },
@@ -381,6 +382,7 @@ namespace Blend
                         return new[]
                         {
                             new Button_ { Key = "update:download", Text = "Download & update", Primary = true, Enabled = () => !string.IsNullOrEmpty(availableRelease?.ZipUrl) },
+                            Btn("update:whatsnew", "What's new"),
                             Btn("update:notes", "Release notes"),
                         };
                     case UpdateState.Downloading:
@@ -401,6 +403,7 @@ namespace Blend
 
             var card = Card("Updates",
                 Note(statusText, "update:status"),
+                Toggle_("autocheckupdates", "Auto-check for updates", "Looks once a day when Blend starts"),
                 Buttons(actionButtons()));
             if (updateState == UpdateState.Available && availableRelease != null)
             {
@@ -490,6 +493,8 @@ namespace Blend
             ["update:check"] = "update updates version download latest upgrade release check",
             ["update:download"] = "update updates version download latest upgrade release",
             ["update:notes"] = "update updates version release notes changelog",
+            ["update:whatsnew"] = "update updates version whats new what's release notes changelog",
+            ["autocheckupdates"] = "auto automatic update updates whats new what's version check startup daily",
             ["update:status"] = "update updates version download latest upgrade check",
         };
 

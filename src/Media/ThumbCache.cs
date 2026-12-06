@@ -26,7 +26,7 @@ namespace Blend
         readonly ConcurrentDictionary<string, Image> mem = new ConcurrentDictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
         // one extraction per video at a time; the result says whether it was cancelled (and so is worth trying again)
         readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> inflight = new ConcurrentDictionary<string, TaskCompletionSource<bool>>(StringComparer.OrdinalIgnoreCase);
-        internal Func<string, double, CancellationToken, Task<byte[]>> ExtractOverride;   // tests: no ffmpeg
+        internal Func<string, double, CancellationToken, Task<byte[]>> ExtractOverride { get; set; }   // tests: no ffmpeg
         readonly SemaphoreSlim gate = new SemaphoreSlim(2);
 
         public ThumbCache(Func<string> findFfmpeg, MediaProber prober, Func<CancellationToken, Task<string>> ensureFfmpeg = null)
@@ -193,6 +193,94 @@ namespace Blend
             foreach (var img in mem.Values) { try { img.Dispose(); } catch { } }
             mem.Clear();
             gate.Dispose();
+        }
+    }
+
+    // Pictures grabbed from the player for streams with no file to decode. It owns every bitmap it holds,
+    // and only disposes one after no queue row points at it any more.
+    sealed class StreamFrames : IDisposable
+    {
+        public const int Cap = 24;
+        public const int Width = 160, Height = 90;
+        readonly UpNextQueue queue;
+        readonly Dictionary<string, Image> frames = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
+        readonly List<string> order = new List<string>();      // oldest first
+
+        public StreamFrames(UpNextQueue queue) { this.queue = queue; }
+
+        public int Count => frames.Count;
+        public Image Get(string url) => url != null && frames.TryGetValue(url, out var img) ? img : null;
+
+        public void Put(string url, Image frame)
+        {
+            if (string.IsNullOrEmpty(url) || frame == null) { frame?.Dispose(); return; }
+            Drop(url);
+            frames[url] = frame;
+            order.Add(url);
+            while (order.Count > Cap) Drop(order[0]);
+            Attach();
+        }
+
+        // a rebuilt queue has new rows: hand them the pictures already grabbed. True when a row changed
+        public bool Attach()
+        {
+            bool changed = false;
+            foreach (var it in queue.Items)
+                if (it.Thumbnail == null && Get(it.Path) is Image img) { it.Thumbnail = img; changed = true; }
+            return changed;
+        }
+
+        void Drop(string url)
+        {
+            if (!frames.TryGetValue(url, out var img)) return;
+            frames.Remove(url);
+            order.RemoveAll(x => string.Equals(x, url, StringComparison.OrdinalIgnoreCase));
+            foreach (var it in queue.Items)
+                if (ReferenceEquals(it.Thumbnail, img)) it.Thumbnail = null;
+            img.Dispose();
+        }
+
+        public void Dispose()
+        {
+            while (order.Count > 0) Drop(order[0]);
+        }
+
+        // one frame from the player: saved to a temp file, shrunk to row size, and the file deleted at once
+        public static async Task<Image> GrabAsync(Func<string, Task<bool>> save)
+        {
+            string file = Path.Combine(ThumbCache.CacheDir, "frame-" + Guid.NewGuid().ToString("N") + ".jpg");
+            try
+            {
+                Directory.CreateDirectory(ThumbCache.CacheDir);
+                if (!await save(file).ConfigureAwait(false)) return null;
+                return await Task.Run(() => Shrink(file)).ConfigureAwait(false);
+            }
+            catch (Exception ex) { Log.Note("stream thumbnail: " + ex.Message); return null; }
+            finally { try { File.Delete(file); } catch { } }
+        }
+
+        // fitted into 160x90 with black around it; holds no handle on the file afterwards
+        public static Image Shrink(string file)
+        {
+            try
+            {
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var raw = Image.FromStream(fs))
+                {
+                    var small = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
+                    double k = Math.Min(Width / (double)raw.Width, Height / (double)raw.Height);
+                    int w = Math.Max(1, (int)Math.Round(raw.Width * k)), h = Math.Max(1, (int)Math.Round(raw.Height * k));
+                    using (var g = Graphics.FromImage(small))
+                    {
+                        g.Clear(Color.Black);
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                        g.DrawImage(raw, new Rectangle((Width - w) / 2, (Height - h) / 2, w, h));
+                    }
+                    return small;
+                }
+            }
+            catch { return null; }
         }
     }
 

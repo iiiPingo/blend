@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Blend
 {
@@ -19,6 +21,9 @@ namespace Blend
         public event Action StateChanged, FileLoaded, PlaybackRestart, SeekCompleted, EndOfFile;
         public event Action<string> FileFailed;
         const ulong SeekReplyId = 0x5345454BUL; // "SEEK"
+        const ulong FrameReplyBase = 1UL << 40;  // one id per saved frame, above anything else
+        long frameSeq;
+        readonly ConcurrentDictionary<ulong, TaskCompletionSource<bool>> frameWaits = new ConcurrentDictionary<ulong, TaskCompletionSource<bool>>();
 
         // the options every Blend player starts with (kept in one list so the tests can check them)
         public static string[,] Options(long wid, int volume) => new string[,]
@@ -142,6 +147,7 @@ namespace Blend
                     {
                         int err = Marshal.ReadInt32(ev, 4);
                         ulong reply = (ulong)Marshal.ReadInt64(ev, 8);
+                        if (frameWaits.TryRemove(reply, out var frame)) frame.TrySetResult(err >= 0);
                         if (reply == SeekReplyId && err < 0)
                             Post(() => SeekCompleted?.Invoke());
                     }
@@ -300,6 +306,18 @@ namespace Blend
 
         public string Get(string name) => ctx == IntPtr.Zero || closing ? null : LibMpv.GetProperty(ctx, name);
 
+        public Task<bool> SaveFrameAsync(string path)
+        {
+            if (ctx == IntPtr.Zero || closing || string.IsNullOrEmpty(path)) return Task.FromResult(false);
+            ulong id = FrameReplyBase + (ulong)Interlocked.Increment(ref frameSeq);
+            var wait = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            frameWaits[id] = wait;
+            // async: mpv encodes on its own worker, playback carries on
+            int r = LibMpv.CommandAsync(ctx, id, new[] { "screenshot-to-file", path, "video" });
+            if (r < 0 && frameWaits.TryRemove(id, out _)) wait.TrySetResult(false);
+            return wait.Task;
+        }
+
         public RawFrame Screenshot(string flags)
         {
             if (ctx == IntPtr.Zero || closing) return null;
@@ -333,6 +351,8 @@ namespace Blend
             }
             catch (Exception ex) { Log.Crash(ex); }
             ctx = IntPtr.Zero;
+            foreach (var id in frameWaits.Keys)
+                if (frameWaits.TryRemove(id, out var wait)) wait.TrySetResult(false);
         }
     }
 }

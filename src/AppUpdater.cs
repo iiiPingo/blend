@@ -6,6 +6,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,12 +20,110 @@ namespace Blend
         public string HtmlUrl;
         public string ZipUrl;
         public string AssetName;
+        public string Body;
+        public bool Draft, Prerelease;
     }
 
-    // Manual-only GitHub release checker & safe self-updater.
-    // Never runs automatically on startup or in the background; never touches %APPDATA%\Blend.
+    enum NoteKind { Heading, Bullet, Text, Gap }
+
+    sealed class NoteLine
+    {
+        public NoteKind Kind;
+        public string Text;
+        public int Level;       // bullets: 0, or 1 when nested
+    }
+
+    // a GitHub release body (markdown) as plain headings, bullets and paragraphs
+    static class ReleaseNotes
+    {
+        public const string Empty = "No release notes were published for this version.";
+
+        public static List<NoteLine> Parse(string body)
+        {
+            var list = new List<NoteLine>();
+            string text = Regex.Replace(body ?? "", "<!--.*?-->", "", RegexOptions.Singleline);
+            bool code = false;
+            foreach (var raw in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+            {
+                string line = raw.TrimEnd();
+                string t = line.TrimStart();
+                if (t.StartsWith("```", StringComparison.Ordinal) || t.StartsWith("~~~", StringComparison.Ordinal)) { code = !code; continue; }
+                if (code) { Add(list, NoteKind.Text, t, 0); continue; }
+                if (t.Length == 0) { Add(list, NoteKind.Gap, "", 0); continue; }
+                if (Regex.IsMatch(t, @"^([-*_=]\s*){3,}$") || Regex.IsMatch(t, @"^\|?[\s:|-]*-{2,}[\s:|-]*$")) continue;      // rules and table dividers
+                while (t.StartsWith(">", StringComparison.Ordinal)) t = t.Substring(1).TrimStart();
+                var heading = Regex.Match(t, @"^#{1,6}\s+(.*?)\s*#*$");
+                if (heading.Success) { Add(list, NoteKind.Heading, Plain(heading.Groups[1].Value), 0); continue; }
+                var bullet = Regex.Match(t, @"^(?:[-*+]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?(.*)$");
+                if (bullet.Success) { Add(list, NoteKind.Bullet, Plain(bullet.Groups[1].Value), line.Length - line.TrimStart().Length >= 2 ? 1 : 0); continue; }
+                if (t.StartsWith("|", StringComparison.Ordinal))
+                    t = string.Join(" · ", t.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries)).Trim();
+                Add(list, NoteKind.Text, Plain(t), 0);
+            }
+            while (list.Count > 0 && list[list.Count - 1].Kind == NoteKind.Gap) list.RemoveAt(list.Count - 1);
+            if (list.Count == 0) list.Add(new NoteLine { Kind = NoteKind.Text, Text = Empty });
+            return list;
+        }
+
+        static void Add(List<NoteLine> list, NoteKind kind, string text, int level)
+        {
+            if (kind == NoteKind.Gap)
+            {
+                if (list.Count == 0 || list[list.Count - 1].Kind == NoteKind.Gap) return;
+            }
+            else if (string.IsNullOrWhiteSpace(text)) return;
+            list.Add(new NoteLine { Kind = kind, Text = text.Trim(), Level = level });
+        }
+
+        // inline markdown and HTML taken off, the words kept
+        public static string Plain(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = Regex.Replace(s, @"!\[[^\]]*\]\([^)]*\)", "");                  // images
+            s = Regex.Replace(s, @"\[([^\]]*)\]\([^)]*\)", "$1");                 // links
+            s = Regex.Replace(s, @"<((?:https?|mailto):[^>\s]+)>", "$1");           // autolinks
+            s = Regex.Replace(s, @"</?[A-Za-z][^>]*>", "");                         // tags
+            var code = new List<string>();
+            s = Regex.Replace(s, "`([^`]*)`", m => { code.Add(m.Groups[1].Value); return "\u0001" + (code.Count - 1) + "\u0001"; });
+            s = Regex.Replace(s, @"(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1", "$2");
+            s = Regex.Replace(s, @"(?<![\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])", "$1");
+            s = Regex.Replace(s, @"(?<!\w)_(?=\S)([^_]+?)(?<=\S)_(?!\w)", "$1");
+            s = Regex.Replace(s, "\u0001(\\d+)\u0001", m => code[int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)]);
+            s = Regex.Replace(s, @"\\([\\`*_{}\[\]()#+\-.!|>~])", "$1");                // escapes
+            return WebUtility.HtmlDecode(s).Trim();
+        }
+    }
+
+    // GitHub release checker & safe self-updater. Checks happen when asked, or once a day at startup if that
+    // is switched on (off by default). Never touches the data files in %APPDATA%\Blend.
     static class AppUpdater
     {
+        public static readonly TimeSpan AutoCheckInterval = TimeSpan.FromHours(24);
+
+        // the automatic look: only when switched on, and at most once a day (a clock moved far back counts as due)
+        public static bool AutoCheckDue(bool enabled, DateTime lastUtc, DateTime nowUtc)
+        {
+            if (!enabled) return false;
+            if (lastUtc == default(DateTime)) return true;
+            var since = nowUtc - lastUtc;
+            return since >= AutoCheckInterval || since < TimeSpan.FromMinutes(-5);
+        }
+
+        // a published release newer than this build: drafts and pre-releases are never offered
+        public static bool IsOffer(string currentVersion, ReleaseInfo info) =>
+            info != null && !info.Draft && !info.Prerelease && CleanTagVersion(info.TagName).IndexOf('-') < 0 && IsNewer(currentVersion, info.TagName);
+
+        // null when there is nothing to offer or GitHub can't be reached: the automatic look is silent
+        public static async Task<ReleaseInfo> FindUpdateAsync(string currentVersion, CancellationToken ct = default)
+        {
+            try
+            {
+                var info = await CheckLatestAsync(currentVersion, ct).ConfigureAwait(false);
+                return IsOffer(currentVersion, info) ? info : null;
+            }
+            catch (Exception ex) { Log.Note("automatic update check: " + ex.Message); return null; }
+        }
+
         public const string LatestReleaseApiUrl = "https://api.github.com/repos/iiiPingo/blend/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/iiiPingo/blend/releases";
 
@@ -158,6 +258,9 @@ namespace Blend
                 HtmlUrl = htmlUrl,
                 ZipUrl = zipUrl,
                 AssetName = assetName,
+                Body = MiniJson.Str(root, "body") ?? "",
+                Draft = root.TryGetValue("draft", out var draft) && draft is bool d1 && d1,
+                Prerelease = root.TryGetValue("prerelease", out var pre) && pre is bool p1 && p1,
             };
         }
 

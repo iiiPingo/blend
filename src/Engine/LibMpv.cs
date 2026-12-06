@@ -10,7 +10,7 @@ namespace Blend
     {
         const string Dll = "libmpv-2.dll";
 
-        public const int EvNone = 0, EvShutdown = 1, EvLog = 2, EvCommandReply = 4, EvStartFile = 6, EvEndFile = 7, EvFileLoaded = 8,
+        public const int EvNone = 0, EvShutdown = 1, EvLog = 2, EvCommandReply = 5, EvStartFile = 6, EvEndFile = 7, EvFileLoaded = 8,
             EvClientMessage = 16, EvVideoReconfig = 17, EvSeek = 20, EvPlaybackRestart = 21, EvPropertyChange = 22;
         public const int FmtNone = 0, FmtString = 1, FmtFlag = 3, FmtInt64 = 4, FmtDouble = 5, FmtNode = 6, FmtNodeArray = 7, FmtNodeMap = 8, FmtByteArray = 9;
 

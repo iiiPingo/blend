@@ -52,6 +52,26 @@ namespace Blend
             catch { return false; }
         }
 
+        // an update the startup check already found: the Updates card opens on it
+        public void OfferUpdate(ReleaseInfo info)
+        {
+            if (info == null) return;
+            availableRelease = info;
+            updateState = UpdateState.Available;
+            view.Invalidate();
+        }
+
+        public Func<WhatsNewDialog, DialogResult> ShowWhatsNewOverride { get; set; }      // tests: no modal window
+
+        void OpenWhatsNew()
+        {
+            if (availableRelease == null) return;
+            DialogResult answer;
+            using (var dlg = new WhatsNewDialog(s, availableRelease, Version, null) { TopMost = TopMost })
+                answer = ShowWhatsNewOverride != null ? ShowWhatsNewOverride(dlg) : dlg.ShowDialog(this);
+            if (answer == DialogResult.OK) _ = DownloadAndApplyUpdateAsync();      // progress shows on the Updates card
+        }
+
         public SettingsForm(float scale, Settings settings, Func<bool> isRegistered, Action<bool> setRegistered, Action changed, Action pictureChanged = null)
         {
             this.pictureChanged = pictureChanged ?? changed;
@@ -387,6 +407,7 @@ namespace Blend
             else if (key == "defaults") FileAssoc.OpenDefaultApps();
             else if (key == "update:check") _ = CheckForUpdatesAsync();
             else if (key == "update:download") _ = DownloadAndApplyUpdateAsync();
+            else if (key == "update:whatsnew") OpenWhatsNew();
             else if (key == "update:notes")
             {
                 string url = availableRelease?.HtmlUrl;

@@ -34,6 +34,10 @@ namespace Blend
         readonly EditTimeline timeline = new EditTimeline();
         readonly EditHistory history;
         readonly UpNextQueue queue = new UpNextQueue();
+        readonly StreamFrames streamFrames;
+        string streamFrameFor;                  // the stream a player frame was already asked for
+        public int StreamFrameDelayMs = 1500;   // after playback starts: the picture is up and a resume seek has landed
+        public StreamFrames StreamFramesForTest => streamFrames;
         QueuePopup queuePop;
         string appliedLook, appliedTracks;
         readonly ToolInstaller tools = new ToolInstaller(Paths.Tools);
@@ -105,6 +109,7 @@ namespace Blend
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
             Motion.SmoothUi = st.SmoothUi;
+            streamFrames = new StreamFrames(queue);
             thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober, ct => tools.EnsureFfmpegAsync(p => { }, ct));
             seekThumbs = new SeekThumbCache(() => tools.FindFfmpeg(), ct => tools.EnsureFfmpegAsync(p => { }, ct));
             bar.SeekThumbProvider = sec => player?.State.Path is string p ? seekThumbs.GetFrame(p, sec) : null;
@@ -159,6 +164,7 @@ namespace Blend
                 if (closing) return;
                 ShowSetup(false);
                 if (player == null) StartPlayer();
+                AutoUpdateTaskForTest = CheckForUpdateAtStartupAsync();
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -167,6 +173,53 @@ namespace Blend
                 setupAnim.Stop();
                 if (!closing) setup.Fail("Couldn't download what Blend needs (" + Short(ex) + "). Check your connection and try again.");
             }
+        }
+
+        // ---------------------------------------------------------------- the opt-in daily update check
+        public Func<DateTime> UtcNow = () => DateTime.UtcNow;
+        public Task AutoUpdateTaskForTest;
+        WhatsNewDialog whatsNew;
+        ReleaseInfo foundUpdate;
+        public WhatsNewDialog WhatsNewForTest => whatsNew == null || whatsNew.IsDisposed ? null : whatsNew;
+
+        // off unless switched on in Settings; on a background task, silent when offline, never in the video's way
+        async Task CheckForUpdateAtStartupAsync()
+        {
+            try
+            {
+                var now = UtcNow();
+                if (closing || !AppUpdater.AutoCheckDue(st.AutoCheckUpdates, st.LastUpdateCheckUtc, now)) return;
+                st.LastUpdateCheckUtc = now;
+                st.Save();
+                var info = await Task.Run(() => AppUpdater.FindUpdateAsync(SettingsForm.Version, CancellationToken.None));
+                if (info == null || closing || IsDisposed || !st.AutoCheckUpdates) return;
+                foundUpdate = info;
+                ShowWhatsNew(info);
+            }
+            catch (Exception ex) { Log.Note("automatic update check: " + ex.Message); }
+        }
+
+        void ShowWhatsNew(ReleaseInfo info)
+        {
+            if (WhatsNewForTest != null) return;
+            var ui = SynchronizationContext.Current;
+            var dlg = new WhatsNewDialog(s, info, SettingsForm.Version, (progress, ct) =>
+                AppUpdater.DownloadAndApplyAsync(info.ZipUrl, SettingsForm.Version, progress,
+                    () => ui?.Send(_ => Log.Safe(StopTorrEngineForSettings), null), ct))
+            {
+                Quiet = true,
+                TopMost = TopMost,
+                StartPosition = FormStartPosition.Manual,
+            };
+            dlg.Updated += () => { Close(); Application.Exit(); };
+            var area = WindowState == FormWindowState.Minimized || miniMode ? Screen.FromControl(this).WorkingArea : Bounds;
+            var work = Screen.FromRectangle(area).WorkingArea;
+            dlg.Location = new Point(
+                Math.Max(work.Left, Math.Min(work.Right - dlg.Width, area.Left + (area.Width - dlg.Width) / 2)),
+                Math.Max(work.Top, Math.Min(work.Bottom - dlg.Height, area.Top + (area.Height - dlg.Height) / 2)));
+            dlg.FormClosed += (o, e) => { if (whatsNew == dlg) whatsNew = null; dlg.Dispose(); };
+            whatsNew = dlg;
+            dlg.Show(this);             // not modal: the video and the controls carry on
         }
 
         void ShowSetup(bool on)
@@ -373,6 +426,7 @@ namespace Blend
             if (!IsStream) StartSeekThumbs(loadedPath, player.State.Duration);
             ResetTimelineForPath(player.State.Duration);
             queue.SetCurrent(loadedPath, player.State.Duration);
+            streamFrames.Attach();
             RefreshQueuePopup();
             ReopenQueueIfAsked();
             if (editMode && !IsStream) _ = LoadKeyframesAsync(loadedPath);
@@ -442,6 +496,7 @@ namespace Blend
             playbackRestartedForCurrent = true;
             OnStreamPlaybackRestart();
             TryApplyPendingResume();
+            if (IsStream) _ = GrabStreamFrameAsync();
         }
 
         void OnSeekCompleted()
@@ -702,6 +757,7 @@ namespace Blend
                 previousPosition = player.State.Position;
             }
             loadingPath = path;
+            streamFrameFor = null;
             SaveResumeProgress();
             if (isStreamLoad && editMode) SetEditMode(false);
             StopShapeAnim();
@@ -1380,6 +1436,7 @@ namespace Blend
             queue.SetRepeat(st.QueueRepeat);
             queue.SetCurrent(player.State.Path, player.State.Duration);
             queue.Rescan();
+            streamFrames.Attach();
             foreach (var it in queue.Items)
             {
                 string rk = ResumeKeyForQueueItem(it);
@@ -1424,6 +1481,7 @@ namespace Blend
                 string rk = ResumeKeyForQueueItem(it);
                 it.Watched = !string.IsNullOrEmpty(rk) && resumeStore.IsWatched(rk);
             }
+            streamFrames.Attach();
             queuePop.CurrentChanged();
             StartQueueThumbs(queuePop);
         }
@@ -1447,6 +1505,37 @@ namespace Blend
             thumbCts = new CancellationTokenSource();
             _ = QueueThumbs.FillAsync(queue, QueueThumbSource, thumbCache.EnsureAsync, pop.RefreshView,
                 () => closing || pop.IsClosingOrDisposed, thumbCts.Token);
+        }
+
+        // a stream has no file to take a picture from: ask the player for the frame on screen, once per load
+        async Task GrabStreamFrameAsync()
+        {
+            string url = loadingPath;
+            if (!IsStream || string.IsNullOrEmpty(url) || streamFrameFor == url) return;
+            streamFrameFor = url;
+            try
+            {
+                await Task.Delay(Math.Max(0, StreamFrameDelayMs));
+                if (!StillStreaming(url) || HasFilePicture(url)) return;
+                var frame = await StreamFrames.GrabAsync(player.SaveFrameAsync);
+                if (frame == null) return;
+                if (!StillStreaming(url)) { frame.Dispose(); return; }
+                streamFrames.Put(url, frame);
+                if (QueuePopupOpen) queuePop.RefreshView();
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        bool StillStreaming(string url) => !closing && !IsDisposed && player != null && IsStream && loadingPath == url &&
+            string.Equals(player.State.Path, url, StringComparison.OrdinalIgnoreCase);
+
+        // the row already has, or can decode, a picture from a file
+        bool HasFilePicture(string url)
+        {
+            var it = queue.Items.FirstOrDefault(x => string.Equals(x.Path, url, StringComparison.OrdinalIgnoreCase));
+            if (it == null) return false;
+            if (it.Thumbnail != null && !ReferenceEquals(it.Thumbnail, streamFrames.Get(url))) return true;
+            return QueueThumbSource(it) != null;
         }
 
         // the file a queue row's picture comes from: the video itself, or a stream that has finished saving to disk
@@ -2113,6 +2202,7 @@ namespace Blend
                 CancelAndDispose(ref aniSkipCts);
                 DisposeBlankCursor();
                 bars?.Dispose();
+                streamFrames?.Dispose();
                 thumbCache?.Dispose();
                 setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); streamToast?.Dispose(); volumeHud.Dispose(); playbackGlyph?.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();
                 DisposeStreaming();

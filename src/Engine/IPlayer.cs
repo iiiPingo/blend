@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace Blend
 {
@@ -22,6 +23,8 @@ namespace Blend
         void Refresh();
         // raw frame from screenshot-raw (flags: video | subtitles | window); null if there is no picture
         RawFrame Screenshot(string flags);
+        // write the frame on screen (video only) to an image file without blocking or seeking; the extension picks the format
+        Task<bool> SaveFrameAsync(string path);
     }
 
     static class PlayerSubs

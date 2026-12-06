@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace Blend
 {
@@ -40,6 +41,9 @@ namespace Blend
         public Action OnRefresh;            // tests fill in what a freshly loaded file holds
         public void Refresh() => OnRefresh?.Invoke();
         public RawFrame Screenshot(string flags) { LastScreenshotMode = flags; SubsAtScreenshot = Get("sub-visibility"); return Frame; }
+        public Func<string, bool> OnSaveFrame;      // tests write the "frame" file; null means no picture
+        public readonly List<string> SavedFrames = new List<string>();
+        public Task<bool> SaveFrameAsync(string path) { SavedFrames.Add(path); return Task.FromResult(OnSaveFrame?.Invoke(path) ?? false); }
         public void Raise() { StateChanged?.Invoke(); EndOfFile?.Invoke(); }
         public void RaiseState() => StateChanged?.Invoke();
         public void RaisePlaybackRestart() { PlaybackRestart?.Invoke(); SeekCompleted?.Invoke(); }

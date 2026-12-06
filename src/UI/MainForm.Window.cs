@@ -760,6 +760,7 @@ namespace Blend
                 f.TorrServerReady = () => tools.TorrServerReady;
                 f.RemoveTorrServer = () => { StopTorrEngineForSettings(); return tools.RemoveTorrServer(); };
                 f.PrepareForRestart = StopTorrEngineForSettings;
+                f.OfferUpdate(foundUpdate);
                 f.AnimeChanged = () => { var ps = player?.State; if (ps?.HasFile == true) { aniSkipStartedPath = null; StartAniSkipLookup(ps.Path, ps.Duration); } };
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;   // a small corner window is no anchor
                 f.TopMost = TopMost;
