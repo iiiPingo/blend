@@ -512,7 +512,8 @@ namespace Blend
                 Ok(f.EmptyForTest.Visible && !f.EmptyForTest.TabStop, "EmptyView is visible and non-focusable when no media is open");
                 Ok(f.EmptyForTest.BrowseRect.Width > 80 && f.EmptyForTest.BrowseRect.Height > 24, "EmptyView has a centred Browse button");
 
-                // Playback & arrow/modifier keys do NOTHING when no media is open (never open file picker)
+                // Playback & arrow/modifier keys do NOTHING when no media is open and no recent history exists (never open file picker)
+                f.RecentMediaForTest.Clear();
                 fake.Log.Clear();
                 Ok(!f.HandleKey(Keys.Space), "Space ignored when no media open");
                 Ok(!f.HandleKey(Keys.Enter), "Enter ignored when no media open");

@@ -49,10 +49,11 @@ namespace Blend
         readonly SpeedBoost boost = new SpeedBoost();
         readonly SeekScrubber scrubber = new SeekScrubber();
         readonly ResumeStore resumeStore = new ResumeStore();
+        readonly RecentMediaStore recentMedia = new RecentMediaStore();
         readonly AniSkipService aniSkip;
         DiscordRpc discordRpc;
-        CancellationTokenSource setupCts, probeCts, thumbCts, seekThumbCts, aniSkipCts;
-        string onlineSkipsPath, aniSkipStartedPath, seekThumbsStartedPath;
+        CancellationTokenSource setupCts, probeCts, thumbCts, seekThumbCts, aniSkipCts, recentThumbCts;
+        string onlineSkipsPath, aniSkipStartedPath, seekThumbsStartedPath, skipResumeOncePath, recentFrameCapturedFor;
         List<SkipSegment> onlineSkips = new List<SkipSegment>();
         IPlayer player;
         Anime4KController anime;
@@ -79,6 +80,7 @@ namespace Blend
         public Func<IntPtr, IPlayer> PlayerFactory = null;
         public Func<string, bool> FileExists = File.Exists;
         public UpNextQueue QueueForTest => queue;
+        public RecentMediaStore RecentMediaForTest => recentMedia;
         public QueuePopup QueuePopupForTest => QueuePopupOpen ? queuePop : null;
         public Func<Bitmap, bool> ClipboardSink = FrameCopy.ToClipboard;
         public Func<string, bool> ClipboardFileSink = VideoExporter.CopyFileToClipboard;
@@ -102,6 +104,7 @@ namespace Blend
             zoom.StepPercent = st.ZoomStep;
             history = new EditHistory(timeline);
             resumeStore.Load(Paths.Resume);
+            recentMedia.Load(Paths.Recent);
             aniSkip = new AniSkipService(Paths.AniSkip);
             InitAnime();
             emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true, ShowStream = st.Streaming };
@@ -136,6 +139,7 @@ namespace Blend
             WireTop();
             WireVideo();
             WireEmpty();
+            RefreshEmptyRecent();
             foreach (Control c in new Control[] { bar, dockBar, top, emptyView })
             {
                 c.AllowDrop = true;
@@ -238,7 +242,11 @@ namespace Blend
             if (emptyView.Visible != show)
             {
                 emptyView.Visible = show;
-                if (show) emptyView.BringToFront();
+                if (show)
+                {
+                    RefreshEmptyRecent();
+                    emptyView.BringToFront();
+                }
             }
         }
 
@@ -408,6 +416,11 @@ namespace Blend
             {
                 markedFinishedForCurrent = true;
             }
+            if (!IsStream && !string.IsNullOrEmpty(path))
+            {
+                recentMedia.UpdateProgress(path, forceFinished ? 0 : pos, dur);
+                TryCaptureRecentThumbFromPlayer(path);
+            }
             lastResumeSaveMs = Now;
         }
 
@@ -423,7 +436,12 @@ namespace Blend
             bool recovered = recoveringFromLoadError;
             recoveringFromLoadError = false;
             lastResumeSaveMs = Now;
-            if (!IsStream) StartSeekThumbs(loadedPath, player.State.Duration);
+            if (!IsStream)
+            {
+                StartSeekThumbs(loadedPath, player.State.Duration);
+                if (!string.IsNullOrEmpty(loadedPath))
+                    recentMedia.AddOrUpdate(loadedPath, RecentMediaStore.DefaultTitle(loadedPath), player.State.Position, player.State.Duration);
+            }
             ResetTimelineForPath(player.State.Duration);
             queue.SetCurrent(loadedPath, player.State.Duration);
             streamFrames.Attach();
@@ -466,6 +484,10 @@ namespace Blend
                 pendingResumePos = pendingRecoveryPosition;
                 pendingRecoveryPosition = 0;
             }
+            else if (!string.IsNullOrEmpty(skipResumeOncePath) && string.Equals(loadedPath, skipResumeOncePath, StringComparison.OrdinalIgnoreCase))
+            {
+                skipResumeOncePath = null;
+            }
             else if (st.ResumePlayback && !string.IsNullOrEmpty(loadedPath))
             {
                 string rKey = EffectiveResumeKey;
@@ -497,6 +519,7 @@ namespace Blend
             OnStreamPlaybackRestart();
             TryApplyPendingResume();
             if (IsStream) _ = GrabStreamFrameAsync();
+            else _ = CaptureRecentThumbDelayedAsync();
         }
 
         void OnSeekCompleted()
@@ -764,6 +787,7 @@ namespace Blend
             }
             loadingPath = path;
             streamFrameFor = null;
+            recentFrameCapturedFor = null;
             SaveResumeProgress();
             if (isStreamLoad && editMode) SetEditMode(false);
             StopShapeAnim();
@@ -809,6 +833,7 @@ namespace Blend
             CancelSubSync();
             CancelAndDispose(ref probeCts);
             CancelAndDispose(ref thumbCts);
+            CancelAndDispose(ref recentThumbCts);
             if (IsStream) ResetStreamState(dropTorrent: true);
             ApplyMpvStreamOptions(false);
             pendingResumePath = null;
@@ -1252,10 +1277,158 @@ namespace Blend
         {
             emptyView.BrowseClicked += OpenPicker;
             emptyView.StreamClicked += ShowStreamWindow;
+            emptyView.RecentClicked += path => OpenRecentItem(path, fromBeginning: false);
+            emptyView.RecentRemoveClicked += RemoveRecentItem;
+            emptyView.RecentClearClicked += ClearRecentItems;
+            emptyView.RecentContextMenuWanted += ShowRecentContextMenu;
             emptyView.TopSizeMove += hit => { if (!fullscreen) { Activate(); Native.StartSizeMove(Handle, hit); } };
             emptyView.TopMaximize += ToggleMaximize;
             emptyView.TopSystemMenu += ShowWindowSystemMenu;
             emptyView.ContextMenuWanted += ShowContextMenu;
+        }
+
+        void RefreshEmptyRecent()
+        {
+            if (emptyView == null || closing) return;
+            var items = recentMedia.Items;
+            emptyView.SetRecentItems(items);
+            CancelAndDispose(ref recentThumbCts);
+            if (items.Count == 0 || !emptyView.Visible) return;
+            var cts = new CancellationTokenSource();
+            recentThumbCts = cts;
+            _ = LoadRecentThumbsAsync(items, cts.Token);
+        }
+
+        async Task LoadRecentThumbsAsync(IReadOnlyList<RecentMediaEntry> items, CancellationToken ct)
+        {
+            int limit = Math.Min(items.Count, 5);
+            for (int i = 0; i < limit; i++)
+            {
+                if (ct.IsCancellationRequested || closing || emptyView == null || emptyView.IsDisposed) return;
+                var entry = items[i];
+                if (string.IsNullOrEmpty(entry.Path) || emptyView.HasThumbFor(entry.Path)) continue;
+                var cached = recentMedia.LoadThumbSafe(entry.Path);
+                if (cached != null)
+                {
+                    if (!ct.IsCancellationRequested && !closing && !emptyView.IsDisposed)
+                        emptyView.SetRecentThumb(entry.Path, cached);
+                    else cached.Dispose();
+                    continue;
+                }
+                if (PlayerFactory != null) continue; // unit tests: skip spawning ffmpeg
+                try
+                {
+                    var bmp = await recentMedia.EnsureThumbAsync(entry.Path, entry.Position, entry.Duration, () => tools.FindFfmpeg(), ct);
+                    if (bmp != null)
+                    {
+                        if (!ct.IsCancellationRequested && !closing && !emptyView.IsDisposed)
+                            BeginInvoke((Action)(() => { if (!closing && !emptyView.IsDisposed) emptyView.SetRecentThumb(entry.Path, bmp); else bmp.Dispose(); }));
+                        else bmp.Dispose();
+                    }
+                }
+                catch { }
+            }
+        }
+
+        async Task CaptureRecentThumbDelayedAsync()
+        {
+            if (closing || player == null || IsStream || PlayerFactory != null) return;
+            string path = player.State.Path;
+            if (string.IsNullOrEmpty(path) || string.Equals(recentFrameCapturedFor, path, StringComparison.OrdinalIgnoreCase)) return;
+            try { await Task.Delay(900); } catch { return; }
+            if (closing || player == null || IsStream) return;
+            if (!string.Equals(player.State.Path, path, StringComparison.OrdinalIgnoreCase)) return;
+            TryCaptureRecentThumbFromPlayer(path);
+        }
+
+        void TryCaptureRecentThumbFromPlayer(string path)
+        {
+            if (closing || player == null || IsStream || string.IsNullOrEmpty(path)) return;
+            if (string.Equals(recentFrameCapturedFor, path, StringComparison.OrdinalIgnoreCase)) return;
+            recentFrameCapturedFor = path;
+            var p = player;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var raw = p.Screenshot("video");
+                    if (raw == null) return;
+                    using (var bmp = FrameCopy.ToBitmap(raw))
+                        if (bmp != null) recentMedia.SaveThumbFromBitmap(path, bmp);
+                }
+                catch { }
+            });
+        }
+
+        public bool ResumeLastPlayed()
+        {
+            if (closing || player == null || player.State.HasFile) return false;
+            var target = recentMedia.PickResumeTarget(FileExists);
+            if (target == null)
+            {
+                if (recentMedia.Count > 0) ShowToast("Last played file not found");
+                return false;
+            }
+            OpenRecentItem(target.Path, fromBeginning: false);
+            return true;
+        }
+
+        void OpenRecentItem(string path, bool fromBeginning)
+        {
+            if (closing || string.IsNullOrEmpty(path)) return;
+            if (!FileExists(path))
+            {
+                ShowToast("File not found");
+                return;
+            }
+            skipResumeOncePath = fromBeginning ? path : null;
+            Open(path);
+        }
+
+        void RemoveRecentItem(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            recentMedia.Remove(path);
+            RefreshEmptyRecent();
+        }
+
+        void ClearRecentItems()
+        {
+            recentMedia.Clear();
+            RefreshEmptyRecent();
+        }
+
+        void ShowRecentContextMenu(string path, Point screenPt)
+        {
+            if (closing || setupShowing || modal || string.IsNullOrEmpty(path)) return;
+            PopupMenu.CloseCurrent();
+            var items = new List<PopupItem>
+            {
+                new PopupItem { Text = "Resume", Click = () => OpenRecentItem(path, fromBeginning: false) },
+                new PopupItem { Text = "Start from beginning", Click = () => OpenRecentItem(path, fromBeginning: true) },
+                PopupItem.Line(),
+                new PopupItem { Text = "Open folder", Click = () => OpenContainingFolder(path) },
+                new PopupItem { Text = "Remove from recent", Click = () => RemoveRecentItem(path) },
+            };
+            var menu = new PopupMenu(s, items, items.Count, S(210));
+            menu.OpenAt(this, new Rectangle(PointToClient(screenPt), new Size(1, 1)), "recent");
+        }
+
+        void OpenContainingFolder(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                    Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true });
+                else
+                {
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
+                    else ShowToast("Folder not found");
+                }
+            }
+            catch { ShowToast("Couldn't open folder"); }
         }
 
         void ShowWindowSystemMenu(Point screenPt)
@@ -2069,6 +2242,12 @@ namespace Blend
             if (action == "pin") { SetPin(!st.KeepOnTop, false); return true; }
             if (action == "cast") { BeginInvoke((Action)OpenCastFlyout); return true; }
             if (player == null || setupShowing) return false;
+            // Spacebar on EmptyView resumes the most recently played existing local video
+            if (keyData == Keys.Space && !player.State.HasFile && !modal && !PopupMenu.IsOpen && !(ActiveControl is TextBoxBase) && recentMedia.Count > 0)
+            {
+                ResumeLastPlayed();
+                return true;
+            }
             // With no media open, ONLY window/open/settings shortcuts work; playback/seek/volume keys do nothing
             if (!player.State.HasFile && action != "open" && action != "openstream" && action != "settings") return false;
             // editor keys only mean something while it is open (Ctrl+Z in the player does nothing)
@@ -2227,6 +2406,7 @@ namespace Blend
             CancelAndDispose(ref setupCts);
             CancelAndDispose(ref probeCts);
             CancelAndDispose(ref thumbCts);
+            CancelAndDispose(ref recentThumbCts);
             CancelSeekThumbs();
             CancelAniSkip();
             bars?.Dispose();
@@ -2262,6 +2442,7 @@ namespace Blend
                 CancelAndDispose(ref setupCts);
                 CancelAndDispose(ref probeCts);
                 CancelAndDispose(ref thumbCts);
+            CancelAndDispose(ref recentThumbCts);
                 CancelAndDispose(ref seekThumbCts);
                 CancelAndDispose(ref aniSkipCts);
                 DisposeBlankCursor();

@@ -11,6 +11,10 @@ namespace Blend
         public static string Tools => Path.Combine(Dir, "tools");
         public static string Settings => Path.Combine(Dir, "settings.ini");
         public static string Resume => Path.Combine(Dir, "resume.ini");
+        public static string Recent => Path.Combine(Dir, "recent.ini");
+        public static string RecentThumbs => Sandbox != null
+            ? Path.Combine(Sandbox, "recent-thumbs")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blend", "recent-thumbs");
         public static string AniSkip => Path.Combine(Dir, "aniskip.ini");
         public static string SubOffsets => Path.Combine(Dir, "suboffsets.ini");
         public static string AnimeFolders => Path.Combine(Dir, "animefolders.ini");
