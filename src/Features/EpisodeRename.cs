@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Blend
 {
@@ -146,8 +149,43 @@ namespace Blend
             return rows;
         }
 
+        static readonly int[] RetryBackoffMs = { 150, 220, 300 };
+        internal static Action<string, string> FileMoveOverride { get; set; }
+        internal static Action<int> SleepOverride { get; set; }
+        internal static Func<string, string> LockOwnerResolver { get; set; }
+
+        public static bool IsSharingViolation(Exception ex)
+        {
+            if (!(ex is IOException io)) return false;
+            int code = io.HResult & 0xFFFF;
+            return code == 32 || code == 33;
+        }
+
+        // Retries brief Explorer/Defender/ffmpeg sharing violations before reporting a lock error.
+        public static void MoveWithRetry(string oldPath, string newPath)
+        {
+            var move = FileMoveOverride ?? File.Move;
+            var sleep = SleepOverride ?? Thread.Sleep;
+            int attempts = RetryBackoffMs.Length + 1;
+            for (int i = 0; i < attempts; i++)
+            {
+                try
+                {
+                    move(oldPath, newPath);
+                    return;
+                }
+                catch (IOException ex) when (IsSharingViolation(ex) && i < RetryBackoffMs.Length)
+                {
+                    sleep(RetryBackoffMs[i]);
+                }
+            }
+        }
+
         // Renames the ticked rows. Each file gets its own result; one locked file never stops the rest.
-        public static void Apply(IList<RenameRow> rows, Action<string, string> moved, string undoPath)
+        public static void Apply(IList<RenameRow> rows, Action<string, string> moved, string undoPath) =>
+            Apply(rows, moved, undoPath, null);
+
+        public static void Apply(IList<RenameRow> rows, Action<string, string> moved, string undoPath, string playingPath)
         {
             var undo = new List<KeyValuePair<string, string>>();
             foreach (var r in rows)
@@ -155,20 +193,20 @@ namespace Blend
                 if (!r.CanRename) continue;
                 try
                 {
-                    File.Move(r.OldPath, r.NewPath);   // never overwrites: throws when the target exists
+                    MoveWithRetry(r.OldPath, r.NewPath);   // never overwrites: throws when the target exists
                     r.Done = true;
                     r.Result = "Renamed";
                     undo.Add(new KeyValuePair<string, string>(r.OldPath, r.NewPath));
                     moved?.Invoke(r.OldPath, r.NewPath);
                 }
-                catch (Exception ex) { r.Result = Why(ex); continue; }
+                catch (Exception ex) { r.Result = Why(ex, r.OldPath, playingPath); continue; }
                 int subFails = 0;
                 foreach (var s in r.Subs)
                 {
                     try
                     {
                         if (File.Exists(s.Value) && !string.Equals(s.Key, s.Value, StringComparison.OrdinalIgnoreCase)) { subFails++; continue; }
-                        File.Move(s.Key, s.Value);
+                        MoveWithRetry(s.Key, s.Value);
                         undo.Add(s);
                     }
                     catch { subFails++; }
@@ -178,15 +216,108 @@ namespace Blend
             if (undo.Count > 0) WriteUndo(undoPath, undo);
         }
 
-        static string Why(Exception ex)
+        public static string Why(Exception ex, string path = null, string playingPath = null)
         {
             if (ex is PathTooLongException) return "Path too long: left as is";
             if (ex is UnauthorizedAccessException) return "No permission (read-only?): left as is";
             if (ex is FileNotFoundException || ex is DirectoryNotFoundException) return "File is gone: left as is";
-            if (ex is IOException io && ((io.HResult & 0xFFFF) == 32 || (io.HResult & 0xFFFF) == 33)) return "In use by another program: left as is";
+            if (IsSharingViolation(ex))
+            {
+                if (!string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(playingPath) &&
+                    string.Equals(path, playingPath, StringComparison.OrdinalIgnoreCase))
+                    return "Currently playing in Blend: left as is";
+                string owner = !string.IsNullOrEmpty(path) ? (LockOwnerResolver ?? QueryLockingProcess)(path) : null;
+                if (!string.IsNullOrEmpty(owner))
+                {
+                    if (string.Equals(owner, "Blend", StringComparison.OrdinalIgnoreCase))
+                        return "Currently playing in Blend: left as is";
+                    return "In use by " + owner + ": left as is";
+                }
+                return "In use by another program: left as is";
+            }
             if (ex is IOException) return "Couldn't rename (" + ex.Message.Trim() + ")";
             return "Couldn't rename";
         }
+
+        // Windows Restart Manager query for the friendly process name holding a lock on `path`.
+        static string QueryLockingProcess(string path)
+        {
+            if (string.IsNullOrEmpty(path) || Environment.OSVersion.Platform != PlatformID.Win32NT) return null;
+            uint session = 0;
+            bool started = false;
+            try
+            {
+                string key = Guid.NewGuid().ToString("N");
+                if (RmStartSession(out session, 0, key) != 0) return null;
+                started = true;
+                string[] resources = { path };
+                if (RmRegisterResources(session, 1, resources, 0, IntPtr.Zero, 0, null) != 0) return null;
+                uint needed = 0, count = 0, reason = 0;
+                int res = RmGetList(session, out needed, ref count, null, ref reason);
+                if (res != ERROR_MORE_DATA || needed == 0) return null;
+                var infos = new RM_PROCESS_INFO[needed];
+                count = needed;
+                res = RmGetList(session, out needed, ref count, infos, ref reason);
+                if (res != 0 || count == 0) return null;
+
+                int myPid = Process.GetCurrentProcess().Id;
+                for (int i = 0; i < count; i++)
+                {
+                    if (infos[i].Process.dwProcessId == myPid) continue;
+                    string app = (infos[i].strAppName ?? "").Trim();
+                    if (app.Length > 0) return app;
+                    try
+                    {
+                        using (var p = Process.GetProcessById(infos[i].Process.dwProcessId))
+                            if (!string.IsNullOrWhiteSpace(p.ProcessName)) return p.ProcessName;
+                    }
+                    catch { }
+                }
+                return null;
+            }
+            catch { return null; }
+            finally
+            {
+                if (started) { try { RmEndSession(session); } catch { } }
+            }
+        }
+
+        const int ERROR_MORE_DATA = 234;
+        const int CCH_RM_MAX_APP_NAME = 255;
+        const int CCH_RM_MAX_SVC_NAME = 63;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct RM_UNIQUE_PROCESS
+        {
+            public int dwProcessId;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct RM_PROCESS_INFO
+        {
+            public RM_UNIQUE_PROCESS Process;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_APP_NAME + 1)] public string strAppName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_SVC_NAME + 1)] public string strServiceShortName;
+            public int ApplicationType;
+            public uint AppStatus;
+            public uint TSSessionId;
+            [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
+        }
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        static extern int RmStartSession(out uint pSessionHandle, int dwSessionFlags, string strSessionKey);
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        static extern int RmRegisterResources(uint pSessionHandle, uint nFiles, string[] rgsFilenames,
+            uint nApplications, IntPtr rgApplications, uint nServices, string[] rgsServiceNames);
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        static extern int RmGetList(uint dwSessionHandle, out uint pnProcInfoNeeded, ref uint pnProcInfo,
+            [In, Out] RM_PROCESS_INFO[] rgAffectedApps, ref uint lpdwRebootReasons);
+
+        [DllImport("rstrtmgr.dll")]
+        static extern int RmEndSession(uint pSessionHandle);
 
         static void WriteUndo(string path, List<KeyValuePair<string, string>> moves)
         {
@@ -219,7 +350,7 @@ namespace Blend
                 try
                 {
                     if (!File.Exists(p[1]) || File.Exists(p[0]) && !string.Equals(p[0], p[1], StringComparison.OrdinalIgnoreCase)) { failed++; if (File.Exists(p[1])) left.Insert(0, line); continue; }
-                    File.Move(p[1], p[0]);
+                    MoveWithRetry(p[1], p[0]);
                     if (FolderList.IsVideo(p[0])) { back++; moved?.Invoke(p[1], p[0]); }
                 }
                 catch { failed++; left.Insert(0, line); }

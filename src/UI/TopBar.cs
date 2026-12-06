@@ -229,7 +229,9 @@ namespace Blend
             }
 
             Color titleCol = Title == null ? Color.FromArgb(215, Theme.Sub) : Theme.Text;
-            Surface.DrawText(g, Title ?? "Blend", fTitle, tr, titleCol, Ux.L, shadowAlpha: 165);
+            string shownTitle = Title ?? "Blend";
+            if (Bidi.HasRtl(shownTitle)) MixedText.Draw(g, shownTitle, fTitle, Rectangle.Round(tr), titleCol);
+            else Surface.DrawText(g, shownTitle, fTitle, tr, titleCol, Ux.L, shadowAlpha: 165);
 
             if (!downloadPillRect.IsEmpty)
                 DrawDownloadPill(g, downloadPillRect);

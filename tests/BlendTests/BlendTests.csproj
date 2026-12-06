@@ -30,5 +30,7 @@
     <Reference Include="System.Xml.Linq" />
     <EmbeddedResource Include="..\..\src\fonts\Lexend-Medium.ttf" LogicalName="fonts.Lexend-Medium.ttf" />
     <EmbeddedResource Include="..\..\src\fonts\Lexend-Bold.ttf" LogicalName="fonts.Lexend-Bold.ttf" />
+    <EmbeddedResource Include="..\..\src\fonts\NotoSansArabic-Medium.ttf" LogicalName="fonts.NotoSansArabic-Medium.ttf" />
+    <EmbeddedResource Include="..\..\src\fonts\NotoSansArabic-Bold.ttf" LogicalName="fonts.NotoSansArabic-Bold.ttf" />
   </ItemGroup>
 </Project>

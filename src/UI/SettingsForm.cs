@@ -393,6 +393,7 @@ namespace Blend
             else if (key.StartsWith("watch:")) { st.Watch = TrackPicker.ParseMode(key.Substring(6)); Applied(); }
             else if (key.StartsWith("subcolor:")) { st.Subs.Color = Theme.Hex(Subtitles.TextColors[int.Parse(key.Substring(9))]); Applied(); }
             else if (key.StartsWith("key:")) view.Listen(key.Substring(4));
+            else if (key.StartsWith("keyclear:")) { view.StopListening(); st.Shortcuts.Clear(key.Substring(9)); Applied(); }
             else if (key == "discordrpc" && !DiscordConfigured) PromptDiscordClientId();
             else if (PressAnime(key)) { }
             else if (Switches.TryGetValue(key, out var sw)) { sw.Set(!sw.Get()); Applied(); }
@@ -935,7 +936,21 @@ namespace Blend
                         }
                         break;
                     }
-                    case RowKind.Shortcut: hits["key:" + r.Key] = new Rectangle(at.Right - S(16) - S(190), at.Y + S(3), S(190), S(28)); break;
+                    case RowKind.Shortcut:
+                    {
+                        int x = at.Right - S(16) - S(190), y = at.Y + S(3), w = S(190), h = S(28);
+                        if (listening != r.Key && !f.st.Shortcuts.IsUnassigned(r.Key))
+                        {
+                            int cw = S(24);
+                            hits["key:" + r.Key] = new Rectangle(x, y, w - cw, h);
+                            hits["keyclear:" + r.Key] = new Rectangle(x + w - cw, y, cw, h);
+                        }
+                        else
+                        {
+                            hits["key:" + r.Key] = new Rectangle(x, y, w, h);
+                        }
+                        break;
+                    }
                 }
             }
 
@@ -1236,15 +1251,25 @@ namespace Blend
                         break;
                     case RowKind.Shortcut:
                     {
-                        var box = hits["key:" + r.Key];
+                        var keyHit = hits["key:" + r.Key];
                         bool waiting = listening == r.Key, clash = f.st.Shortcuts.Clashes(r.Key);
-                        TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, box.Y, box.X - label.X - S(8), box.Height), Theme.Text, Ux.L);
-                        Box(g, box, hover == "key:" + r.Key ? Theme.CardHover : Theme.CardHi, S(7));
-                        if (waiting) Theme.Stroke(g, new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1), Theme.Accent, S(7), Math.Max(1.5f, s * 1.5f));
                         string keys = f.st.Shortcuts.Text(r.Key);
-                        string shownKeys = waiting ? (warning != null ? ShortcutMap.Show(pending) : "Press a key...") : keys.Length > 0 ? keys : "Not set";
-                        TextRenderer.DrawText(g, shownKeys, fBold, new Rectangle(box.X + S(8), box.Y, box.Width - S(16), box.Height),
+                        Rectangle clrHit = Rectangle.Empty;
+                        bool hasClear = !waiting && keys.Length > 0 && hits.TryGetValue("keyclear:" + r.Key, out clrHit);
+                        var box = hasClear ? Rectangle.Union(keyHit, clrHit) : keyHit;
+                        TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, box.Y, box.X - label.X - S(8), box.Height), Theme.Text, Ux.L);
+                        bool hotBox = hover == "key:" + r.Key || hover == "keyclear:" + r.Key;
+                        Box(g, box, hotBox ? Theme.CardHover : Theme.CardHi, S(7));
+                        if (waiting) Theme.Stroke(g, new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1), Theme.Accent, S(7), Math.Max(1.5f, s * 1.5f));
+                        string shownKeys = waiting ? (warning != null ? ShortcutMap.Show(pending) : "Press a key...") : f.st.Shortcuts.DisplayText(r.Key);
+                        int rightPad = hasClear ? S(24) : S(8);
+                        TextRenderer.DrawText(g, shownKeys, keys.Length > 0 || waiting ? fBold : fSmall, new Rectangle(box.X + S(8), box.Y, box.Width - S(8) - rightPad, box.Height),
                             waiting ? Theme.Accent : clash ? Theme.Red : keys.Length > 0 ? Theme.Text : Theme.Dim, Ux.C | TextFormatFlags.EndEllipsis);
+                        if (hasClear)
+                        {
+                            bool clrHot = hover == "keyclear:" + r.Key;
+                            TextRenderer.DrawText(g, "\u00D7", fSmall, hits["keyclear:" + r.Key], clrHot ? Theme.Text : Theme.Dim, Ux.C);
+                        }
                         if (waiting && warning != null)
                             TextRenderer.DrawText(g, warning, fSmall, new Rectangle(label.X, box.Bottom + S(6), label.Width, at.Bottom - box.Bottom - S(4)), Theme.Red, NoteFlags);
                         break;
@@ -1308,7 +1333,7 @@ namespace Blend
             {
                 if (listening == null) return;
                 if ((key & Keys.KeyCode) == Keys.Escape) { StopListening(); return; }
-                if (key == Keys.Back) { f.st.Shortcuts.Clear(listening); StopListening(); f.Applied(); return; }
+                if (key == Keys.Back || key == Keys.Delete) { f.st.Shortcuts.Clear(listening); StopListening(); f.Applied(); return; }
                 if (ShortcutMap.IsModifierOnly(key)) return;
                 if (!ShortcutMap.CanBind(key)) { pending = key; warning = ShortcutMap.Show(key) + " is kept for the window. Try another key, or Esc to cancel."; Invalidate(); return; }
                 var other = f.st.Shortcuts.UsedBy(key, listening);
@@ -1333,6 +1358,11 @@ namespace Blend
                 foreach (var kv in hits)
                 {
                     if (kv.Key == "search:clear") continue;
+                    if (kv.Key.StartsWith("keyclear:") && kv.Value.Contains(p) && p.X >= Content.X) return kv.Key;
+                }
+                foreach (var kv in hits)
+                {
+                    if (kv.Key == "search:clear" || kv.Key.StartsWith("keyclear:")) continue;
                     if (kv.Value.Contains(p) && (kv.Key.StartsWith("nav:") || p.X >= Content.X)) return Disabled(kv.Key) ? null : kv.Key;
                 }
                 return null;

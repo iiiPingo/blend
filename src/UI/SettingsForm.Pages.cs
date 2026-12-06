@@ -310,15 +310,27 @@ namespace Blend
                     break;
 
                 case "shortcuts":
-                    var keys = Card("Player");
-                    keys.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace clears. They work while Blend is focused, and Esc always leaves fullscreen. The right-click menu shows them too."));
-                    foreach (var a in ShortcutMap.Actions.Where(x => !x.Editor)) keys.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = ShortcutMap.LabelFor(a.Id, st.SeekShort, st.SeekLong, st.ZoomStep) });
-                    yield return keys;
-                    var edit = Card("Editor");
-                    edit.Rows.Add(Note(() => "These work while the editor is open. Esc closes the crop frame, then the editor, and Backspace deletes a part too."));
-                    foreach (var a in ShortcutMap.Actions.Where(x => x.Editor)) edit.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = a.Label });
-                    edit.Rows.Add(Buttons(Btn("keysreset", "Reset all to defaults")));
-                    yield return edit;
+                    bool firstCat = true;
+                    foreach (var cat in ShortcutMap.Categories)
+                    {
+                        var items = ShortcutMap.InCategory(cat).ToList();
+                        if (items.Count == 0) continue;
+                        var card = Card(ShortcutMap.CategoryLabel(cat));
+                        if (firstCat)
+                        {
+                            card.Rows.Add(Note(() => "Click a shortcut, then press the new keys. Esc cancels, Backspace or Delete clears to Unassigned. They work while Blend is focused, and Esc always leaves fullscreen."));
+                            firstCat = false;
+                        }
+                        else if (cat == ShortcutCategory.Editor)
+                        {
+                            card.Rows.Add(Note(() => "These work while the editor is open. Esc closes the crop frame, then the editor, and Backspace deletes a part too."));
+                        }
+                        foreach (var a in items)
+                            card.Rows.Add(new Row { Kind = RowKind.Shortcut, Key = a.Id, Label = ShortcutMap.LabelFor(a.Id, st.SeekShort, st.SeekLong, st.ZoomStep) });
+                        if (cat == ShortcutCategory.Editor)
+                            card.Rows.Add(Buttons(Btn("keysreset", "Reset all to defaults")));
+                        yield return card;
+                    }
                     break;
 
                 default:
@@ -516,7 +528,13 @@ namespace Blend
             if (!string.IsNullOrEmpty(r.Key) && SearchKeywords.TryGetValue(r.Key, out var kw)) parts.Add(kw);
             if (r.Kind == RowKind.Note && r.Value != null) parts.Add(r.Value());
             if (r.Kind == RowKind.Folder) { parts.Add("change open folder"); }
-            if (r.Kind == RowKind.Shortcut) { parts.Add("shortcut key keybind hotkey"); parts.Add(st.Shortcuts.Text(r.Key)); }
+            if (r.Kind == RowKind.Shortcut)
+            {
+                parts.Add("shortcut key keybind hotkey");
+                parts.Add(st.Shortcuts.DisplayText(r.Key));
+                var act = ShortcutMap.Action(r.Key);
+                if (act != null && !string.IsNullOrEmpty(act.Keywords)) parts.Add(act.Keywords);
+            }
             if (r.Options != null) foreach (var o in r.Options) parts.Add(o.Value);
             if (r.Buttons != null)
             {

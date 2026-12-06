@@ -656,7 +656,13 @@ namespace Blend
             if (string.IsNullOrEmpty(cur)) return;
             if (st.QueueRepeat == RepeatMode.One)
             {
-                Open(cur);
+                if (player.State.Eof)
+                {
+                    player.Command("seek", "0", "absolute");
+                    player.Set("pause", "no");
+                }
+                else if (queue.IsStreamMode) OpenFromQueue(cur);
+                else Open(cur);
                 return;
             }
             if (!st.AutoPlayNext && st.QueueRepeat != RepeatMode.All) return;
@@ -913,7 +919,12 @@ namespace Blend
         {
             if (player == null || !player.State.HasFile) return;
             bool willPlay = player.State.Paused || player.State.Eof;
-            if (player.State.Eof) { player.Command("seek", "0", "absolute"); player.Set("pause", "no"); }
+            if (player.State.Eof)
+            {
+                stoppedAfterPath = null;
+                player.Command("seek", "0", "absolute");
+                player.Set("pause", "no");
+            }
             else player.Command("cycle", "pause");
             ShowPlaybackGlyph(willPlay ? PlaybackGlyphKind.Play : PlaybackGlyphKind.Pause);
         }
@@ -2055,8 +2066,10 @@ namespace Blend
             string action = st.Shortcuts.Find(keyData);
             if (action == null) return false;
             if (action == "fullscreen") { ToggleFullscreen(); return true; }
+            if (action == "pin") { SetPin(!st.KeepOnTop, false); return true; }
+            if (action == "cast") { BeginInvoke((Action)OpenCastFlyout); return true; }
             if (player == null || setupShowing) return false;
-            // With no media open, ONLY Ctrl+O (open), Open stream, and Settings work; all playback/seek/volume keys do nothing
+            // With no media open, ONLY window/open/settings shortcuts work; playback/seek/volume keys do nothing
             if (!player.State.HasFile && action != "open" && action != "openstream" && action != "settings") return false;
             // editor keys only mean something while it is open (Ctrl+Z in the player does nothing)
             if (!editMode && EditorOnly.Contains(action)) return false;
@@ -2088,7 +2101,14 @@ namespace Blend
                 case "speedup": StepSpeed(+1); break;
                 case "speeddown": StepSpeed(-1); break;
                 case "speedreset": ResetSpeed(); break;
+                case "speedmenu":
+                    if (player.State.HasFile) BeginInvoke((Action)(() => OpenMenu("speed", bar.Hits.TryGetValue("speed", out var sp) ? sp : bar.ClientRectangle, t => SpeedPage(t, null), 170)));
+                    break;
+                case "stopafter": ToggleStopAfterCurrent(); break;
                 case "fullscreen": ToggleFullscreen(); break;
+                case "pin": SetPin(!st.KeepOnTop, false); break;
+                case "lockshape": ToggleLockVideoShape(); break;
+                case "cast": BeginInvoke((Action)OpenCastFlyout); break;
                 case "play": TogglePause(); break;
                 case "skipintro": SkipIntro(); break;
                 case "back": SeekBy(-st.SeekShort); break;
@@ -2102,6 +2122,50 @@ namespace Blend
                 case "volup": NudgeVolume(5); break;
                 case "voldown": NudgeVolume(-5); break;
                 case "mute": ToggleMute(); break;
+                case "audiomenu":
+                    if (player.State.HasFile) BeginInvoke((Action)(() => OpenMenu("audio", bar.Hits.TryGetValue("audio", out var ar) ? ar : bar.ClientRectangle, t => AudioPage(t, null), 260)));
+                    break;
+                case "dialogueboost":
+                    ToggleDialogueBoost();
+                    ShowToast(st.DialogueBoost ? "Dialogue boost on" : "Dialogue boost off");
+                    break;
+                case "anime4k":
+                {
+                    var cur = anime?.Mode ?? st.Anime4K;
+                    int idx = Array.IndexOf(Anime4K.All, cur);
+                    var next = Anime4K.All[(idx + 1) % Anime4K.All.Length];
+                    SetAnime4K(next);
+                    ShowToast("Anime4K: " + Anime4K.Label(next));
+                    break;
+                }
+                case "anime4kmenu":
+                    if (player.State.HasFile) BeginInvoke((Action)(() => OpenMenu("anime4k", bar.Hits.TryGetValue("anime4k", out var a4) ? a4 : bar.ClientRectangle, t => Anime4KPage(t, null), 220)));
+                    break;
+                case "smoothmotion":
+                    ToggleSmoothMotion();
+                    ShowToast(st.SmoothMotion ? "Smooth motion on" : "Smooth motion off");
+                    break;
+                case "rotate":
+                    if (player.State.HasFile)
+                    {
+                        int nextRot = (Rotation + 90) % 360;
+                        player.Set("video-rotate", nextRot.ToString(CultureInfo.InvariantCulture));
+                        SyncVideoShape();
+                        ShowToast("Rotated " + nextRot + "\u00B0");
+                    }
+                    break;
+                case "submenu":
+                    if (player.State.HasFile) BeginInvoke((Action)(() => OpenMenu("subs", bar.Hits.TryGetValue("subs", out var sr) ? sr : bar.ClientRectangle, t => SubsPage(t, null), 260)));
+                    break;
+                case "subsecondary":
+                    if (player.State.HasFile) BeginInvoke((Action)(() => OpenMenu("subs", bar.Hits.TryGetValue("subs", out var sr) ? sr : bar.ClientRectangle, t => SecondarySubsPage(null), 260)));
+                    break;
+                case "subsync":
+                    if (player.State.HasFile) _ = SyncSubtitlesNow();
+                    break;
+                case "subload":
+                    if (player.State.HasFile) BeginInvoke((Action)PickSubtitle);
+                    break;
                 case "nextvideo": if (player.State.HasFile) Step(+1); break;
                 case "prevvideo": if (player.State.HasFile) Step(-1); break;
                 case "blackbars": ToggleBlackBars(); break;

@@ -184,6 +184,7 @@ namespace Blend
             f.Moved = hooks.Moved;
             f.BeforeRename = hooks.Before;
             f.AfterRename = hooks.After;
+            f.PlayingPath = () => PlayingFile;
         }
 
         (Action<string, string> Moved, Action Before, Action After) MakeRenameHooks(Func<string> renameFolder)
@@ -201,16 +202,33 @@ namespace Blend
                 prober?.Invalidate(n);
                 if (string.Equals(playing, o, StringComparison.OrdinalIgnoreCase)) playing = n;
             };
-            // the playing file is locked by the player: let it go for the rename, then pick it up where it was
+            // Cancel any ffmpeg thumbnail jobs touching this folder and release the playing file handle before renaming
             Action before = () =>
             {
+                string folder = renameFolder();
+                thumbCts?.Cancel();
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    thumbCache?.CancelFolder(folder, 1500);
+                    seekThumbs?.CancelFolder(folder, 1500);
+                }
                 playing = null;
                 if (player?.State.HasFile != true) return;
                 var ps = player.State;
                 lock (ps) { playing = ps.Path; at = ps.Position; wasPaused = ps.Paused; }
-                if (!string.Equals(AnimeFolderStore.FolderOf(playing), AnimeFolderStore.Norm(renameFolder()), StringComparison.OrdinalIgnoreCase)) { playing = null; return; }   // the folder being renamed (or put back by Undo)
+                if (!string.Equals(AnimeFolderStore.FolderOf(playing), AnimeFolderStore.Norm(folder), StringComparison.OrdinalIgnoreCase)) { playing = null; return; }   // the folder being renamed (or put back by Undo)
+                CancelSeekThumbs();
                 SaveResumeProgress();
                 player.Command("stop");
+                // Give libmpv a brief moment to release the OS file handle before File.Move runs
+                if (PlayerFactory == null)
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        if (player.State.Idle) break;
+                        System.Threading.Thread.Sleep(50);
+                    }
+                }
             };
             Action after = () =>
             {

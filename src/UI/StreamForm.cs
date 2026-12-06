@@ -1342,7 +1342,7 @@ namespace Blend
                 {
                     int h = S(20);
                     int bx = DrawBadge(g, r.X + S(10), r.Y + (r.Height - h) / 2, h, right, e.Subtitle ?? "Torrent", Theme.CardSoft, Theme.Sub);
-                    TextRenderer.DrawText(g, e.Title ?? "", fBody, new Rectangle(bx + S(2), r.Y, Math.Max(0, right - ageW - bx - S(2)), r.Height), Theme.Text, SingleClipL);
+                    MixedText.Draw(g, e.Title ?? "", fBody, new Rectangle(bx + S(2), r.Y, Math.Max(0, right - ageW - bx - S(2)), r.Height), Theme.Text);
                     TextRenderer.DrawText(g, age, fSmall, new Rectangle(right - ageW, r.Y, ageW, r.Height), Theme.Dim, SingleClipR);
                 }
                 else if (e.Tab == StreamTab.MoviesSeries)
@@ -1351,7 +1351,7 @@ namespace Blend
                     DrawPosterThumb(g, e.PosterUrl, poster, e.IsSeries);
                     int tx = poster.Right + S(14);
                     var title = new Rectangle(tx, r.Y + S(16), Math.Max(S(60), right - tx), S(22));
-                    TextRenderer.DrawText(g, e.Title ?? "", fTitle, title, Theme.Text, SingleClipL);
+                    MixedText.Draw(g, e.Title ?? "", fTitle, title, Theme.Text);
                     int by = title.Bottom + S(10), bh = S(19), max = right - ageW;
                     int bx = DrawBadge(g, tx, by, bh, max, e.IsSeries ? e.Subtitle ?? "Series" : "Movie", e.IsSeries ? Theme.AccentSoft : Theme.CardSoft, e.IsSeries ? Theme.Accent : Theme.Sub);
                     if (!string.IsNullOrWhiteSpace(e.Year)) bx = DrawBadge(g, bx, by, bh, max, e.Year, Theme.CardSoft, Theme.Sub);

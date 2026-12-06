@@ -830,7 +830,7 @@ namespace Blend
                         TextRenderer.DrawText(g, it.Badge, fBadge, rl.Badge, it.Watched && !it.IsCurrent ? Theme.Sub : Theme.Accent, Ux.C);
                     }
                     if (rl.Title.Width > 0)
-                        TextRenderer.DrawText(g, it.Title, fBody, rl.Title, it.IsCurrent ? Theme.Accent : it.Watched ? Theme.Sub : Theme.Text, Ux.L);
+                        MixedText.Draw(g, it.Title, fBody, rl.Title, it.IsCurrent ? Theme.Accent : it.Watched ? Theme.Sub : Theme.Text);
 
                     string sub = it.IsCurrent ? "Playing now" : "";
                     if (it.Duration > 0) sub = sub.Length > 0 ? sub + " · " + BottomBar.Time(it.Duration) : BottomBar.Time(it.Duration);

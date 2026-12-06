@@ -226,6 +226,32 @@ namespace Blend
             return new Font(IconFont, px, FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
+        // Shared cached Noto Sans Arabic fonts (never dispose what this returns)
+        static readonly Dictionary<string, Font> arabicCache = new Dictionary<string, Font>();
+
+        public static Font UiArabic(float pt, float scale) => UiArabicPx(Math.Max(6f, pt * 96f / 72f * scale), false);
+        public static Font UiSemiArabic(float pt, float scale) => UiArabicPx(Math.Max(6f, pt * 96f / 72f * scale), true);
+
+        public static Font UiArabicPx(float px, bool bold)
+        {
+            float qpx = Math.Max(6f, (float)Math.Round(px * 4f) / 4f);
+            string key = (bold ? "b" : "m") + qpx.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            lock (arabicCache)
+            {
+                if (arabicCache.TryGetValue(key, out var cached)) return cached;
+                var fam = bold ? AppFonts.ArabicBold : AppFonts.ArabicMedium;
+                var f = AppFonts.MakePx(fam, qpx, bold) ?? new Font(UiFamily, qpx, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+                arabicCache[key] = f;
+                return f;
+            }
+        }
+
+        // Grayscale antialiased text (no ClearType colour fringes on dark surfaces)
+        public static void Crisp(Graphics g)
+        {
+            if (g != null) g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        }
+
         // Segoe Fluent Icons glyphs
         public const string GPlay = "", GPause = "", GVolume = "", GMute = "", GCamera = "",
             GSettings = "", GCrop = "", GCompare = "", GOpen = "", GRefresh = "", GCheck = "",
@@ -471,46 +497,74 @@ namespace Blend
         };
     }
 
-    // Lexend, built into the exe (same loader as Minibar / Fizz)
+    // Lexend + lazy-loaded Noto Sans Arabic, built into the exe (never installed on Windows)
     static class AppFonts
     {
         public static FontFamily Medium, Bold;
         static readonly System.Drawing.Text.PrivateFontCollection[] pfc =
             { new System.Drawing.Text.PrivateFontCollection(), new System.Drawing.Text.PrivateFontCollection() };
 
+        static readonly object arabicGate = new object();
+        static bool arabicLoaded;
+        static FontFamily arabicMedium, arabicBold;
+        static readonly System.Drawing.Text.PrivateFontCollection[] arabicPfc =
+            { new System.Drawing.Text.PrivateFontCollection(), new System.Drawing.Text.PrivateFontCollection() };
+
         [DllImport("gdi32.dll")] static extern IntPtr AddFontMemResourceEx(IntPtr pb, uint cb, IntPtr pdv, ref uint pcFonts);
+
+        static FontFamily LoadResource(string resourceName, System.Drawing.Text.PrivateFontCollection target)
+        {
+            bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+            byte[] data;
+            using (var st = typeof(AppFonts).Assembly.GetManifestResourceStream(resourceName))
+            {
+                if (st == null) return null;
+                data = new byte[st.Length];
+                int read = 0;
+                while (read < data.Length) { int n = st.Read(data, read, data.Length - read); if (n <= 0) break; read += n; }
+            }
+            IntPtr mem = Marshal.AllocCoTaskMem(data.Length);   // never freed: GDI and GDI+ read from it
+            Marshal.Copy(data, 0, mem, data.Length);
+            target.AddMemoryFont(mem, data.Length);
+            if (windows)
+            {
+                uint count = 0;
+                try { if (AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, ref count) == IntPtr.Zero) return null; }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+            }
+            return target.Families.Length > 0 ? target.Families[0] : null;
+        }
 
         static AppFonts()
         {
             try
             {
-                bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
-                var names = new[] { "fonts.Lexend-Medium.ttf", "fonts.Lexend-Bold.ttf" };
-                for (int i = 0; i < names.Length; i++)
-                {
-                    byte[] data;
-                    using (var st = typeof(AppFonts).Assembly.GetManifestResourceStream(names[i]))
-                    {
-                        if (st == null) return;
-                        data = new byte[st.Length];
-                        int read = 0;
-                        while (read < data.Length) { int n = st.Read(data, read, data.Length - read); if (n <= 0) break; read += n; }
-                    }
-                    IntPtr mem = Marshal.AllocCoTaskMem(data.Length);   // never freed: GDI and GDI+ read from it
-                    Marshal.Copy(data, 0, mem, data.Length);
-                    pfc[i].AddMemoryFont(mem, data.Length);
-                    if (windows)
-                    {
-                        uint count = 0;
-                        if (AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, ref count) == IntPtr.Zero) return;
-                    }
-                }
-                if (pfc[0].Families.Length == 0 || pfc[1].Families.Length == 0) return;
-                Medium = pfc[0].Families[0];
-                Bold = pfc[1].Families[0];
+                Medium = LoadResource("fonts.Lexend-Medium.ttf", pfc[0]);
+                Bold = LoadResource("fonts.Lexend-Bold.ttf", pfc[1]);
+                if (Medium == null || Bold == null) Medium = Bold = null;
             }
             catch { Medium = Bold = null; }
         }
+
+        static void EnsureArabic()
+        {
+            if (arabicLoaded) return;
+            lock (arabicGate)
+            {
+                if (arabicLoaded) return;
+                arabicLoaded = true;
+                try
+                {
+                    arabicMedium = LoadResource("fonts.NotoSansArabic-Medium.ttf", arabicPfc[0]);
+                    arabicBold = LoadResource("fonts.NotoSansArabic-Bold.ttf", arabicPfc[1]);
+                }
+                catch { arabicMedium = arabicBold = null; }
+            }
+        }
+
+        public static FontFamily ArabicMedium { get { EnsureArabic(); return arabicMedium; } }
+        public static FontFamily ArabicBold { get { EnsureArabic(); return arabicBold; } }
 
         public static Font Make(FontFamily f, float size, bool bold)
         {

@@ -35,8 +35,11 @@
     <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Xml" />
     <Reference Include="System.Xml.Linq" />
-    <!-- Lexend (SIL OFL 1.1, see fonts/OFL.txt) -->
+    <!-- Lexend (SIL OFL 1.1, see FONT-LICENSE.txt) -->
     <EmbeddedResource Include="fonts\Lexend-Medium.ttf" LogicalName="fonts.Lexend-Medium.ttf" />
     <EmbeddedResource Include="fonts\Lexend-Bold.ttf" LogicalName="fonts.Lexend-Bold.ttf" />
+    <!-- Noto Sans Arabic 2.013 (SIL OFL 1.1, see FONT-LICENSE.txt) -->
+    <EmbeddedResource Include="fonts\NotoSansArabic-Medium.ttf" LogicalName="fonts.NotoSansArabic-Medium.ttf" />
+    <EmbeddedResource Include="fonts\NotoSansArabic-Bold.ttf" LogicalName="fonts.NotoSansArabic-Bold.ttf" />
   </ItemGroup>
 </Project>

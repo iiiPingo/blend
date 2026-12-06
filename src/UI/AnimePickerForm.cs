@@ -150,6 +150,7 @@ namespace Blend
         public string Folder => folder;
         public new string Anchor { get; set; }   // the file the window was opened for, or null (decides the pick's scope and the ticks in a mixed folder)
         public string RenameFolder { get; private set; }   // the folder a rename or Undo is changing, for BeforeRename
+        public Func<string> PlayingPath { get; set; }      // optional: currently playing file path for clearer lock status
         public void UndoForTest() => UndoRename();
         public bool MessageFitsForTest => !message.AutoEllipsis && message.Height >= MessageHeight();
         public void SetScaleForTest(float newScale) => SetScale(newScale);
@@ -375,7 +376,7 @@ namespace Blend
                 "Rename episodes", MessageBoxButtons.OKCancel, s) != DialogResult.OK) return;
             RenameFolder = folder;
             BeforeRename?.Invoke();
-            try { EpisodeRename.Apply(rows, Moved, Paths.RenameUndo); }
+            try { EpisodeRename.Apply(rows, Moved, Paths.RenameUndo, PlayingPath?.Invoke()); }
             finally
             {
                 // the folder (or, in a mixed folder, the renamed files' title) is this anime now, whatever the filenames say
@@ -668,7 +669,7 @@ namespace Blend
                         int detailW = Math.Min(S(180), rowW * 35 / 100);
                         var nameR = new Rectangle(rr.X + S(12), rr.Y, Math.Max(0, rr.Width - detailW - S(18)), rr.Height);
                         var detR = new Rectangle(nameR.Right + S(6), rr.Y, Math.Max(0, detailW - S(6)), rr.Height);
-                        TextRenderer.DrawText(g, c.Name ?? "", fMain, nameR, Theme.Text, Ux.L);
+                        MixedText.Draw(g, c.Name ?? "", fMain, nameR, Theme.Text);
                         if (!string.IsNullOrEmpty(c.Detail))
                             TextRenderer.DrawText(g, c.Detail, fSub, detR, Theme.Sub, Ux.R);
                     }
@@ -855,8 +856,8 @@ namespace Blend
                         Color fg = r.Flag != RenameFlag.None || r.Result != null && !r.Done
                             ? (r.Flag == RenameFlag.Same ? Theme.Dim : Theme.Red)
                             : (r.Include ? Theme.Text : Theme.Dim);
-                        TextRenderer.DrawText(g, Path.GetFileName(r.OldPath) ?? "", fRow, new Rectangle(chkArea, y, c0 - S(6), rh), fg, Ux.L);
-                        TextRenderer.DrawText(g, r.NewPath != null ? Path.GetFileName(r.NewPath) : "", fRow, new Rectangle(chkArea + c0, y, c1 - S(6), rh), fg, Ux.L);
+                        MixedText.Draw(g, Path.GetFileName(r.OldPath) ?? "", fRow, new Rectangle(chkArea, y, c0 - S(6), rh), fg);
+                        MixedText.Draw(g, r.NewPath != null ? Path.GetFileName(r.NewPath) : "", fRow, new Rectangle(chkArea + c0, y, c1 - S(6), rh), fg);
                         TextRenderer.DrawText(g, r.Status ?? "", fRow, new Rectangle(chkArea + c0 + c1, y, c2 - S(6), rh), fg, Ux.L);
                     }
                     g.Restore(state);

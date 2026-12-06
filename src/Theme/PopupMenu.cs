@@ -675,7 +675,7 @@ namespace Blend
                 TextRenderer.DrawText(g, it.Detail, fSmall, new Rectangle(text.Right - dw, text.Y, dw, text.Height), Theme.Dim, Ux.R);
                 text.Width -= dw + S(6);
             }
-            TextRenderer.DrawText(g, it.Text ?? "", it.Selected ? fSel : fItem, text, it.Disabled ? Theme.Dim : it.Selected ? Theme.Accent : Theme.Text, Ux.L);
+            MixedText.Draw(g, it.Text ?? "", it.Selected ? fSel : fItem, text, it.Disabled ? Theme.Dim : it.Selected ? Theme.Accent : Theme.Text);
         }
 
         void StepButton(Graphics g, Rectangle r, string text, bool hot)

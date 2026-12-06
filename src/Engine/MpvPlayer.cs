@@ -17,6 +17,7 @@ namespace Blend
         readonly Thread events;
         volatile bool closing;
         int statePosted;
+        bool eofSignalled;
         public PlayState State { get; } = new PlayState();
         public event Action StateChanged, FileLoaded, PlaybackRestart, SeekCompleted, EndOfFile;
         public event Action<string> FileFailed;
@@ -135,6 +136,7 @@ namespace Blend
                     else if (id == LibMpv.EvFileLoaded)
                     {
                         // Populate path, duration, chapters, and tracks on the event thread so UI never blocks
+                        lock (State) eofSignalled = false;
                         Refresh();
                         Post(() => FileLoaded?.Invoke());
                     }
@@ -158,7 +160,12 @@ namespace Blend
                         if (data != IntPtr.Zero)
                         {
                             int reason = Marshal.ReadInt32(data, 0);
-                            if (reason == 0) Post(() => EndOfFile?.Invoke());
+                            if (reason == 0)
+                            {
+                                bool fire;
+                                lock (State) { fire = !eofSignalled; eofSignalled = true; }
+                                if (fire) Post(() => EndOfFile?.Invoke());
+                            }
                             else if (reason == 4)
                             {
                                 int err = Marshal.ReadInt32(data, 4);
@@ -186,6 +193,7 @@ namespace Blend
             if (id == Prop.Chapters) chapters = ReadChapters(n => LibMpv.GetProperty(ctx, n), out titles);
             else if (id == Prop.Tracks) tracks = ReadTracks(n => LibMpv.GetProperty(ctx, n));
             bool seekDone = false;
+            bool fireEof = false;
             lock (s)
                 switch (id)
                 {
@@ -196,7 +204,13 @@ namespace Blend
                     case Prop.Path: s.Path = has ? LibMpv.FromU8(Marshal.ReadIntPtr(v)) : null; break;
                     case Prop.Volume: if (has) s.Volume = Dbl(v); break;
                     case Prop.Mute: s.Muted = has && Marshal.ReadInt32(v) != 0; break;
-                    case Prop.Eof: s.Eof = has && Marshal.ReadInt32(v) != 0; break;
+                    case Prop.Eof:
+                        bool nowEof = has && Marshal.ReadInt32(v) != 0;
+                        // With keep-open=yes, libmpv sets eof-reached=yes instead of emitting MPV_EVENT_END_FILE.
+                        if (ShouldFireEof(s.Eof, nowEof, s.HasFile, eofSignalled)) { eofSignalled = true; fireEof = true; }
+                        else if (!nowEof) eofSignalled = false;
+                        s.Eof = nowEof;
+                        break;
                     case Prop.Idle: s.Idle = has && Marshal.ReadInt32(v) != 0; break;
                     case Prop.DW: s.VideoW = has ? (int)Marshal.ReadInt64(v) : 0; break;
                     case Prop.DH: s.VideoH = has ? (int)Marshal.ReadInt64(v) : 0; break;
@@ -213,7 +227,11 @@ namespace Blend
             // one post at a time: the UI reads the newest state when it runs
             if (Interlocked.Exchange(ref statePosted, 1) == 0)
                 Post(() => { Interlocked.Exchange(ref statePosted, 0); StateChanged?.Invoke(); });
+            if (fireEof) Post(() => EndOfFile?.Invoke());
         }
+
+        internal static bool ShouldFireEof(bool wasEof, bool nowEof, bool hasFile, bool alreadySignalled) =>
+            nowEof && !wasEof && hasFile && !alreadySignalled;
 
         // chapter times and names through plain property reads (pure over the reader, tested)
         public static List<double> ReadChapters(Func<string, string> get, out List<string> titles)

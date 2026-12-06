@@ -26,8 +26,29 @@ namespace Blend
         readonly ConcurrentDictionary<string, Image> mem = new ConcurrentDictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
         // one extraction per video at a time; the result says whether it was cancelled (and so is worth trying again)
         readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> inflight = new ConcurrentDictionary<string, TaskCompletionSource<bool>>(StringComparer.OrdinalIgnoreCase);
+        readonly ConcurrentDictionary<string, CancellationTokenSource> activeCts = new ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.OrdinalIgnoreCase);
         internal Func<string, double, CancellationToken, Task<byte[]>> ExtractOverride { get; set; }   // tests: no ffmpeg
         readonly SemaphoreSlim gate = new SemaphoreSlim(2);
+
+        // Cancels any in-flight thumbnail extraction touching `folder` and waits briefly for ffmpeg handles to close.
+        public void CancelFolder(string folder, int waitMs = 1500)
+        {
+            if (string.IsNullOrEmpty(folder)) return;
+            string normFolder = AnimeFolderStore.Norm(folder);
+            var waits = new List<Task>();
+            foreach (var kv in activeCts)
+            {
+                if (string.Equals(AnimeFolderStore.FolderOf(kv.Key), normFolder, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { kv.Value.Cancel(); } catch { }
+                    if (inflight.TryGetValue(kv.Key, out var tcs)) waits.Add(tcs.Task);
+                }
+            }
+            if (waits.Count > 0 && waitMs > 0)
+            {
+                try { Task.WaitAll(waits.ToArray(), waitMs); } catch { }
+            }
+        }
 
         public ThumbCache(Func<string> findFfmpeg, MediaProber prober, Func<CancellationToken, Task<string>> ensureFfmpeg = null)
         {
@@ -112,12 +133,17 @@ namespace Blend
                 if (!running.Task.Result) return (TryCached(videoPath), dur);
             }
 
+            CancellationTokenSource linked = null;
+            CancellationToken token = ct;
             try
             {
-                await gate.WaitAsync(ct).ConfigureAwait(false);
+                linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                token = linked.Token;
+                activeCts[videoPath] = linked;
+                await gate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    if (ct.IsCancellationRequested) return (null, dur);
+                    if (token.IsCancellationRequested) return (null, dur);
                     string png = CachePathFor(videoPath);
                     if (!File.Exists(png))
                     {
@@ -126,18 +152,18 @@ namespace Blend
                         {
                             string ffmpeg = findFfmpeg?.Invoke();
                             if ((string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) && ensureFfmpeg != null)
-                                try { ffmpeg = await ensureFfmpeg(ct).ConfigureAwait(false); } catch { ffmpeg = null; }
+                                try { ffmpeg = await ensureFfmpeg(token).ConfigureAwait(false); } catch { ffmpeg = null; }
                             if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return (null, dur);
-                            var color = await Task.Run(() => SeekThumbCache.ProbeColorKind(ffmpeg, videoPath, ct), ct).ConfigureAwait(false);
-                            extract = (path, at, token) => Task.Run(() => SeekThumbCache.ExtractFramePng(ffmpeg, path, at, color, token), token);
+                            var color = await Task.Run(() => SeekThumbCache.ProbeColorKind(ffmpeg, videoPath, token), token).ConfigureAwait(false);
+                            extract = (path, at, tk) => Task.Run(() => SeekThumbCache.ExtractFramePng(ffmpeg, path, at, color, tk), tk);
                         }
                         Directory.CreateDirectory(CacheDir);
                         byte[] bytes = null;
                         // a damaged spot or a half-downloaded file can fail at one point and decode at an earlier one
                         foreach (double seek in SeekPoints(dur))
                         {
-                            bytes = await extract(videoPath, seek, ct).ConfigureAwait(false);
-                            if (bytes != null || ct.IsCancellationRequested) break;
+                            bytes = await extract(videoPath, seek, token).ConfigureAwait(false);
+                            if (bytes != null || token.IsCancellationRequested) break;
                         }
                         if (bytes != null && SeekThumbCache.IsValidPngBytes(bytes))
                         {
@@ -163,8 +189,10 @@ namespace Blend
             catch { }
             finally
             {
+                activeCts.TryRemove(videoPath, out _);
                 inflight.TryRemove(videoPath, out _);
-                mine.TrySetResult(ct.IsCancellationRequested);
+                mine.TrySetResult(token.IsCancellationRequested);
+                try { linked?.Dispose(); } catch { }
             }
             return (null, dur);
         }
@@ -336,6 +364,32 @@ namespace Blend
         int readyCount;
         readonly Dictionary<int, string> readyPaths = new Dictionary<int, string>();
         readonly Dictionary<int, Image> loaded = new Dictionary<int, Image>();
+        readonly ManualResetEventSlim idle = new ManualResetEventSlim(true);
+        CancellationTokenSource activePrepareCts;
+        string activePreparePath;
+
+        public void CancelFolder(string folder, int waitMs = 1500)
+        {
+            if (string.IsNullOrEmpty(folder)) return;
+            string normFolder = AnimeFolderStore.Norm(folder);
+            CancellationTokenSource cts = null;
+            bool match = false;
+            lock (gate)
+            {
+                if (!string.IsNullOrEmpty(activePreparePath) &&
+                    string.Equals(AnimeFolderStore.FolderOf(activePreparePath), normFolder, StringComparison.OrdinalIgnoreCase))
+                {
+                    match = true;
+                    cts = activePrepareCts;
+                }
+            }
+            if (!match) return;
+            try { cts?.Cancel(); } catch { }
+            if (waitMs > 0)
+            {
+                try { idle.Wait(waitMs); } catch { }
+            }
+        }
 
         public SeekThumbCache(Func<string> findFfmpeg, Func<CancellationToken, Task<string>> ensureFfmpeg = null)
         {
@@ -440,7 +494,7 @@ namespace Blend
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 };
                 using (var p = Process.Start(psi))
-                using (ct.Register(() => { try { if (!p.HasExited) p.Kill(); } catch { } }))
+                using (ct.Register(() => { try { if (!p.HasExited) { p.Kill(); p.WaitForExit(300); } } catch { } }))
                 {
                     string output = p.StandardOutput.ReadToEnd();
                     p.StandardError.ReadToEndAsync();
@@ -460,7 +514,7 @@ namespace Blend
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 };
                 using (var p = Process.Start(psi))
-                using (ct.Register(() => { try { if (!p.HasExited) p.Kill(); } catch { } }))
+                using (ct.Register(() => { try { if (!p.HasExited) { p.Kill(); p.WaitForExit(300); } } catch { } }))
                 {
                     try { p.PriorityClass = ProcessPriorityClass.Idle; }
                     catch { try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { } }
@@ -563,10 +617,20 @@ namespace Blend
             double interval = IntervalFor(duration);
             int total = Math.Max(1, Math.Min(MaxFrames, (int)Math.Ceiling(duration / interval)));
 
+            CancellationTokenSource linked = null;
             try
             {
-                var color = await Task.Run(() => ProbeColorKind(ffmpeg, videoPath, ct), ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested) return false;
+                linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var token = linked.Token;
+                lock (gate)
+                {
+                    activePreparePath = videoPath;
+                    activePrepareCts = linked;
+                    idle.Reset();
+                }
+
+                var color = await Task.Run(() => ProbeColorKind(ffmpeg, videoPath, token), token).ConfigureAwait(false);
+                if (token.IsCancellationRequested) return false;
 
                 Directory.CreateDirectory(dir);
                 lock (gate)
@@ -583,13 +647,13 @@ namespace Blend
                 int consecutiveFailures = 0;
                 for (int i = 0; i < total; i++)
                 {
-                    if (ct.IsCancellationRequested) return false;
+                    if (token.IsCancellationRequested) return false;
                     double sec = Math.Min(Math.Max(0, duration - 1), i * interval);
                     string dst = Path.Combine(dir, "f" + (i + 1).ToString("0000", CultureInfo.InvariantCulture) + ".png");
                     if (!File.Exists(dst))
                     {
-                        byte[] png = await Task.Run(() => ExtractFramePng(ffmpeg, videoPath, sec, color, ct), ct).ConfigureAwait(false);
-                        if (ct.IsCancellationRequested) return false;
+                        byte[] png = await Task.Run(() => ExtractFramePng(ffmpeg, videoPath, sec, color, token), token).ConfigureAwait(false);
+                        if (token.IsCancellationRequested) return false;
                         if (png != null)
                         {
                             consecutiveFailures = 0;
@@ -622,10 +686,10 @@ namespace Blend
                     }
 
                     // Gentle yield between frames so 4K playback stays silky smooth
-                    await Task.Delay(50, ct).ConfigureAwait(false);
+                    await Task.Delay(50, token).ConfigureAwait(false);
                 }
 
-                if (okCount > 0 && !ct.IsCancellationRequested)
+                if (okCount > 0 && !token.IsCancellationRequested)
                 {
                     try { File.WriteAllText(done, interval.ToString("0.##", CultureInfo.InvariantCulture)); } catch { }
                     return true;
@@ -633,6 +697,19 @@ namespace Blend
             }
             catch (OperationCanceledException) { }
             catch { }
+            finally
+            {
+                lock (gate)
+                {
+                    if (activePrepareCts == linked)
+                    {
+                        activePrepareCts = null;
+                        activePreparePath = null;
+                        idle.Set();
+                    }
+                }
+                try { linked?.Dispose(); } catch { }
+            }
             return false;
         }
 
