@@ -295,6 +295,25 @@ namespace Blend
                     streamCard.BadgeActive = IsTorrReady;
                     yield return streamCard;
 
+                    var libCard = Card("Linked library folders",
+                        Note(() => "Link extra folders (such as OneDrive or another drive) to browse them alongside your Downloads folder. New downloads still save to Downloads folder.", "libfolders:note"),
+                        Buttons(Btn("libfolders:add", "Add folder", true)));
+                    if (st.LibraryFolders != null && st.LibraryFolders.Count > 0)
+                    {
+                        for (int i = 0; i < st.LibraryFolders.Count; i++)
+                        {
+                            int idx = i;
+                            string folderPath = st.LibraryFolders[idx];
+                            libCard.Rows.Add(Note(() => folderPath, "libfolders:item:" + idx.ToString(CultureInfo.InvariantCulture), true));
+                            libCard.Rows.Add(Buttons(Btn("libfolders:remove:" + idx.ToString(CultureInfo.InvariantCulture), "Remove")));
+                        }
+                    }
+                    else
+                    {
+                        libCard.Rows.Add(Note(() => "No extra folders linked yet.", "libfolders:empty"));
+                    }
+                    yield return libCard;
+
                     var rssCard = Card("RSS feeds",
                         Input("rss:name", "Feed name", () => rssDraftName, v => { rssDraftName = (v ?? "").Trim(); },
                             "Optional label (defaults to the site host)."),
@@ -572,7 +591,10 @@ namespace Blend
             ["fm:add"] = "fix matches folder anime identify",
             ["streaming"] = "torrent stream streaming rss feed search magnet stremio p2p experimental movies series debrid addon",
             ["streamcache"] = "torrent stream streaming cache ram memory buffer stremio",
-            ["streamdownloaddir"] = "download downloads save folder directory path stream streaming torrent",
+            ["streamdownloaddir"] = "download downloads save folder directory path stream streaming torrent library onedrive cloud",
+            ["libfolders:add"] = "library linked onedrive cloud folder folders downloads extra drive add",
+            ["libfolders:note"] = "library linked onedrive cloud folder folders downloads extra drive",
+            ["libfolders:empty"] = "library linked onedrive cloud folder folders downloads extra drive",
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
             ["rss:name"] = "torrent stream streaming rss feed name source search magnet",
             ["rss:url"] = "torrent stream streaming rss feed url source search magnet",

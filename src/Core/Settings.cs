@@ -139,10 +139,71 @@ namespace Blend
         public static readonly int[] StreamCachePresets = { 64, 128, 256, 512, 1024, 2048, 5120 };
         public int StreamCacheMb = DefaultStreamCacheMb; // streamcache=64..5120 (MB): TorrServer RAM cache size
         public string StreamDownloadDir = "";            // streamdownloaddir: empty = %USERPROFILE%\Downloads\Blend
+        public List<string> LibraryFolders = new List<string>(); // libraryfolders: extra linked folders shown in Downloads tab
         public static string DefaultStreamDownloadDir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Blend");
         public string EffectiveStreamDownloadDir =>
             !string.IsNullOrWhiteSpace(StreamDownloadDir) ? StreamDownloadDir.Trim() : DefaultStreamDownloadDir;
+
+        public static string NormalizeLibraryFolderPath(string raw)
+        {
+            string s = (raw ?? "").Trim().Trim('"').Trim();
+            if (s.Length == 0) return "";
+            if (s.Length > 3) s = s.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return s;
+        }
+
+        public static List<string> ParseLibraryFolders(string raw)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(raw)) return list;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in raw.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string decoded;
+                try { decoded = Uri.UnescapeDataString(part.Trim()); }
+                catch { decoded = part.Trim(); }
+                string norm = NormalizeLibraryFolderPath(decoded);
+                if (norm.Length > 0 && seen.Add(norm))
+                    list.Add(norm);
+            }
+            return list;
+        }
+
+        public static string SerializeLibraryFolders(IEnumerable<string> folders)
+        {
+            if (folders == null) return "";
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clean = new List<string>();
+            foreach (var f in folders)
+            {
+                string norm = NormalizeLibraryFolderPath(f);
+                if (norm.Length > 0 && seen.Add(norm))
+                    clean.Add(Uri.EscapeDataString(norm));
+            }
+            return string.Join("|", clean);
+        }
+
+        public bool AddLibraryFolder(string path)
+        {
+            string norm = NormalizeLibraryFolderPath(path);
+            if (norm.Length == 0) return false;
+            if (string.Equals(norm, NormalizeLibraryFolderPath(EffectiveStreamDownloadDir), StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (LibraryFolders == null) LibraryFolders = new List<string>();
+            if (LibraryFolders.Any(x => string.Equals(NormalizeLibraryFolderPath(x), norm, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            LibraryFolders.Add(norm);
+            return true;
+        }
+
+        public bool RemoveLibraryFolder(string path)
+        {
+            if (LibraryFolders == null || LibraryFolders.Count == 0) return false;
+            string norm = NormalizeLibraryFolderPath(path);
+            int removed = LibraryFolders.RemoveAll(x => string.Equals(NormalizeLibraryFolderPath(x), norm, StringComparison.OrdinalIgnoreCase));
+            return removed > 0;
+        }
 
         public static int ClampStreamCacheMb(int mb) => Math.Max(MinStreamCacheMb, Math.Min(MaxStreamCacheMb, mb));
 
@@ -184,6 +245,7 @@ namespace Blend
             string deb = (DebridProvider ?? "").Trim().ToLowerInvariant();
             DebridProvider = (deb == "torbox" || deb == "realdebrid") ? deb : "none";
             if (RssFeeds == null) RssFeeds = new List<RssFeedSource>();
+            if (LibraryFolders == null) LibraryFolders = new List<string>();
             string prov = (OnlineSubProvider ?? "").Trim().ToLowerInvariant();
             OnlineSubProvider = (prov == "subdl" || prov == "subsource" || prov == "opensubtitles") ? prov : "opensubtitles";
             string lang = (OnlineSubLang ?? "").Trim().ToLowerInvariant();
@@ -306,6 +368,7 @@ namespace Blend
                         case "stremioaddons": s.StremioAddons = ParseStremioAddons(v); break;
                         case "streamcache": if (int.TryParse(v, out int sc)) s.StreamCacheMb = sc; break;
                         case "streamdownloaddir": s.StreamDownloadDir = v; break;
+                        case "libraryfolders": s.LibraryFolders = ParseLibraryFolders(v); break;
                         case "streamwindow": s.StreamWindow = Rect(v); break;
                         case "subsourceapikey": s.SubSourceApiKey = v; break;
                         case "subdlapikey": s.SubDlApiKey = v; break;
@@ -553,6 +616,8 @@ namespace Blend
             if (!string.IsNullOrEmpty(trackersJoined)) m["streamtrackers"] = trackersJoined;
             if (!string.IsNullOrWhiteSpace(DebridApiKey)) m["debridapikey"] = DebridApiKey.Trim();
             if (!string.IsNullOrWhiteSpace(StreamDownloadDir)) m["streamdownloaddir"] = StreamDownloadDir.Trim();
+            string libJoined = SerializeLibraryFolders(LibraryFolders);
+            if (!string.IsNullOrEmpty(libJoined)) m["libraryfolders"] = libJoined;
             string addonsJoined = SerializeStremioAddons(StremioAddons);
             if (!string.IsNullOrEmpty(addonsJoined)) m["stremioaddons"] = addonsJoined;
             if (Math.Abs(HideDelay - DefaultHideDelay) > 1e-9) m["barhide"] = HideDelay.ToString("0.###", CultureInfo.InvariantCulture);
@@ -575,7 +640,7 @@ namespace Blend
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "libraryfolders", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

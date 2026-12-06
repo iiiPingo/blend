@@ -382,6 +382,22 @@ namespace Blend
                     });
                 }
             }
+            else if (key == "libfolders:add")
+            {
+                string start = !string.IsNullOrWhiteSpace(st.LastFolder) ? st.LastFolder : st.EffectiveStreamDownloadDir;
+                string picked = FolderPicker.Pick(this, "Link a library folder", start);
+                if (!string.IsNullOrWhiteSpace(picked) && st.AddLibraryFolder(picked))
+                    Applied();
+            }
+            else if (key.StartsWith("libfolders:remove:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(key.Substring("libfolders:remove:".Length), out int idx) &&
+                    st.LibraryFolders != null && idx >= 0 && idx < st.LibraryFolders.Count)
+                {
+                    st.LibraryFolders.RemoveAt(idx);
+                    Applied();
+                }
+            }
             else if (key == "streaming:remove")
             {
                 if (IsTorrReady())

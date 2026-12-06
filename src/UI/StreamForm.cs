@@ -1445,7 +1445,7 @@ namespace Blend
                 dlThumbInFlight.Clear();
 
                 dlActive = f.downloadManager != null ? f.downloadManager.GetActiveItems() : new List<DownloadItem>();
-                var scan = DownloadsLibrary.ScanFolderReadOnly(f.st.EffectiveStreamDownloadDir, dlNav.Segments);
+                var scan = DownloadsLibrary.ScanWithLinkedFolders(f.st.EffectiveStreamDownloadDir, f.st.LibraryFolders, dlNav);
                 dlFolderExists = scan.Exists;
                 dlItems = scan.Items;
                 sc.JumpTo(0);
@@ -1461,7 +1461,7 @@ namespace Blend
                 for (int i = start; i <= end; i++)
                 {
                     var it = dlItems[i];
-                    if (it.IsFolder || string.IsNullOrWhiteSpace(it.FullPath)) continue;
+                    if (it.IsFolder || it.IsCloudOnly || string.IsNullOrWhiteSpace(it.FullPath)) continue;
                     if (f.thumbCache.TryCached(it.FullPath) != null) continue;
                     if (!dlThumbInFlight.Add(it.FullPath)) continue;
                     if (dlThumbCts == null) dlThumbCts = new CancellationTokenSource();
@@ -1487,8 +1487,7 @@ namespace Blend
             void OpenDownloadsFolderInExplorer()
             {
                 string root = f.st.EffectiveStreamDownloadDir;
-                string target = root;
-                if (!dlNav.IsRoot) target = Path.Combine(root, dlNav.CurrentRelativePath);
+                string target = dlNav.CurrentTargetDirectory(root);
                 if (!Directory.Exists(target)) target = Directory.Exists(root) ? root : Path.GetDirectoryName(root);
                 if (string.IsNullOrWhiteSpace(target) || !Directory.Exists(target))
                 {
@@ -1501,6 +1500,14 @@ namespace Blend
             void OpenDownloadItem(DownloadLibraryItem item)
             {
                 if (item == null) return;
+                if (item.IsLinkedRoot)
+                {
+                    dlNav.PushLinkedRoot(item.LinkedRootPath, item.Name);
+                    viewT = 0f;
+                    Motion.To(this, "view", 0f, 1f, 170, v => { viewT = v; Invalidate(); }, Motion.EaseOut);
+                    RefreshDownloadsView();
+                    return;
+                }
                 if (item.IsFolder)
                 {
                     dlNav.Push(item.Name);
@@ -1580,22 +1587,36 @@ namespace Blend
                         },
                     },
                     PopupItem.Line(),
-                    new PopupItem
-                    {
-                        Text = "Delete",
-                        Click = () =>
+                    item.IsLinkedRoot
+                        ? new PopupItem
                         {
-                            string msg = item.IsFolder
-                                ? "Move folder \"" + item.Name + "\" to the Recycle Bin?"
-                                : "Move \"" + item.Name + "\" to the Recycle Bin?";
-                            if (BlendDialog.Show(f, msg, "Delete download", MessageBoxButtons.YesNo, s) != DialogResult.Yes)
-                                return;
-                            if (DownloadsLibrary.MoveToRecycleBin(item.FullPath))
-                                RefreshDownloadsView();
-                            else
-                                ShowInlineToast("Could not move item to Recycle Bin");
+                            Text = "Unlink folder",
+                            Click = () =>
+                            {
+                                if (f.st.RemoveLibraryFolder(item.LinkedRootPath))
+                                {
+                                    f.st.Save();
+                                    RefreshDownloadsView();
+                                    ShowInlineToast("Folder unlinked");
+                                }
+                            },
+                        }
+                        : new PopupItem
+                        {
+                            Text = "Delete",
+                            Click = () =>
+                            {
+                                string msg = item.IsFolder
+                                    ? "Move folder \"" + item.Name + "\" to the Recycle Bin?"
+                                    : "Move \"" + item.Name + "\" to the Recycle Bin?";
+                                if (BlendDialog.Show(f, msg, "Delete download", MessageBoxButtons.YesNo, s) != DialogResult.Yes)
+                                    return;
+                                if (DownloadsLibrary.MoveToRecycleBin(item.FullPath))
+                                    RefreshDownloadsView();
+                                else
+                                    ShowInlineToast("Could not move item to Recycle Bin");
+                            },
                         },
-                    },
                 };
                 new PopupMenu(s, rows, 6, S(186)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "dlctx");
             }
@@ -3487,6 +3508,17 @@ namespace Blend
                     using (var fIcon = Theme.Icons(18f, s))
                         Theme.Glyph(g, Theme.GOpen, fIcon, mainThumb, hover ? Theme.Accent : Theme.Sub);
 
+                    if (item.IsLinkedRoot)
+                    {
+                        string tag = item.IsCloudOnly ? "Cloud" : "Linked";
+                        int tw = MeasureSingleWidth(tag, fBadge) + S(12);
+                        var tR = new Rectangle(mainThumb.X + S(6), mainThumb.Y + S(6), tw, S(19));
+                        Theme.Fill(g, tR, Color.FromArgb(204, 14, 14, 18), S(5));
+                        Theme.Stroke(g, new RectangleF(tR.X + 0.5f, tR.Y + 0.5f, tR.Width - 1, tR.Height - 1),
+                            item.IsCloudOnly ? Color.FromArgb(145, Theme.Accent) : Color.FromArgb(64, 255, 255, 255), S(5), 1f);
+                        TextRenderer.DrawText(g, tag, fBadge, tR, item.IsCloudOnly ? Theme.Accent : Theme.Sub, Ux.C);
+                    }
+
                     string epBadge = item.EpisodeCount == 1 ? "1 ep" : item.EpisodeCount.ToString(CultureInfo.InvariantCulture) + " eps";
                     int bw = MeasureSingleWidth(epBadge, fBadge) + S(12);
                     var bR = new Rectangle(mainThumb.Right - S(6) - bw, mainThumb.Bottom - S(6) - S(19), bw, S(19));
@@ -3495,7 +3527,7 @@ namespace Blend
                 }
                 else
                 {
-                    var thumbImg = f.thumbCache?.TryCached(item.FullPath);
+                    var thumbImg = item.IsCloudOnly ? null : f.thumbCache?.TryCached(item.FullPath);
                     var stClip = g.Save();
                     using (var clipPath = Theme.Round(thumbR, S(7)))
                     {
@@ -3516,6 +3548,16 @@ namespace Blend
 
                     Theme.Stroke(g, new RectangleF(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1, thumbR.Height - 1),
                         hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(7), Math.Max(1, s));
+
+                    if (item.IsCloudOnly)
+                    {
+                        int cw = MeasureSingleWidth("Cloud", fBadge) + S(12);
+                        var cR = new Rectangle(thumbR.Right - S(6) - cw, thumbR.Y + S(6), cw, S(19));
+                        Theme.Fill(g, cR, Color.FromArgb(204, 14, 14, 18), S(5));
+                        Theme.Stroke(g, new RectangleF(cR.X + 0.5f, cR.Y + 0.5f, cR.Width - 1, cR.Height - 1),
+                            Color.FromArgb(145, Theme.Accent), S(5), 1f);
+                        TextRenderer.DrawText(g, "Cloud", fBadge, cR, Theme.Accent, Ux.C);
+                    }
 
                     if (thumbImg == null || hover)
                     {

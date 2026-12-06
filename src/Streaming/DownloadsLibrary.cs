@@ -7,14 +7,28 @@ using System.Runtime.InteropServices;
 
 namespace Blend
 {
-    // Pure breadcrumb path navigation helper for the Downloads library view.
+    // Pure breadcrumb path navigation helper for the Downloads library view (root + linked extra folders).
     sealed class DownloadsNav
     {
         readonly List<string> segments = new List<string>();
 
+        public string ActiveLinkedRootPath { get; private set; }
+        public string ActiveLinkedRootLabel { get; private set; }
+        public bool IsInLinkedRoot => !string.IsNullOrEmpty(ActiveLinkedRootPath);
         public IReadOnlyList<string> Segments => segments;
-        public bool IsRoot => segments.Count == 0;
+        public bool IsRoot => !IsInLinkedRoot && segments.Count == 0;
         public string CurrentRelativePath => string.Join(Path.DirectorySeparatorChar.ToString(), segments);
+
+        public void PushLinkedRoot(string rootPath, string displayLabel)
+        {
+            string norm = Settings.NormalizeLibraryFolderPath(rootPath);
+            if (norm.Length == 0) return;
+            segments.Clear();
+            ActiveLinkedRootPath = norm;
+            ActiveLinkedRootLabel = !string.IsNullOrWhiteSpace(displayLabel)
+                ? displayLabel.Trim()
+                : DownloadsLibrary.DisplayNameForLinkedFolder(norm);
+        }
 
         public void Push(string folderName)
         {
@@ -24,12 +38,24 @@ namespace Blend
             segments.Add(clean);
         }
 
-        // -1 navigates to root ("Downloads"); 0..Segments.Count-1 trims deeper segments.
+        // -1 navigates to root ("Downloads"); 0..N trims deeper segments (accounting for active linked root at 0).
         public void NavigateTo(int segmentIndex)
         {
             if (segmentIndex < 0)
             {
-                segments.Clear();
+                Reset();
+                return;
+            }
+            if (IsInLinkedRoot)
+            {
+                if (segmentIndex == 0)
+                {
+                    segments.Clear();
+                    return;
+                }
+                int keepSub = segmentIndex;
+                if (keepSub < segments.Count)
+                    segments.RemoveRange(keepSub, segments.Count - keepSub);
                 return;
             }
             int keep = segmentIndex + 1;
@@ -39,18 +65,43 @@ namespace Blend
 
         public bool GoBack()
         {
-            if (segments.Count == 0) return false;
-            segments.RemoveAt(segments.Count - 1);
-            return true;
+            if (segments.Count > 0)
+            {
+                segments.RemoveAt(segments.Count - 1);
+                return true;
+            }
+            if (IsInLinkedRoot)
+            {
+                ActiveLinkedRootPath = null;
+                ActiveLinkedRootLabel = null;
+                return true;
+            }
+            return false;
         }
 
-        public void Reset() => segments.Clear();
+        public void Reset()
+        {
+            ActiveLinkedRootPath = null;
+            ActiveLinkedRootLabel = null;
+            segments.Clear();
+        }
 
         public List<string> BreadcrumbLabels()
         {
-            var labels = new List<string>(segments.Count + 1) { "Downloads" };
+            var labels = new List<string>(segments.Count + (IsInLinkedRoot ? 2 : 1)) { "Downloads" };
+            if (IsInLinkedRoot) labels.Add(ActiveLinkedRootLabel);
             labels.AddRange(segments);
             return labels;
+        }
+
+        public string CurrentTargetDirectory(string downloadsRoot)
+        {
+            string baseDir = IsInLinkedRoot ? ActiveLinkedRootPath : (downloadsRoot ?? "");
+            if (string.IsNullOrWhiteSpace(baseDir)) return "";
+            string target = baseDir;
+            for (int i = 0; i < segments.Count; i++)
+                target = Path.Combine(target, segments[i]);
+            return target;
         }
     }
 
@@ -59,15 +110,54 @@ namespace Blend
         public string Name;
         public string FullPath;
         public bool IsFolder;
+        public bool IsLinkedRoot;
+        public string LinkedRootPath;
+        public bool IsCloudOnly;
         public int EpisodeCount;
         public long SizeBytes;
         public string Subtitle;
         public string FirstVideoPath;
     }
 
-    // Read-only Downloads folder scanner + safe Windows Recycle Bin delete helper.
+    // Read-only Downloads + linked library folder scanner with OneDrive Files On-Demand safety
+    // and safe Windows Recycle Bin delete helper.
     static class DownloadsLibrary
     {
+        public const uint FileAttributeRecallOnOpen = 0x00040000;
+        public const uint FileAttributeRecallOnDataAccess = 0x00400000;
+        public const uint FileAttributeOffline = 0x00001000;
+
+        public static bool IsCloudOnlyAttributes(FileAttributes attributes)
+        {
+            uint raw = (uint)attributes;
+            return (raw & (FileAttributeRecallOnDataAccess | FileAttributeRecallOnOpen | FileAttributeOffline)) != 0;
+        }
+
+        // Metadata-only check (GetFileAttributes): never opens file contents or hydrates OneDrive placeholders.
+        public static bool IsCloudOnlyFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try { return IsCloudOnlyAttributes(File.GetAttributes(path)); }
+            catch { return false; }
+        }
+
+        public static bool LooksLikeCloudFolder(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string norm = path.Replace('/', '\\');
+            if (norm.IndexOf("\\OneDrive", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            try { return IsCloudOnlyAttributes(File.GetAttributes(path)); }
+            catch { return false; }
+        }
+
+        public static string DisplayNameForLinkedFolder(string path)
+        {
+            string norm = Settings.NormalizeLibraryFolderPath(path);
+            if (norm.Length == 0) return "Folder";
+            string leaf = Path.GetFileName(norm.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            return !string.IsNullOrWhiteSpace(leaf) ? leaf : norm;
+        }
+
         public static string FormatSize(long bytes)
         {
             if (bytes <= 0) return "";
@@ -84,6 +174,88 @@ namespace Blend
             if (string.IsNullOrWhiteSpace(path)) return false;
             if (path.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) return false;
             return FolderList.IsVideo(path);
+        }
+
+        public static (bool Exists, List<DownloadLibraryItem> Items) ScanWithLinkedFolders(
+            string downloadsRoot, IEnumerable<string> linkedFolders, DownloadsNav nav)
+        {
+            if (nav != null && nav.IsInLinkedRoot)
+                return ScanFolderReadOnly(nav.ActiveLinkedRootPath, nav.Segments);
+
+            if (nav != null && !nav.IsRoot)
+                return ScanFolderReadOnly(downloadsRoot, nav.Segments);
+
+            var baseScan = ScanFolderReadOnly(downloadsRoot, null);
+            var folders = baseScan.Items.Where(x => x.IsFolder).ToList();
+            var files = baseScan.Items.Where(x => !x.IsFolder).ToList();
+            bool anyExists = baseScan.Exists;
+
+            if (linkedFolders != null)
+            {
+                string normDl = Settings.NormalizeLibraryFolderPath(downloadsRoot);
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (normDl.Length > 0) seen.Add(normDl);
+
+                foreach (string rawDir in linkedFolders)
+                {
+                    string dir = Settings.NormalizeLibraryFolderPath(rawDir);
+                    if (dir.Length == 0 || !seen.Add(dir)) continue;
+                    if (!Directory.Exists(dir)) continue;
+                    anyExists = true;
+
+                    var stats = CountVideosMetadataOnly(dir);
+                    string countStr = stats.Count == 1 ? "1 episode" : stats.Count.ToString(CultureInfo.InvariantCulture) + " episodes";
+                    string sizeStr = FormatSize(stats.TotalBytes);
+                    folders.Add(new DownloadLibraryItem
+                    {
+                        Name = DisplayNameForLinkedFolder(dir),
+                        FullPath = dir,
+                        IsFolder = true,
+                        IsLinkedRoot = true,
+                        LinkedRootPath = dir,
+                        IsCloudOnly = stats.HasCloudOnly || LooksLikeCloudFolder(dir),
+                        EpisodeCount = stats.Count,
+                        SizeBytes = stats.TotalBytes,
+                        FirstVideoPath = stats.FirstVideo,
+                        Subtitle = sizeStr.Length > 0 ? countStr + " · " + sizeStr : countStr,
+                    });
+                }
+            }
+
+            var combined = new List<DownloadLibraryItem>(folders.Count + files.Count);
+            combined.AddRange(folders);
+            combined.AddRange(files);
+            return (anyExists, combined);
+        }
+
+        static (int Count, long TotalBytes, string FirstVideo, bool HasCloudOnly) CountVideosMetadataOnly(string dir)
+        {
+            int vidCount = 0;
+            long totalBytes = 0;
+            string firstVideo = null;
+            bool hasCloud = false;
+            try
+            {
+                var vids = Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
+                    .Where(IsCompletedVideoFile)
+                    .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                vidCount = vids.Count;
+                if (vidCount > 0) firstVideo = vids[0];
+                for (int i = 0; i < vids.Count; i++)
+                {
+                    try
+                    {
+                        var fi = new FileInfo(vids[i]);
+                        totalBytes += fi.Length;
+                        if (!hasCloud && IsCloudOnlyAttributes(fi.Attributes))
+                            hasCloud = true;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return (vidCount, totalBytes, firstVideo, hasCloud);
         }
 
         public static (bool Exists, List<DownloadLibraryItem> Items) ScanFolderReadOnly(string rootDir, IReadOnlyList<string> segments)
@@ -115,37 +287,21 @@ namespace Blend
 
                 foreach (string dir in Directory.GetDirectories(fullTarget).OrderBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase))
                 {
-                    int vidCount = 0;
-                    long totalBytes = 0;
-                    string firstVideo = null;
-                    try
-                    {
-                        var vids = Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
-                            .Where(IsCompletedVideoFile)
-                            .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
-                            .ToList();
-                        vidCount = vids.Count;
-                        if (vidCount > 0) firstVideo = vids[0];
-                        for (int i = 0; i < vids.Count; i++)
-                        {
-                            try { totalBytes += new FileInfo(vids[i]).Length; } catch { }
-                        }
-                    }
-                    catch { }
-
+                    var stats = CountVideosMetadataOnly(dir);
                     // Skip empty subfolders that only contain in-progress .part files
-                    if (vidCount == 0) continue;
+                    if (stats.Count == 0) continue;
 
-                    string countStr = vidCount == 1 ? "1 episode" : vidCount.ToString(CultureInfo.InvariantCulture) + " episodes";
-                    string sizeStr = FormatSize(totalBytes);
+                    string countStr = stats.Count == 1 ? "1 episode" : stats.Count.ToString(CultureInfo.InvariantCulture) + " episodes";
+                    string sizeStr = FormatSize(stats.TotalBytes);
                     items.Add(new DownloadLibraryItem
                     {
                         Name = Path.GetFileName(dir),
                         FullPath = dir,
                         IsFolder = true,
-                        EpisodeCount = vidCount,
-                        SizeBytes = totalBytes,
-                        FirstVideoPath = firstVideo,
+                        IsCloudOnly = stats.HasCloudOnly || LooksLikeCloudFolder(dir),
+                        EpisodeCount = stats.Count,
+                        SizeBytes = stats.TotalBytes,
+                        FirstVideoPath = stats.FirstVideo,
                         Subtitle = sizeStr.Length > 0 ? countStr + " · " + sizeStr : countStr,
                     });
                 }
@@ -155,12 +311,20 @@ namespace Blend
                     .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase))
                 {
                     long len = 0;
-                    try { len = new FileInfo(file).Length; } catch { }
+                    bool cloudOnly = false;
+                    try
+                    {
+                        var fi = new FileInfo(file);
+                        len = fi.Length;
+                        cloudOnly = IsCloudOnlyAttributes(fi.Attributes);
+                    }
+                    catch { }
                     items.Add(new DownloadLibraryItem
                     {
                         Name = Path.GetFileNameWithoutExtension(file),
                         FullPath = file,
                         IsFolder = false,
+                        IsCloudOnly = cloudOnly,
                         SizeBytes = len,
                         FirstVideoPath = file,
                         Subtitle = FormatSize(len),

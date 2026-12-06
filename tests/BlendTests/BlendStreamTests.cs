@@ -118,6 +118,7 @@ namespace Blend
             TrackerListAndDownloads_();
             Stage3B_();
             Stage3C_();
+            LinkedLibraryFolders_();
             // 1. Settings defaults: Streaming is OFF by default, cache defaults to 256 MB
             var defSt = new Settings();
             Ok(!defSt.Streaming, "streaming is OFF by default");
@@ -1799,6 +1800,108 @@ namespace Blend
                     tb.ClearDownloadState();
                     Ok(tb.DownloadPillRect.IsEmpty && !tb.Hits.ContainsKey("dl:pill"), "ClearDownloadState hides dl:pill cleanly");
                 }
+            }
+        }
+
+        static void LinkedLibraryFolders_()
+        {
+            // 1. LibraryFolders settings.ini persistence, normalization, deduplication, and Remove
+            string dlDir = Path.Combine(sandbox, "LibTestDownloads");
+            string linkedA = Path.Combine(sandbox, "OneDrive", "Anime Vault");
+            string linkedB = Path.Combine(sandbox, "ExtraDrive", "Shows");
+            Directory.CreateDirectory(dlDir);
+            Directory.CreateDirectory(Path.Combine(linkedA, "Season 1"));
+            Directory.CreateDirectory(linkedB);
+            File.WriteAllBytes(Path.Combine(dlDir, "LocalMovie.mkv"), new byte[4096]);
+            File.WriteAllBytes(Path.Combine(linkedA, "Season 1", "Ep 01.mkv"), new byte[2048]);
+            File.WriteAllBytes(Path.Combine(linkedA, "Season 1", "Ep 02.mkv"), new byte[3072]);
+            File.WriteAllBytes(Path.Combine(linkedB, "OVA.mp4"), new byte[1024]);
+
+            string iniPath = Path.Combine(sandbox, "libfolders-settings.ini");
+            var st1 = new Settings { StreamDownloadDir = dlDir };
+            Ok(!st1.AddLibraryFolder(dlDir), "AddLibraryFolder skips duplicate of Downloads folder");
+            Ok(st1.AddLibraryFolder(linkedA + "\\"), "AddLibraryFolder adds normalized OneDrive folder");
+            Ok(!st1.AddLibraryFolder(linkedA.ToUpperInvariant()), "AddLibraryFolder deduplicates case-insensitively");
+            Ok(st1.AddLibraryFolder(linkedB), "AddLibraryFolder adds second linked folder");
+            st1.Save(iniPath);
+
+            var st2 = Settings.Load(iniPath);
+            Eq(2, st2.LibraryFolders.Count, "LibraryFolders persists through settings.ini");
+            Eq(linkedA, st2.LibraryFolders[0], "First linked folder restored with spaces intact");
+            Eq(linkedB, st2.LibraryFolders[1], "Second linked folder restored");
+            Ok(st2.RemoveLibraryFolder(linkedB), "RemoveLibraryFolder removes matching entry");
+            Eq(1, st2.LibraryFolders.Count, "LibraryFolders count decrements after remove");
+
+            // 2. ScanWithLinkedFolders at root + linked folder breadcrumb navigation
+            var nav = new DownloadsNav();
+            var rootScan = DownloadsLibrary.ScanWithLinkedFolders(dlDir, new[] { linkedA, linkedB }, nav);
+            Ok(rootScan.Exists, "ScanWithLinkedFolders reports exists");
+            Eq(3, rootScan.Items.Count, "Root shows 2 linked folder cards + 1 local download file");
+            var cardA = rootScan.Items.FirstOrDefault(x => x.IsLinkedRoot && string.Equals(x.LinkedRootPath, linkedA, StringComparison.OrdinalIgnoreCase));
+            var cardB = rootScan.Items.FirstOrDefault(x => x.IsLinkedRoot && string.Equals(x.LinkedRootPath, linkedB, StringComparison.OrdinalIgnoreCase));
+            Ok(cardA != null && cardA.EpisodeCount == 2 && cardA.IsCloudOnly, "OneDrive linked folder card counts nested episodes and flags Cloud badge");
+            Ok(cardB != null && cardB.EpisodeCount == 1 && !cardB.IsCloudOnly, "Local linked folder card counts episodes without Cloud badge");
+
+            nav.PushLinkedRoot(cardA.LinkedRootPath, cardA.Name);
+            Ok(nav.IsInLinkedRoot && !nav.IsRoot, "PushLinkedRoot enters linked root");
+            Eq(2, nav.BreadcrumbLabels().Count, "Linked root breadcrumb has 2 items (Downloads > Anime Vault)");
+            Eq("Anime Vault", nav.BreadcrumbLabels()[1], "Breadcrumb label matches linked folder name");
+
+            var linkedRootScan = DownloadsLibrary.ScanWithLinkedFolders(dlDir, new[] { linkedA, linkedB }, nav);
+            Eq(1, linkedRootScan.Items.Count, "Inside linked root shows Season 1 subfolder");
+            Eq("Season 1", linkedRootScan.Items[0].Name, "Subfolder inside linked root named Season 1");
+
+            nav.Push("Season 1");
+            Eq(3, nav.BreadcrumbLabels().Count, "Nested breadcrumb has 3 items (Downloads > Anime Vault > Season 1)");
+            Eq(Path.Combine(linkedA, "Season 1"), nav.CurrentTargetDirectory(dlDir), "CurrentTargetDirectory resolves nested linked subfolder");
+            var subScan = DownloadsLibrary.ScanWithLinkedFolders(dlDir, new[] { linkedA, linkedB }, nav);
+            Eq(2, subScan.Items.Count, "Nested linked subfolder lists 2 episodes");
+
+            nav.NavigateTo(0);
+            Ok(nav.IsInLinkedRoot && nav.Segments.Count == 0 && nav.BreadcrumbLabels().Count == 2,
+                "NavigateTo(0) inside linked folder returns to linked folder root");
+            Ok(nav.GoBack() && nav.IsRoot && nav.BreadcrumbLabels().Count == 1,
+                "GoBack from linked folder root returns to Downloads root");
+
+            // 3. OneDrive Files On-Demand cloud-only attribute detection (metadata-only bitmask)
+            Ok(DownloadsLibrary.IsCloudOnlyAttributes((FileAttributes)DownloadsLibrary.FileAttributeRecallOnDataAccess),
+                "Detects FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS (0x00400000)");
+            Ok(DownloadsLibrary.IsCloudOnlyAttributes((FileAttributes)DownloadsLibrary.FileAttributeRecallOnOpen),
+                "Detects FILE_ATTRIBUTE_RECALL_ON_OPEN (0x00040000)");
+            Ok(DownloadsLibrary.IsCloudOnlyAttributes(FileAttributes.Offline | FileAttributes.Archive),
+                "Detects FileAttributes.Offline");
+            Ok(!DownloadsLibrary.IsCloudOnlyAttributes(FileAttributes.Normal | FileAttributes.Archive),
+                "Local hydrated file is not flagged cloud-only");
+
+            // 4. Settings > Streaming UI: Add/Remove linked folder + smart search keywords
+            var sfSt = new Settings { StreamDownloadDir = dlDir };
+            using (var sf = new SettingsForm(1f, sfSt, () => false, _ => { }, () => { }) { ShowInTaskbar = false, Opacity = 0 })
+            {
+                sf.Show();
+                Pump(40);
+                var prevPicker = FolderPicker.TestPick;
+                try
+                {
+                    FolderPicker.TestPick = (_, __) => linkedA;
+                    foreach (var kw in new[] { "library", "onedrive", "cloud", "folder", "downloads" })
+                    {
+                        sf.SearchQuery = kw;
+                        Pump(20);
+                        Ok(sf.Hits.ContainsKey("libfolders:add") || sf.Hits.ContainsKey("streamdownloaddir:change"),
+                            "Settings search finds linked library folders for keyword: " + kw);
+                    }
+                    sf.ClearSearch();
+                    sf.Page = "streaming";
+                    Pump(20);
+                    sf.Press("libfolders:add");
+                    Pump(20);
+                    Eq(1, sfSt.LibraryFolders.Count, "Add folder button links picked folder");
+                    Ok(sf.Hits.ContainsKey("libfolders:remove:0"), "Remove button appears for linked folder");
+                    sf.Press("libfolders:remove:0");
+                    Pump(20);
+                    Eq(0, sfSt.LibraryFolders.Count, "Remove button unlinks folder");
+                }
+                finally { FolderPicker.TestPick = prevPicker; }
             }
         }
 
