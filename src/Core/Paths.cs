@@ -15,6 +15,7 @@ namespace Blend
         public static string SubOffsets => Path.Combine(Dir, "suboffsets.ini");
         public static string AnimeFolders => Path.Combine(Dir, "animefolders.ini");
         public static string RenameUndo => Path.Combine(Dir, "rename-undo.txt");
+        public static string StreamHistory => Path.Combine(Dir, "stream-history.json");
         public static string Trackers => Path.Combine(Dir, "trackers.dat");
         public static string TrackQueue => Path.Combine(Dir, "trackqueue.ini");
         public static string CrashLog => Path.Combine(Dir, "crash.log");

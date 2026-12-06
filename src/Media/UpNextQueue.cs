@@ -223,18 +223,51 @@ namespace Blend
         public RepeatMode Repeat { get; private set; } = RepeatMode.Off;
         public Random Rng { get; set; } = new Random();
         public Func<string, (DateTime CreatedUtc, DateTime ModifiedUtc)> DateProvider { get; set; }
+        public int Version { get; private set; }     // goes up whenever the list or its order changes
+
+        public static bool IsUrl(string path) => !string.IsNullOrEmpty(path) && path.IndexOf("://", StringComparison.Ordinal) > 0;
+
+        // folder listings use backslashes and no dot segments: a path from a command line must match them
+        public static string NormalizePath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || IsUrl(path) || path.Length < 3 || path[1] != ':') return path;
+            if (path.IndexOf('/') < 0 && !path.Contains("\\.\\") && !path.Contains("\\..\\")) return path;
+            try { return Path.GetFullPath(path); }
+            catch { return path; }
+        }
+
+        static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
         public void Sync(string currentPath, IEnumerable<string> folderFilesOverride = null)
         {
+            currentPath = NormalizePath(currentPath);
             IsStreamMode = false;
             CurrentPath = currentPath;
             cleared = false;
-            if (folderFilesOverride == null && !string.IsNullOrEmpty(currentPath))
+            if (!string.IsNullOrEmpty(currentPath))
             {
                 try { baseFolder = Path.GetDirectoryName(currentPath); }
                 catch { baseFolder = null; }
             }
             Rebuild(currentPath, folderFilesOverride, null);
+        }
+
+        // a stream with no file list of its own (a direct link): the queue is that one video
+        public void SyncSingleStream(string url, string displayName) =>
+            SyncStream(url, new[] { (url, string.IsNullOrWhiteSpace(displayName) ? url : displayName.Trim(), 0) });
+
+        // a stream's name is free text or a URL: make it safe for the file name parser
+        static string ParsableName(string name)
+        {
+            string n = name ?? "";
+            if (IsUrl(n))
+            {
+                try { n = Uri.UnescapeDataString(new Uri(n).Segments.Last().Trim('/')); }
+                catch { }
+            }
+            var bad = Path.GetInvalidFileNameChars();
+            n = new string(n.Select(c => Array.IndexOf(bad, c) >= 0 ? ' ' : c).ToArray()).Trim();
+            return FolderList.IsVideo(n) ? n : n + ".mkv";
         }
 
         public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId)> streamFiles)
@@ -251,7 +284,7 @@ namespace Blend
                 foreach (var f in streamFiles)
                 {
                     if (string.IsNullOrEmpty(f.Url)) continue;
-                    var parsed = EpisodeParser.Parse(f.FileName ?? f.Url);
+                    var parsed = EpisodeParser.Parse(ParsableName(f.FileName ?? f.Url));
                     Items.Add(new QueueItem
                     {
                         Path = f.Url,
@@ -266,6 +299,14 @@ namespace Blend
             }
             if (Shuffle) ApplyShuffle();
             else ApplyOrder();
+            Version++;
+        }
+
+        // new files may have landed beside the one playing (a download finishing): look again before calling it the end
+        public void Refresh()
+        {
+            if (IsStreamMode || cleared || string.IsNullOrEmpty(baseFolder) || !Directory.Exists(baseFolder)) return;
+            Rescan();
         }
 
         public void Rescan(IEnumerable<string> folderFilesOverride = null, Func<string, bool> existsCheck = null)
@@ -324,7 +365,7 @@ namespace Blend
                 IEnumerable<string> raw = folderFilesOverride;
                 if (raw == null)
                 {
-                    try { raw = !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? Directory.EnumerateFiles(dir) : new string[0]; }
+                    try { raw = !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? Directory.GetFiles(dir) : new string[0]; }
                     catch { raw = new string[0]; }
                 }
                 candidates.AddRange(FolderList.Sorted(raw));
@@ -382,6 +423,7 @@ namespace Blend
             {
                 ApplyOrder();
             }
+            Version++;
         }
 
         void PreserveShuffleOnRebuild(List<string> oldOrder)
@@ -497,6 +539,7 @@ namespace Blend
             if (Order == order) return;
             Order = order;
             if (!Shuffle) ApplyOrder();
+            Version++;
         }
 
         public void SetShuffle(bool on)
@@ -505,6 +548,7 @@ namespace Blend
             Shuffle = on;
             if (Shuffle) ApplyShuffle();
             else ApplyOrder();
+            Version++;
         }
 
         public void SetRepeat(RepeatMode mode) => Repeat = mode;
@@ -522,14 +566,25 @@ namespace Blend
             extraPaths.Clear();
             removedPaths.Clear();
             cleared = true;
+            Version++;
+        }
+
+        // the video was closed (not the Clear button): forget everything, so opening it again fills the queue again
+        public void Reset()
+        {
+            Clear();
+            cleared = false;
+            CurrentPath = null;
+            baseFolder = null;
         }
 
         public void Enqueue(IEnumerable<string> paths)
         {
             if (paths == null) return;
             cleared = false;
-            foreach (var p in paths)
+            foreach (var raw in paths)
             {
+                string p = NormalizePath(raw);
                 if (string.IsNullOrEmpty(p) || !FolderList.IsVideo(p)) continue;
                 removedPaths.Remove(p);
                 if (!extraPaths.Any(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase)))
@@ -540,26 +595,27 @@ namespace Blend
 
         public void SetCurrent(string currentPath, double duration = 0)
         {
-            if (IsStreamMode)
-            {
-                CurrentPath = currentPath;
-                foreach (var it in Items) it.IsCurrent = string.Equals(it.Path, currentPath, StringComparison.OrdinalIgnoreCase);
-                if (duration > 0) UpdateMetadata(currentPath, duration, null);
-                return;
-            }
-            if (!string.IsNullOrEmpty(currentPath)) removedPaths.Remove(currentPath);
-            if (cleared && string.Equals(CurrentPath, currentPath, StringComparison.OrdinalIgnoreCase))
-                return;
-            bool alreadyInQueue = !string.IsNullOrEmpty(currentPath) &&
-                Items.Any(i => string.Equals(i.Path, currentPath, StringComparison.OrdinalIgnoreCase));
-            if (Items.Count == 0 || !alreadyInQueue)
-                Sync(currentPath);
+            currentPath = NormalizePath(currentPath);
+            bool alreadyInQueue = !string.IsNullOrEmpty(currentPath) && Items.Any(i => Same(i.Path, currentPath));
+            if (IsStreamMode && (alreadyInQueue || string.IsNullOrEmpty(currentPath)))
+                Mark(currentPath);
+            else if (IsUrl(currentPath) && !alreadyInQueue)
+                SyncSingleStream(currentPath, null);
             else
             {
-                CurrentPath = currentPath;
-                foreach (var it in Items) it.IsCurrent = string.Equals(it.Path, currentPath, StringComparison.OrdinalIgnoreCase);
+                if (!string.IsNullOrEmpty(currentPath)) removedPaths.Remove(currentPath);
+                if (!IsStreamMode && cleared && Same(CurrentPath, currentPath)) return;
+                // still in stream mode here means a local file opened after a stream; no base folder means only dropped files so far
+                if (IsStreamMode || Items.Count == 0 || !alreadyInQueue || baseFolder == null) Sync(currentPath);
+                else Mark(currentPath);
             }
             if (duration > 0) UpdateMetadata(currentPath, duration, null);
+        }
+
+        void Mark(string currentPath)
+        {
+            CurrentPath = currentPath;
+            foreach (var it in Items) it.IsCurrent = Same(it.Path, currentPath);
         }
 
         public bool Remove(string path)
@@ -570,6 +626,7 @@ namespace Blend
             Items.RemoveAt(idx);
             extraPaths.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
             removedPaths.Add(path);
+            Version++;
             return true;
         }
 
@@ -587,7 +644,10 @@ namespace Blend
         public void ReplacePath(string oldPath, string newPath, double newDuration)
         {
             if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath)) return;
+            bool wasRemoved = removedPaths.Remove(oldPath);
             removedPaths.Remove(newPath);
+            if (wasRemoved) removedPaths.Add(newPath);
+            Version++;
             if (string.Equals(CurrentPath, oldPath, StringComparison.OrdinalIgnoreCase))
                 CurrentPath = newPath;
             for (int i = 0; i < extraPaths.Count; i++)
@@ -619,6 +679,7 @@ namespace Blend
 
         QueueItem Step(string fromPath, int dir, bool manual)
         {
+            fromPath = NormalizePath(fromPath);
             if (Items.Count == 0 || string.IsNullOrEmpty(fromPath)) return null;
             int idx = Items.FindIndex(x => string.Equals(x.Path, fromPath, StringComparison.OrdinalIgnoreCase));
             if (idx < 0) return dir > 0 ? Items.FirstOrDefault() : null;

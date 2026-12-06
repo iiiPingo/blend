@@ -35,10 +35,14 @@ namespace Blend
         public StremioClient StremioClientForTest => stremio;
         public float ScaleForTest => s;
 
-        public StreamForm(float scale, Settings settings)
+        readonly StreamHistory history;
+        public StreamHistory HistoryForTest => history;
+
+        public StreamForm(float scale, Settings settings, StreamHistory streamHistory = null)
         {
             s = scale;
             st = settings;
+            history = streamHistory ?? new StreamHistory(Paths.StreamHistory);
             Text = "Open stream";
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
@@ -84,6 +88,11 @@ namespace Blend
         public void HoverDownloadRowForTest(int rowIndex) => view.HoverDownloadRowForTest(rowIndex);
         public Rectangle DownloadButtonRectForTest(int rowIndex) => view.DownloadButtonRectForTest(rowIndex);
         public IReadOnlyDictionary<string, Rectangle> HitsForTest => view.HitsForTest;
+        public IReadOnlyList<StreamHistoryEntry> RecentForTest => view.RecentForTest;
+        public Rectangle RecentRowRectForTest(int row) => view.RecentRowRectForTest(row);
+        public Rectangle RecentRemoveRectForTest(int row) => view.RecentRemoveRectForTest(row);
+        public void ClickForTest(Point p) => view.ClickForTest(p);
+        public void SetSearchTextForTest(string text) => view.SetSearchTextForTest(text);
 
         public void SetScale(float newScale)
         {
@@ -252,6 +261,12 @@ namespace Blend
             int hoveredDlRow = -1;
             int pressedDlRow = -1;
             Rectangle listArea, summaryRect, searchRect, clearRect, magnetInputRect, addonCardRect, addonInputRect, mediaHeaderRect;
+            // --- Recently opened (shown while the search box is empty) ---
+            List<StreamHistoryEntry> recent = new List<StreamHistoryEntry>();
+            bool showingRecent, listIsRecent;
+            Rectangle recentHeaderRect;
+            int pressedRemoveRow = -1;
+            bool hoveredRemove;
             int contentHeight;
             int titleLineH;
 
@@ -272,8 +287,13 @@ namespace Blend
                 {
                     sampleMode = false;
                     debounce.Stop();
-                    if (activeTab == StreamTab.Nyaa) debounce.Start();
-                    Invalidate();
+                    if (searchBox.Text.Trim().Length == 0) _ = RunSearchAsync();
+                    else
+                    {
+                        if (activeTab == StreamTab.Nyaa) debounce.Start();
+                        if (rawItems.Count == 0) statusMessage = "Searching...";
+                    }
+                    SearchTextChanged();
                 };
                 searchBox.KeyDown += (o, e) =>
                 {
@@ -292,9 +312,14 @@ namespace Blend
                 {
                     mediaSampleMode = false;
                     mediaDebounce.Stop();
-                    if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Search)
-                        mediaDebounce.Start();
-                    Invalidate();
+                    if (mediaSearchBox.Text.Trim().Length == 0) _ = RunMediaSearchAsync();
+                    else
+                    {
+                        if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Search)
+                            mediaDebounce.Start();
+                        if (catalogRaw.Count == 0) mediaStatus = "Searching...";
+                    }
+                    SearchTextChanged();
                 };
                 mediaSearchBox.KeyDown += (o, e) =>
                 {
@@ -782,7 +807,7 @@ namespace Blend
                 catch { }
             }
 
-            async Task OpenSeriesAsync(StremioCatalogItem show)
+            async Task OpenSeriesAsync(StremioCatalogItem show, int preferSeason = 0)
             {
                 if (show == null) return;
                 CancelCts(ref mediaCts);
@@ -805,7 +830,7 @@ namespace Blend
                     var meta = await f.stremio.GetSeriesMetaAsync(show.ImdbId, cts.Token);
                     if (cts.IsCancellationRequested || IsDisposed) return;
                     seriesMeta = meta;
-                    selectedSeasonIdx = 0;
+                    selectedSeasonIdx = SeasonIndex(meta, preferSeason);
                     mediaLoading = false;
                     mediaStatus = meta == null || meta.Seasons.Count == 0 ? "No episodes found for this series." : null;
                     rowsDirty = true;
@@ -895,6 +920,7 @@ namespace Blend
             {
                 string link = (magnetBox.Text ?? "").Trim();
                 if (link.Length == 0) return;
+                RecordLink(link);
                 if (!downloadAndSave)
                 {
                     f.PickAndClose(link);
@@ -911,9 +937,9 @@ namespace Blend
                 });
             }
 
-            bool IsDownloadableList =>
+            bool IsDownloadableList => !showingRecent && (
                 activeTab == StreamTab.Nyaa ||
-                (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Streams);
+                (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Streams));
 
             Rectangle RowRectAt(int index)
             {
@@ -935,6 +961,7 @@ namespace Blend
                     var item = shownItems[row];
                     string link = !string.IsNullOrEmpty(item.MagnetUri) ? item.MagnetUri : item.TorrentUrl;
                     if (string.IsNullOrWhiteSpace(link)) return;
+                    RecordRelease(item, link);
                     if (!downloadAndSave)
                     {
                         f.PickAndClose(link);
@@ -955,6 +982,7 @@ namespace Blend
                 else if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Streams && row >= 0 && row < streamItems.Count)
                 {
                     var strm = streamItems[row];
+                    RecordMedia(strm);
                     string display = StremioClient.FormatDisplayTitle(selectedMedia, selectedEpisode);
                     f.PickStreamAndClose(new StreamPick
                     {
@@ -989,7 +1017,10 @@ namespace Blend
                 })
                 {
                     if (d.ShowDialog(f) == DialogResult.OK)
+                    {
+                        RecordLink(d.FileName);
                         f.PickAndClose(d.FileName);
+                    }
                 }
             }
 
@@ -1039,6 +1070,275 @@ namespace Blend
             int MeasureDropPillWidth(string text, int minW) =>
                 Math.Max(S(minW), MeasureSingleWidth(text, fSmall) + S(32));
 
+            // ---------------------------------------------------------------- Recently opened
+            public static int SeasonIndex(StremioSeriesMeta meta, int season)
+            {
+                if (meta?.Seasons == null) return 0;
+                int i = meta.Seasons.FindIndex(x => x.Number == season);
+                return Math.Max(0, i);
+            }
+
+            // what this view's history area shows; empty while a search or a deeper screen is up
+            void RefreshRecent()
+            {
+                bool eligible;
+                if (activeTab == StreamTab.Nyaa) eligible = !sampleMode && searchBox.Text.Trim().Length == 0;
+                else if (activeTab == StreamTab.MoviesSeries)
+                    eligible = HasAddons && mediaScreen == MediaScreen.Search && !mediaSampleMode && mediaSearchBox.Text.Trim().Length == 0;
+                else eligible = true;
+                var all = eligible ? f.history.Items(activeTab) : new List<StreamHistoryEntry>();
+                showingRecent = all.Count > 0;
+                if (activeTab == StreamTab.MoviesSeries && mediaFilter != MediaFilter.All)
+                    all = all.Where(e => e.IsSeries == (mediaFilter == MediaFilter.Series)).ToList();
+                recent = all;
+                if (showingRecent != listIsRecent)
+                {
+                    listIsRecent = showingRecent;
+                    rowsDirty = true;
+                }
+            }
+
+            void SearchTextChanged()
+            {
+                rowsDirty = true;
+                hoveredRow = -1;
+                sc.JumpTo(0);
+                DoLayout();
+                Invalidate();
+            }
+
+            public IReadOnlyList<StreamHistoryEntry> RecentForTest { get { DoLayout(); return recent; } }
+
+            public Rectangle RecentRowRectForTest(int row)
+            {
+                DoLayout();
+                return showingRecent && row >= 0 && row < rowTops.Count ? RowRectAt(row) : Rectangle.Empty;
+            }
+
+            public Rectangle RecentRemoveRectForTest(int row)
+            {
+                var r = RecentRowRectForTest(row);
+                return r.IsEmpty ? r : RowRemoveRect(r);
+            }
+
+            public void ClickForTest(Point p)
+            {
+                OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, p.X, p.Y, 0));
+                OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0));
+                OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0));
+            }
+
+            public void SetSearchTextForTest(string text)
+            {
+                if (activeTab == StreamTab.MoviesSeries) { mediaSearchBox.Text = text; mediaDebounce.Stop(); }
+                else { searchBox.Text = text; debounce.Stop(); }
+            }
+
+            // a "Recently opened" header with Clear on the right; returns where the list starts
+            int LayoutRecentHeader(int pad, int top, int fullW)
+            {
+                recentHeaderRect = new Rectangle(pad + S(2), top, Math.Max(S(200), fullW - S(4)), S(28));
+                int w = MeasureSingleWidth("Clear", fSmall) + S(22);
+                hits["recent:clear"] = new Rectangle(recentHeaderRect.Right - w, top + S(2), w, S(24));
+                return recentHeaderRect.Bottom + S(6);
+            }
+
+            Rectangle RowRemoveRect(Rectangle row)
+            {
+                int sz = S(26);
+                return new Rectangle(row.Right - S(10) - sz, row.Y + (row.Height - sz) / 2, sz, sz);
+            }
+
+            void RecordRelease(NyaaItem item, string link)
+            {
+                string badges = string.Join(" · ", new[] { !string.IsNullOrEmpty(item.EpisodeBadge) ? item.EpisodeBadge : item.IsBatch ? "Batch" : null, item.Resolution, item.Group }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+                f.history.Record(new StreamHistoryEntry
+                {
+                    Tab = StreamTab.Nyaa,
+                    Key = !string.IsNullOrWhiteSpace(item.InfoHash) ? "btih:" + item.InfoHash.Trim().ToLowerInvariant() : StreamHistory.KeyForLink(link),
+                    Title = item.Title,
+                    Subtitle = badges.Length > 0 ? badges : "Torrent",
+                    Link = link,
+                });
+            }
+
+            void RecordLink(string link)
+            {
+                string t = link.Trim().Trim('"');
+                string title = t;
+                if (t.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+                {
+                    int at = t.IndexOf("&dn=", StringComparison.OrdinalIgnoreCase);
+                    if (at >= 0)
+                    {
+                        string name = t.Substring(at + 4);
+                        int end = name.IndexOf('&');
+                        if (end >= 0) name = name.Substring(0, end);
+                        try { title = Uri.UnescapeDataString(name.Replace('+', ' ')); } catch { title = name; }
+                    }
+                }
+                else
+                {
+                    string tail = t.Split('?')[0].TrimEnd('/', '\\');
+                    int slash = tail.LastIndexOfAny(new[] { '/', '\\' });
+                    if (slash >= 0 && slash < tail.Length - 1) title = tail.Substring(slash + 1);
+                }
+                bool file = !t.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase) && !UpNextQueue.IsUrl(t);
+                bool torrent = !file && (t.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase) || TorrEngine.IsTorrentUrl(t));
+                f.history.Record(new StreamHistoryEntry
+                {
+                    Tab = StreamTab.Magnet,
+                    Key = StreamHistory.KeyForLink(t),
+                    Title = string.IsNullOrWhiteSpace(title) ? t : title,
+                    Subtitle = file ? "File" : torrent ? "Torrent" : "Link",
+                    Link = t,
+                });
+            }
+
+            void RecordMedia(StremioStream strm)
+            {
+                var item = selectedMedia;
+                if (item == null) return;
+                var ep = selectedEpisode;
+                f.history.Record(new StreamHistoryEntry
+                {
+                    Tab = StreamTab.MoviesSeries,
+                    Key = !string.IsNullOrWhiteSpace(item.ImdbId) ? item.ImdbId.Trim().ToLowerInvariant() : "name:" + (item.Name ?? "").ToLowerInvariant(),
+                    Title = item.Name,
+                    Subtitle = ep != null ? "S" + ep.Season.ToString("00", CultureInfo.InvariantCulture) + "E" + ep.Episode.ToString("00", CultureInfo.InvariantCulture) : "Movie",
+                    Link = strm.IsDirect ? strm.Url : strm.MagnetUri,
+                    FileIdx = strm.IsDirect ? (int?)null : strm.PreferredTorrFileId,
+                    ImdbId = item.ImdbId,
+                    MediaType = ep != null ? "series" : "movie",
+                    Year = item.Year,
+                    PosterUrl = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : seriesMeta?.PosterUrl,
+                    Season = ep?.Season ?? 0,
+                    Episode = ep?.Episode ?? 0,
+                });
+            }
+
+            void OpenRecent(StreamHistoryEntry e)
+            {
+                if (e.Tab == StreamTab.MoviesSeries)
+                {
+                    seriesMeta = null;
+                    var item = new StremioCatalogItem { ImdbId = e.ImdbId, Type = e.MediaType, Name = e.Title, Year = e.Year, PosterUrl = e.PosterUrl };
+                    if (e.IsSeries) _ = OpenSeriesAsync(item, e.Season);
+                    else _ = OpenStreamsAsync(item, null);
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(e.Link)) return;
+                f.history.Record(e);          // back on top
+                f.PickAndClose(e.Link);
+            }
+
+            void RemoveRecent(int row)
+            {
+                if (row < 0 || row >= recent.Count) return;
+                f.history.Remove(activeTab, recent[row].Key);
+                HistoryChanged();
+            }
+
+            void HistoryChanged()
+            {
+                hint.Cancel();
+                hoveredRow = -1;
+                rowsDirty = true;
+                DoLayout();
+                sc.Fit();
+                Invalidate();
+            }
+
+            void StartRecentPosters()
+            {
+                if (activeTab != StreamTab.MoviesSeries || !showingRecent) return;
+                foreach (var e in recent)
+                {
+                    string url = e.PosterUrl;
+                    if (string.IsNullOrWhiteSpace(url) || f.stremio.GetCachedPoster(url) != null || !posterInFlight.Add(url)) continue;
+                    if (posterCts == null) posterCts = new CancellationTokenSource();
+                    _ = LoadPosterOneAsync(url, posterCts.Token);
+                }
+            }
+
+            void DrawRecentHeader(Graphics g)
+            {
+                TextRenderer.DrawText(g, "Recently opened", fBold, new Rectangle(recentHeaderRect.X, recentHeaderRect.Y, Math.Max(0, recentHeaderRect.Width - S(80)), recentHeaderRect.Height), Theme.Sub, SingleClipL);
+                var c = hits["recent:clear"];
+                bool hot = hoverKey == "recent:clear";
+                if (hot) Theme.Fill(g, c, pressedKey == "recent:clear" ? Theme.CardPress : Theme.CardHi, S(7));
+                Theme.Stroke(g, new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1, c.Height - 1), Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(7), Math.Max(1, s));
+                TextRenderer.DrawText(g, "Clear", fSmall, c, hot ? Theme.Text : Theme.Sub, Ux.C);
+            }
+
+            void DrawRecentList(Graphics g)
+            {
+                g.SetClip(listArea);
+                if (recent.Count == 0)
+                    TextRenderer.DrawText(g, mediaFilter == MediaFilter.Movies ? "No recent movies" : "No recent series", fBody, listArea, Theme.Dim, Ux.C);
+                for (int i = 0; i < recent.Count && i < rowTops.Count; i++)
+                {
+                    var row = RowRectAt(i);
+                    if (row.Bottom >= listArea.Y && row.Top <= listArea.Bottom) DrawRecentRow(g, recent[i], row, rowTitleHeights[i], i == hoveredRow);
+                }
+                if (contentHeight > listArea.Height) sc.DrawBar(g);
+                g.ResetClip();
+            }
+
+            void DrawRecentRow(Graphics g, StreamHistoryEntry e, Rectangle r, int titleH, bool hover)
+            {
+                Theme.Fill(g, r, hover ? Theme.CardHover : Theme.Card, S(9));
+                Color edge = hover ? Theme.Border : Theme.Hairline;
+                if (edge != Color.Empty)
+                    Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), edge, S(9), Math.Max(1, s));
+
+                var x = RowRemoveRect(r);
+                int right = x.X - S(10);
+                string age = StreamHistory.FormatRelativeTime(e.OpenedUtc, f.history.UtcNow());
+                int ageW = MeasureSingleWidth(age, fSmall) + S(10);
+
+                if (e.Tab == StreamTab.Magnet)          // compact: badge, name, time on one line
+                {
+                    int h = S(20);
+                    int bx = DrawBadge(g, r.X + S(10), r.Y + (r.Height - h) / 2, h, right, e.Subtitle ?? "Torrent", Theme.CardSoft, Theme.Sub);
+                    TextRenderer.DrawText(g, e.Title ?? "", fBody, new Rectangle(bx + S(2), r.Y, Math.Max(0, right - ageW - bx - S(2)), r.Height), Theme.Text, SingleClipL);
+                    TextRenderer.DrawText(g, age, fSmall, new Rectangle(right - ageW, r.Y, ageW, r.Height), Theme.Dim, SingleClipR);
+                }
+                else if (e.Tab == StreamTab.MoviesSeries)
+                {
+                    var poster = new Rectangle(r.X + S(10), r.Y + (r.Height - S(68)) / 2, S(46), S(68));
+                    DrawPosterThumb(g, e.PosterUrl, poster, e.IsSeries);
+                    int tx = poster.Right + S(14);
+                    var title = new Rectangle(tx, r.Y + S(16), Math.Max(S(60), right - tx), S(22));
+                    TextRenderer.DrawText(g, e.Title ?? "", fTitle, title, Theme.Text, SingleClipL);
+                    int by = title.Bottom + S(10), bh = S(19), max = right - ageW;
+                    int bx = DrawBadge(g, tx, by, bh, max, e.IsSeries ? e.Subtitle ?? "Series" : "Movie", e.IsSeries ? Theme.AccentSoft : Theme.CardSoft, e.IsSeries ? Theme.Accent : Theme.Sub);
+                    if (!string.IsNullOrWhiteSpace(e.Year)) bx = DrawBadge(g, bx, by, bh, max, e.Year, Theme.CardSoft, Theme.Sub);
+                    TextRenderer.DrawText(g, age, fSmall, new Rectangle(bx, by, Math.Max(0, right - bx), bh), Theme.Dim, SingleClipR);
+                }
+                else
+                {
+                    var title = new Rectangle(r.X + S(12), r.Y + S(10), Math.Max(S(60), right - (r.X + S(12))), titleH);
+                    TextRenderer.DrawText(g, e.Title ?? "", fTitle, title, Theme.Text, TitleWrapFlags);
+                    int bx = r.X + S(12), by = title.Bottom + S(8), bh = S(20), max = right - ageW;
+                    var badges = (e.Subtitle ?? "Torrent").Split(new[] { " · " }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < badges.Length; i++)
+                        bx = DrawBadge(g, bx, by, bh, max, badges[i], i == 0 ? Theme.AccentSoft : Theme.CardSoft, i == 0 ? Theme.Accent : Theme.Sub);
+                    TextRenderer.DrawText(g, age, fSmall, new Rectangle(bx, by, Math.Max(0, right - bx), bh), Theme.Dim, SingleClipR);
+                }
+
+                if (!hover) return;
+                bool over = hoveredRemove;
+                if (over) Theme.Fill(g, x, Color.FromArgb(60, Theme.Red), S(6));
+                float cx = x.X + x.Width / 2f, cy = x.Y + x.Height / 2f, d = S(4);
+                using (var pen = new Pen(over ? Theme.Red : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
+                    g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
+                }
+            }
+
             // ---------------------------------------------------------------- Layout & row metrics
             List<StremioEpisode> CurrentSeasonEpisodes()
             {
@@ -1050,6 +1350,7 @@ namespace Blend
 
             int ActiveRowCount()
             {
+                if (showingRecent) return recent.Count;
                 if (activeTab == StreamTab.Nyaa) return shownItems.Count;
                 if (activeTab == StreamTab.MoviesSeries && HasAddons)
                 {
@@ -1064,7 +1365,7 @@ namespace Blend
             {
                 int cardW = Math.Max(S(200), listArea.Width - S(10));
                 int count = ActiveRowCount();
-                int layoutKey = ((int)activeTab * 100000) + ((int)mediaScreen * 10000) + count;
+                int layoutKey = ((int)activeTab * 100000) + ((int)mediaScreen * 10000) + count + (showingRecent ? 1000 : 0);
                 if (!rowsDirty && lastLayoutWidth == cardW && lastLayoutKey == layoutKey) return;
 
                 rowTops.Clear();
@@ -1075,7 +1376,30 @@ namespace Blend
                 int y = 0;
                 int maxTwoLines = titleLineH * 2;
 
-                if (activeTab == StreamTab.Nyaa)
+                if (showingRecent)
+                {
+                    int titleW = Math.Max(S(120), cardW - S(62));
+                    for (int i = 0; i < recent.Count; i++)
+                    {
+                        int th = titleLineH + S(1), rh = S(44);
+                        bool trunc = false;
+                        if (activeTab == StreamTab.Nyaa)
+                        {
+                            int measured = TextRenderer.MeasureText(recent[i].Title ?? "", fTitle, new Size(titleW, int.MaxValue), TitleMeasureFlags).Height;
+                            if (measured > titleLineH + S(4)) th = maxTwoLines + S(2);
+                            trunc = measured > maxTwoLines + S(4);
+                            rh = S(10) + th + S(8) + S(20) + S(10);
+                        }
+                        else if (activeTab == StreamTab.MoviesSeries) rh = S(86);
+                        else trunc = MeasureSingleWidth(recent[i].Title, fBody) > cardW - S(180);
+                        rowTops.Add(y);
+                        rowHeights.Add(rh);
+                        rowTitleHeights.Add(th);
+                        rowTruncated.Add(trunc);
+                        y += rh + (activeTab == StreamTab.Magnet ? S(4) : RowGap);
+                    }
+                }
+                else if (activeTab == StreamTab.Nyaa)
                 {
                     int titleW = Math.Max(S(120), cardW - S(62));
                     for (int i = 0; i < shownItems.Count; i++)
@@ -1190,6 +1514,8 @@ namespace Blend
                 addonCardRect = Rectangle.Empty;
                 addonInputRect = Rectangle.Empty;
                 mediaHeaderRect = Rectangle.Empty;
+                recentHeaderRect = Rectangle.Empty;
+                RefreshRecent();
 
                 if (activeTab == StreamTab.Nyaa)
                 {
@@ -1221,12 +1547,13 @@ namespace Blend
                     hits["group"] = new Rectangle(groupX, filterY, groupW, filterH);
 
                     int summaryTop = filterY + filterH + S(8);
-                    int summaryH = shownItems.Count > 0 && !loading ? S(18) : 0;
+                    int summaryH = !showingRecent && shownItems.Count > 0 && !loading ? S(18) : 0;
                     summaryRect = summaryH > 0
                         ? new Rectangle(pad + S(2), summaryTop, Math.Max(S(200), fullW - S(4)), summaryH)
                         : Rectangle.Empty;
 
                     int listTop = summaryH > 0 ? summaryRect.Bottom + S(6) : filterY + filterH + S(12);
+                    if (showingRecent) listTop = LayoutRecentHeader(pad, filterY + filterH + S(8), fullW);
                     listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
                     RebuildRowMetrics();
                 }
@@ -1273,6 +1600,7 @@ namespace Blend
                         hits["mfilter:series"] = new Rectangle(fx, filterY, S(64), filterH);
 
                         int listTop = filterY + filterH + S(12);
+                        if (showingRecent) listTop = LayoutRecentHeader(pad, filterY + filterH + S(8), fullW);
                         listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
                         RebuildRowMetrics();
                     }
@@ -1335,8 +1663,17 @@ namespace Blend
                     hits["magnet:play"] = new Rectangle(pad + S(16), btnY, S(114), S(34));
                     hits["magnet:download"] = new Rectangle(pad + S(140), btnY, S(168), S(34));
                     hits["magnet:browse"] = new Rectangle(pad + S(318), btnY, S(166), S(34));
-                    listArea = Rectangle.Empty;
-                    contentHeight = 0;
+                    if (showingRecent)
+                    {
+                        int listTop = LayoutRecentHeader(pad, S(62) + S(150) + S(14), fullW);
+                        listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(60), Height - listTop - pad));
+                        RebuildRowMetrics();
+                    }
+                    else
+                    {
+                        listArea = Rectangle.Empty;
+                        contentHeight = 0;
+                    }
                 }
             }
 
@@ -1375,6 +1712,7 @@ namespace Blend
                 if (activeTab == StreamTab.Nyaa) DrawNyaaTab(g);
                 else if (activeTab == StreamTab.MoviesSeries) DrawMoviesSeriesTab(g);
                 else DrawMagnetTab(g);
+                StartRecentPosters();
                 if (slideY > 0.1f) g.ResetTransform();
                 if (viewT < 0.999f)
                 {
@@ -1495,6 +1833,13 @@ namespace Blend
                     string countWord = shownItems.Count == 1 ? "1 result" : shownItems.Count.ToString("N0", CultureInfo.InvariantCulture) + " results";
                     string seedWord = totalSeeds.ToString("N0", CultureInfo.InvariantCulture) + " total seeds";
                     TextRenderer.DrawText(g, countWord + " · " + seedWord, fSmall, summaryRect, Theme.Dim, SingleClipL);
+                }
+
+                if (showingRecent)
+                {
+                    DrawRecentHeader(g);
+                    DrawRecentList(g);
+                    return;
                 }
 
                 g.SetClip(listArea);
@@ -1630,6 +1975,13 @@ namespace Blend
                 int hintX = segBg.Right + S(12);
                 var hintRect = new Rectangle(hintX, segBg.Y, Math.Max(0, Width - S(16) - hintX), segBg.Height);
                 TextRenderer.DrawText(g, "Anime is in the RSS tab", fSmall, hintRect, Theme.Dim, SingleClipR);
+
+                if (showingRecent)
+                {
+                    DrawRecentHeader(g);
+                    DrawRecentList(g);
+                    return;
+                }
 
                 g.SetClip(listArea);
                 if (catalogShown.Count == 0)
@@ -1995,6 +2347,11 @@ namespace Blend
                 DrawButton(g, hits["magnet:play"], "Play stream", true, hoverKey == "magnet:play", pressedKey == "magnet:play", hasLink);
                 DrawButton(g, hits["magnet:download"], "Download & Stream", false, hoverKey == "magnet:download", pressedKey == "magnet:download", hasLink);
                 DrawButton(g, hits["magnet:browse"], "Browse .torrent file...", false, hoverKey == "magnet:browse", pressedKey == "magnet:browse", true);
+                if (showingRecent)
+                {
+                    DrawRecentHeader(g);
+                    DrawRecentList(g);
+                }
             }
 
             void DrawButton(Graphics g, Rectangle r, string text, bool primary, bool hover, bool pressed, bool enabled)
@@ -2064,8 +2421,10 @@ namespace Blend
                     }
                 }
                 Cursor = hk != null || row >= 0 ? Cursors.Hand : Cursors.Default;
-                if (hk != hoverKey || row != hoveredRow || dlRow != hoveredDlRow)
+                bool onRemove = showingRecent && row >= 0 && RowRemoveRect(RowRectAt(row)).Contains(e.Location);
+                if (hk != hoverKey || row != hoveredRow || dlRow != hoveredDlRow || onRemove != hoveredRemove)
                 {
+                    hoveredRemove = onRemove;
                     hoverKey = hk;
                     hoveredRow = row;
                     hoveredDlRow = dlRow;
@@ -2074,7 +2433,16 @@ namespace Blend
 
                 string wantTip = null;
                 Rectangle tipAnchor = Rectangle.Empty;
-                if (dlRow >= 0)
+                if (onRemove)
+                {
+                    wantTip = "Remove from history";
+                    tipAnchor = RowRemoveRect(RowRectAt(row));
+                }
+                else if (showingRecent)
+                {
+                    if (row >= 0 && row < recent.Count && row < rowTruncated.Count && rowTruncated[row]) { wantTip = recent[row].Title; tipAnchor = RowRectAt(row); }
+                }
+                else if (dlRow >= 0)
                 {
                     wantTip = "Download & stream to folder";
                     tipAnchor = dlAnchor;
@@ -2146,6 +2514,14 @@ namespace Blend
                 int row = RowAt(e.Location);
                 if (row < 0) return;
 
+                if (showingRecent)
+                {
+                    if (row >= recent.Count) return;
+                    if (RowRemoveRect(RowRectAt(row)).Contains(e.Location)) { pressedRemoveRow = row; Invalidate(); }
+                    else OpenRecent(recent[row]);
+                    return;
+                }
+
                 if (IsDownloadableList && RowDownloadRect(RowRectAt(row)).Contains(e.Location))
                 {
                     pressedDlRow = row;
@@ -2182,6 +2558,15 @@ namespace Blend
             {
                 base.OnMouseUp(e);
                 if (ListActive && sc.MouseUp(e)) return;
+                if (pressedRemoveRow >= 0)
+                {
+                    int idx = pressedRemoveRow;
+                    pressedRemoveRow = -1;
+                    Invalidate();
+                    if (e.Button == MouseButtons.Left && showingRecent && idx < rowTops.Count && RowRemoveRect(RowRectAt(idx)).Contains(e.Location))
+                        RemoveRecent(idx);
+                    return;
+                }
                 if (pressedDlRow >= 0)
                 {
                     int dlIdx = pressedDlRow;
@@ -2230,6 +2615,7 @@ namespace Blend
                     case "mfilter:movies": if (mediaFilter != MediaFilter.Movies) { mediaFilter = MediaFilter.Movies; ApplyMediaFilter(); DoLayout(); Invalidate(); } break;
                     case "mfilter:series": if (mediaFilter != MediaFilter.Series) { mediaFilter = MediaFilter.Series; ApplyMediaFilter(); DoLayout(); Invalidate(); } break;
                     case "media:back": NavigateBack(); break;
+                    case "recent:clear": f.history.Clear(activeTab); HistoryChanged(); break;
                 }
             }
 

@@ -104,6 +104,7 @@ namespace Blend
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
+            Motion.SmoothUi = st.SmoothUi;
             thumbCache = new ThumbCache(() => tools.FindFfmpeg(), prober, ct => tools.EnsureFfmpegAsync(p => { }, ct));
             seekThumbs = new SeekThumbCache(() => tools.FindFfmpeg(), ct => tools.EnsureFfmpegAsync(p => { }, ct));
             bar.SeekThumbProvider = sec => player?.State.Path is string p ? seekThumbs.GetFrame(p, sec) : null;
@@ -341,6 +342,8 @@ namespace Blend
             var ps = player.State;
             string path; double pos, dur;
             lock (ps) { path = ps.Path; pos = ps.Position; dur = ps.Duration; }
+            // between picking a stream and it loading, the player still reports the old video: never file that under the new one
+            if (IsStream && !string.Equals(path, loadingPath, StringComparison.OrdinalIgnoreCase)) return;
             string key = IsStream ? ResumeStore.StreamKey(CurrentStreamHash, CurrentStreamFileId) : path;
             if (string.IsNullOrEmpty(key)) return;
             if (forceFinished)
@@ -371,6 +374,7 @@ namespace Blend
             ResetTimelineForPath(player.State.Duration);
             queue.SetCurrent(loadedPath, player.State.Duration);
             RefreshQueuePopup();
+            ReopenQueueIfAsked();
             if (editMode && !IsStream) _ = LoadKeyframesAsync(loadedPath);
             autoSkip.Arm(loadedPath);
             var subs = pendingSubs;
@@ -603,6 +607,7 @@ namespace Blend
             if (!st.AutoPlayNext && st.QueueRepeat != RepeatMode.All) return;
             queue.SetCurrent(cur, player.State.Duration);
             var next = queue.Next(cur);
+            if (next == null) { queue.Refresh(); next = queue.Next(cur); }
             if (next == null) return;
             if (queue.IsStreamMode) OpenFromQueue(next.Path);
             else Open(next.Path);
@@ -621,6 +626,7 @@ namespace Blend
         {
             queue.SetCurrent(player.State.Path, player.State.Duration);
             string next = StepTarget(dir);
+            if (next == null) { queue.Refresh(); next = StepTarget(dir); }
             if (next != null)
             {
                 if (queue.IsStreamMode) OpenFromQueue(next);
@@ -681,7 +687,7 @@ namespace Blend
                 return;
             }
             if (FolderList.IsSubtitle(path)) { AddSubtitles(new[] { path }); return; }
-            if (IsStream) ResetStreamState(dropTorrent: true);
+            if (IsStream) { SaveResumeProgress(); ResetStreamState(dropTorrent: true); }
             ApplyMpvStreamOptions(false);
             OpenInternal(path, isStreamLoad: false);
         }
@@ -760,7 +766,7 @@ namespace Blend
             shownPath = null;
             loadingPath = null;
             queuePop?.ClosePopup();
-            queue.Clear();
+            queue.Reset();
             player.Command("stop");
             var ps = player.State;
             lock (ps)
@@ -1364,6 +1370,11 @@ namespace Blend
         {
             if (player?.State.HasFile != true) { ShowToast("Open a video first"); return; }
             if (PopupMenu.ShouldSwallowTrigger(bar, "queue")) return;
+            ShowQueuePopup(anchor);
+        }
+
+        void ShowQueuePopup(Rectangle anchor)
+        {
             queue.SetOrder(st.QueueOrder);
             queue.SetShuffle(st.QueueShuffle);
             queue.SetRepeat(st.QueueRepeat);
@@ -1392,11 +1403,14 @@ namespace Blend
             pop.ShuffleToggled += ToggleShuffle;
             pop.RepeatCycled += CycleRepeat;
             pop.ClearQueue += ClearUpNextQueue;
+            pop.RenameFolder = QueueRenameFolder;
+            pop.RenameRequested += () => BeginInvoke((Action)RenameFromQueue);
+            pop.UndoRequested += () => BeginInvoke((Action)UndoRenameFromQueue);
             pop.FormClosed += (o, e) => { if (queuePop == pop) { queuePop = null; thumbCts?.Cancel(); } };
             queuePop = pop;
             pop.OpenAt(bar, anchor, "queue");
 
-            if (!IsStream && PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(pop);
+            StartQueueThumbs(pop);
         }
 
         bool QueuePopupOpen => queuePop != null && !queuePop.IsClosingOrDisposed;
@@ -1411,7 +1425,7 @@ namespace Blend
                 it.Watched = !string.IsNullOrEmpty(rk) && resumeStore.IsWatched(rk);
             }
             queuePop.CurrentChanged();
-            if (!IsStream && PlayerFactory == null && thumbCache != null) _ = FillQueueThumbsAsync(queuePop);
+            StartQueueThumbs(queuePop);
         }
 
         // the bars moved or changed width: keep the popup on the queue button
@@ -1425,29 +1439,24 @@ namespace Blend
             queuePop.Follow(screen);
         }
 
-        async Task FillQueueThumbsAsync(QueuePopup pop)
+        void StartQueueThumbs(QueuePopup pop)
         {
+            if (PlayerFactory != null || thumbCache == null || pop == null) return;
             thumbCts?.Cancel();
             thumbCts?.Dispose();
             thumbCts = new CancellationTokenSource();
-            var ct = thumbCts.Token;
-            var snapshot = queue.Items.ToList();
-            foreach (var it in snapshot)
-            {
-                if (ct.IsCancellationRequested || closing || pop.IsClosingOrDisposed) return;
-                if (it.Thumbnail != null && it.Duration > 0) continue;
-                try
-                {
-                    var res = await thumbCache.EnsureAsync(it.Path, it.Duration, ct);
-                    if (ct.IsCancellationRequested || closing || pop.IsClosingOrDisposed) return;
-                    if (res.Thumb != null || res.Duration > 0)
-                    {
-                        queue.UpdateMetadata(it.Path, res.Duration, res.Thumb);
-                        pop.RefreshView();
-                    }
-                }
-                catch { }
-            }
+            _ = QueueThumbs.FillAsync(queue, QueueThumbSource, thumbCache.EnsureAsync, pop.RefreshView,
+                () => closing || pop.IsClosingOrDisposed, thumbCts.Token);
+        }
+
+        // the file a queue row's picture comes from: the video itself, or a stream that has finished saving to disk
+        string QueueThumbSource(QueueItem it)
+        {
+            if (it == null || string.IsNullOrEmpty(it.Path)) return null;
+            if (!UpNextQueue.IsUrl(it.Path)) return it.Path;
+            if (IsStream && it.IsCurrent && streamDownloader != null && streamDownloader.IsCompleted &&
+                System.IO.File.Exists(streamDownloader.SavedFilePath)) return streamDownloader.SavedFilePath;
+            return null;
         }
 
         // ---------------------------------------------------------------- undo and redo

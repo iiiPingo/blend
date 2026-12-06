@@ -18,7 +18,7 @@ namespace Blend
         {
             public Rectangle Title, Count, AutoPlay, AutoLabel;
             public RectangleF AutoPill;
-            public Rectangle Order, Shuffle, Repeat, Clear;
+            public Rectangle Order, Rename, Undo, Shuffle, Repeat, Clear;      // Rename and Undo are empty while hidden
         }
 
         public struct RowRects
@@ -72,7 +72,14 @@ namespace Blend
         public string ShuffleShortcut, RepeatShortcut;
         public event Action<string> PlayVideo, RemoveVideo, MarkUnwatched;
         public event Action<QueueOrder> OrderChanged;
-        public event Action ShuffleToggled, RepeatCycled, ClearQueue;
+        public event Action ShuffleToggled, RepeatCycled, ClearQueue, RenameRequested, UndoRequested;
+        public Func<string> RenameFolder;       // the local folder Rename works on; null or empty hides it (streams)
+        public string UndoStorePath = Paths.RenameUndo;
+        bool showRename, showUndo;
+        public bool RenameVisible => showRename;
+        public bool UndoVisible => showUndo;
+        readonly Dictionary<string, float> pillHover = new Dictionary<string, float>();
+        readonly Dictionary<string, float> pillPress = new Dictionary<string, float>();
 
         public QueuePopup(float scale, UpNextQueue queue, Func<bool> getAutoPlay, Action toggleAutoPlay)
         {
@@ -121,7 +128,7 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
-        int PopupWidth => S(408);
+        int PopupWidth => S(436);
         int HeaderH => S(76);
         int RowH => S(60);
         int ContentH => Math.Max(1, queue.Items.Count) * RowH;
@@ -173,9 +180,24 @@ namespace Blend
             var repeatRect = new Rectangle(clearRect.Left - S(6) - iconW, row2Y, iconW, row2H);
             var shuffleRect = new Rectangle(repeatRect.Left - S(4) - iconW, row2Y, iconW, row2H);
 
-            string orderText = "Order: " + QueueMeta.OrderShort(queue.Order);
-            int maxOrderW = Math.Max(S(64), shuffleRect.Left - S(8) - padX);
-            int wantOrderW = MeasureTextW(orderText, fSmall) + S(28);
+            // Undo sits left of Rename, so Rename never moves when Undo comes and goes
+            int left = shuffleRect.Left;
+            Rectangle renameRect = Rectangle.Empty, undoRect = Rectangle.Empty;
+            if (showRename)
+            {
+                int w = MeasureTextW("Rename", fSmall) + S(20);
+                renameRect = new Rectangle(left - S(8) - w, row2Y, w, row2H);
+                left = renameRect.Left;
+            }
+            if (showUndo)
+            {
+                int w = MeasureTextW("Undo", fSmall) + S(20);
+                undoRect = new Rectangle(left - S(4) - w, row2Y, w, row2H);
+                left = undoRect.Left;
+            }
+
+            int maxOrderW = Math.Max(S(64), left - S(8) - padX);
+            int wantOrderW = MeasureTextW(OrderCaption(maxOrderW), fSmall) + S(28);
             var orderRect = new Rectangle(padX, row2Y, Math.Min(wantOrderW, maxOrderW), row2H);
 
             return new HeaderRects
@@ -186,10 +208,26 @@ namespace Blend
                 AutoLabel = autoLabel,
                 AutoPill = autoPill,
                 Order = orderRect,
+                Rename = renameRect,
+                Undo = undoRect,
                 Shuffle = shuffleRect,
                 Repeat = repeatRect,
                 Clear = clearRect,
             };
+        }
+
+        // "Order: X", or just "X" when Rename and Undo leave too little room for the whole thing
+        string OrderCaption(int width)
+        {
+            string name = QueueMeta.OrderShort(queue.Order);
+            return MeasureTextW("Order: " + name, fSmall) + S(28) <= width ? "Order: " + name : name;
+        }
+
+        public void RefreshRenameState()
+        {
+            string folder = RenameFolder?.Invoke();
+            showRename = !string.IsNullOrEmpty(folder);
+            showUndo = showRename && string.Equals(EpisodeRename.UndoFolder(UndoStorePath), AnimeFolderStore.Norm(folder), StringComparison.OrdinalIgnoreCase);
         }
 
         public RowRects ComputeRowLayout(Rectangle row, QueueItem it)
@@ -269,6 +307,7 @@ namespace Blend
         public void CurrentChanged()
         {
             if (IsDisposed || closing) return;
+            RefreshRenameState();
             ResizeForItems();
             int idx = queue.Items.FindIndex(x => x.IsCurrent);
             if (idx >= 0 && (idx * RowH < sc.Value || (idx + 1) * RowH > sc.Value + ListRect().Height)) ScrollToCurrent();
@@ -319,6 +358,7 @@ namespace Blend
             triggerId = trigger;
             anchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
             SetScale(Dpi.ForRect(anchor));
+            RefreshRenameState();
             ResizeForItems();
             ScrollToCurrent();
             Place();
@@ -413,6 +453,8 @@ namespace Blend
             var hdr = ComputeHeaderLayout();
             hits["autoplay"] = hdr.AutoPlay;
             hits["order"] = hdr.Order;
+            if (!hdr.Rename.IsEmpty) hits["rename"] = hdr.Rename;
+            if (!hdr.Undo.IsEmpty) hits["undo"] = hdr.Undo;
             hits["shuffle"] = hdr.Shuffle;
             hits["repeat"] = hdr.Repeat;
             hits["clear"] = hdr.Clear;
@@ -437,7 +479,7 @@ namespace Blend
             }
         }
 
-        static readonly string[] HeaderHitKeys = { "autoplay", "order", "shuffle", "repeat", "clear" };
+        static readonly string[] HeaderHitKeys = { "autoplay", "order", "rename", "undo", "shuffle", "repeat", "clear" };
 
         string HitAt(Point p, bool rebuild = true)
         {
@@ -458,6 +500,8 @@ namespace Blend
             if (string.IsNullOrEmpty(key)) return null;
             if (key == "autoplay") return "Auto-play next video";
             if (key == "order") return "Watch order: " + QueueMeta.OrderLabel(queue.Order);
+            if (key == "rename") return "Rename the episodes in this folder";
+            if (key == "undo") return "Undo the last rename";
             if (key == "shuffle")
             {
                 string t = queue.Shuffle ? "Shuffle: On" : "Shuffle: Off";
@@ -576,6 +620,17 @@ namespace Blend
             if (string.IsNullOrEmpty(key)) return;
             if (key == "autoplay") { toggleAutoPlay?.Invoke(); Invalidate(); return; }
             if (key == "order") { if (SubMenuOpen) subMenu.CloseMenu(); else ShowOrderMenu(); return; }
+            if (key == "rename" || key == "undo")
+            {
+                if (key == "rename" ? !showRename : !showUndo) return;
+                hint.Cancel();
+                if (key == "rename") RenameRequested?.Invoke();
+                else UndoRequested?.Invoke();
+                if (closing || IsDisposed) return;
+                RefreshRenameState();
+                Invalidate();
+                return;
+            }
             if (key == "shuffle")
             {
                 if (ShuffleToggled != null) ShuffleToggled.Invoke();
@@ -666,11 +721,14 @@ namespace Blend
             bool orderHot = hover == "order";
             Theme.Fill(g, or, orderHot ? Theme.CardHi : Theme.Card, S(6));
             Theme.Stroke(g, or, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(6), Math.Max(1, s));
-            string orderText = "Order: " + QueueMeta.OrderShort(queue.Order);
             int chevW = S(16);
+            string orderText = OrderCaption(or.Width);
             var orderTextR = new Rectangle(or.X + S(8), or.Y, Math.Max(0, or.Width - S(12) - chevW), or.Height);
             TextRenderer.DrawText(g, orderText, fSmall, orderTextR, queue.Shuffle ? Theme.Dim : Theme.Text, Ux.L);
             Theme.Glyph(g, Theme.GChevronDown, fIcon, new Rectangle(or.Right - chevW - S(4), or.Y, chevW, or.Height), Theme.Sub);
+
+            if (!hdr.Rename.IsEmpty) DrawPill(g, hdr.Rename, "rename", "Rename", false);
+            if (!hdr.Undo.IsEmpty) DrawPill(g, hdr.Undo, "undo", "Undo", true);
 
             var shR = hdr.Shuffle;
             bool shOn = queue.Shuffle, shHot = hover == "shuffle";
@@ -792,6 +850,30 @@ namespace Blend
             Surface.DrawSpecularRim(g, surface, S(10), Theme.GlassRimTop, Theme.GlassRimBottom, Math.Max(1f, s));
         }
 
+        static float Amount(Dictionary<string, float> map, string key) => map.TryGetValue(key, out float v) ? v : 0f;
+
+        void AnimatePill(Dictionary<string, float> map, string key, float to, double ms)
+        {
+            if (key != "rename" && key != "undo") return;
+            string track = (map == pillHover ? "pillh:" : "pillp:") + key;
+            Motion.To(this, track, Amount(map, key), to, ms, v => { map[key] = v; Invalidate(); }, Motion.EaseOut, allowHidden: true);
+        }
+
+        // rounded pill with a 1px edge and a soft top highlight; the accent one stands out (Undo)
+        void DrawPill(Graphics g, Rectangle box, string key, string text, bool accent)
+        {
+            float h = Motion.Clamp01(Amount(pillHover, key)), p = Motion.Clamp01(Amount(pillPress, key));
+            var r = new RectangleF(box.X + 0.5f, box.Y + 0.5f + p * Math.Max(1f, s), box.Width - 1f, box.Height - 1f - p * Math.Max(1f, s));
+            float rad = r.Height / 2f;
+            Theme.Fill(g, r, Motion.Lerp(Motion.Lerp(Theme.Card, Theme.CardHi, h), Theme.CardPress, p), rad);
+            if (accent) Theme.Fill(g, r, Color.FromArgb((int)Math.Round(38 + 34 * h), Theme.Accent), rad);
+            Theme.DrawTopHighlight(g, r, rad);
+            Color edge = accent ? Color.FromArgb((int)Math.Round(140 + 80 * h), Theme.Accent) : Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
+            Theme.Stroke(g, r, edge, rad, Math.Max(1, s));
+            var textR = new Rectangle(box.X, box.Y + (int)Math.Round(p * s), box.Width, box.Height);
+            TextRenderer.DrawText(g, text, fSmall, textR, accent ? Motion.Lerp(Theme.Accent, Theme.Text, 0.35f + 0.65f * h) : Motion.Lerp(Theme.Sub, Theme.Text, h), Ux.C);
+        }
+
         // a coordinate that puts a stroke of this width squarely on the pixel grid
         static float Snap(float v, float width) => (int)Math.Round(width) % 2 == 1 ? (float)Math.Floor(v) + 0.5f : (float)Math.Round(v);
 
@@ -868,6 +950,7 @@ namespace Blend
             if (sc.MouseDown(e)) return;
             pressedKey = HitAt(e.Location, rebuild: hits.Count == 0);
             pressedPath = pressedKey != null && hitPaths.TryGetValue(pressedKey, out string p) ? p : null;
+            if (e.Button == MouseButtons.Left) AnimatePill(pillPress, pressedKey, 1f, Motion.PressMs);
             // a press on Order while its dropdown is up only puts the dropdown away (focus loss may have done so already)
             swallowOrderClick = pressedKey == "order" &&
                 (SubMenuOpen || dismissedSub == "queue-order" && sinceDismissed.ElapsedMilliseconds < 280);
@@ -879,6 +962,8 @@ namespace Blend
             string h = HitAt(e.Location);
             if (h != hover)
             {
+                AnimatePill(pillHover, hover, 0f, Motion.HoverMs);
+                AnimatePill(pillHover, h, 1f, Motion.HoverMs);
                 hover = h;
                 AnimateRowHover(h);
                 Cursor = h != null ? Cursors.Hand : Cursors.Default;
@@ -914,6 +999,7 @@ namespace Blend
         {
             base.OnMouseUp(e);
             if (sc.MouseUp(e)) return;
+            AnimatePill(pillPress, pressedKey, 0f, Motion.PressMs);
             string pKey = pressedKey;
             string pPath = pressedPath;
             pressedKey = null;
@@ -933,7 +1019,7 @@ namespace Blend
                 if (pKey.StartsWith("play:")) { PlayByPath(pPath); return; }
             }
         }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); hint.Cancel(); if (hover != null) { hover = null; AnimateRowHover(null); Invalidate(); } }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); hint.Cancel(); if (hover != null) { AnimatePill(pillHover, hover, 0f, Motion.HoverMs); hover = null; AnimateRowHover(null); Invalidate(); } }
 
         protected override void Dispose(bool disposing)
         {

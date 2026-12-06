@@ -181,7 +181,24 @@ namespace Blend
         /// <summary>Optional test override for Windows "Animation effects".</summary>
         public static bool? AnimationsEnabledOverride { get; set; }
 
-        public static bool AnimationsEnabled
+        static bool smoothUi = true;
+
+        /// <summary>The "Smooth UI" setting. Turning it off lands everything that is moving on its target at once.</summary>
+        public static bool SmoothUi
+        {
+            get => smoothUi;
+            set
+            {
+                if (smoothUi == value) return;
+                smoothUi = value;
+                if (!value) FlushAll();
+            }
+        }
+
+        /// <summary>Animate only when both Blend's Smooth UI and Windows "Animation effects" are on.</summary>
+        public static bool AnimationsEnabled => smoothUi && SystemAnimationsEnabled;
+
+        static bool SystemAnimationsEnabled
         {
             get
             {
@@ -500,6 +517,22 @@ namespace Blend
                 }
             }
             if (!ticking) StopIfIdle();
+        }
+
+        /// <summary>Snaps every running tween and spring to its target, runs their completions, and stops the timer.</summary>
+        public static void FlushAll()
+        {
+            var pending = entries.FindAll(e => !e.Removed);
+            foreach (var e in pending) e.Removed = true;
+            if (!ticking) entries.RemoveAll(e => e.Removed);
+            foreach (var e in pending)
+            {
+                if (e.Owner is Control c && (c.IsDisposed || c.Disposing)) continue;
+                var entry = e;
+                Log.Safe(() => entry.Apply(entry.IsSpring && entry.Spring != null ? entry.Spring.Target : entry.To));
+                if (entry.OnDone != null) Log.Safe(entry.OnDone);
+            }
+            StopIfIdle();
         }
 
         static Entry Find(object owner, string key)

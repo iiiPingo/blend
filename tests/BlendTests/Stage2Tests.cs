@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -106,8 +107,89 @@ namespace Blend
             Ok(Math.Abs(port.W / (double)port.H - 9.0 / 16.0) < 0.01 && port.W % 2 == 0, "9:16 portrait crop accurate (" + port + ")");
         }
 
+        // regressions: the queue stayed at one video, and rows kept the grey placeholder
+        static void QueuePickup_()
+        {
+            string dir = Path.Combine(sandbox, "pickup");
+            Directory.CreateDirectory(dir);
+            var eps = Enumerable.Range(1, 3).Select(i => Path.Combine(dir, "Show - S01E0" + i + ".mkv")).ToArray();
+            foreach (var e in eps) File.WriteAllText(e, "x");
+
+            var q = new UpNextQueue();
+            q.SyncStream("http://127.0.0.1:8090/stream/a?index=1", new[] { ("http://127.0.0.1:8090/stream/a?index=1", "Blue.Box.S02E05.mkv", 1) });
+            q.SetCurrent(eps[0]);
+            Ok(!q.IsStreamMode && q.Items.Count == 3, "a local file after a stream loads its whole folder (got " + q.Items.Count + ")");
+            Eq(eps[1], q.Next()?.Path, "Next goes to the folder's next episode, not back to the old stream");
+
+            q.Reset();
+            Eq(0, q.Items.Count, "closing the video empties the queue");
+            q.SetCurrent(eps[0]);
+            Eq(3, q.Items.Count, "reopening the same video fills the queue again");
+
+            q.SetCurrent("https://debrid.example.com/dl/Blue.Box.S02E05.mkv?token=1");
+            Ok(q.IsStreamMode && q.Items.Count == 1 && q.Items[0].IsCurrent, "a direct link is a queue of itself, with no stale folder rows");
+            q.SyncSingleStream("https://debrid.example.com/dl/x", "Blue Box S02E05: Spring?");
+            Eq("S02E05", q.Items[0].Badge, "a stream's display name is parsed even with characters a file can't have");
+
+            var dropped = new UpNextQueue();
+            dropped.Enqueue(new[] { eps[0], eps[1] });
+            dropped.SetCurrent(eps[0]);
+            Eq(3, dropped.Items.Count, "several dropped files still pick up their folder siblings");
+
+            var slashed = new UpNextQueue();
+            slashed.SetCurrent(eps[1].Replace('\\', '/'));
+            Ok(slashed.Items.Count == 3 && slashed.Items.Count(i => i.IsCurrent) == 1, "a forward-slash path matches the folder listing");
+
+            int before = slashed.Version;
+            File.WriteAllText(Path.Combine(dir, "Show - S01E04.mkv"), "x");
+            slashed.Refresh();
+            Ok(slashed.Items.Count == 4 && slashed.Version != before, "a file that arrived later is picked up before calling it the last video");
+
+            // a second fill pass starts while the cancelled first one is still extracting: rows must not stay blank
+            byte[] png;
+            using (var bmp = new Bitmap(160, 90))
+            using (var ms = new MemoryStream())
+            {
+                using (var g = Graphics.FromImage(bmp)) g.Clear(Color.SteelBlue);
+                bmp.Save(ms, ImageFormat.Png);
+                png = ms.ToArray();
+            }
+            var tq = new UpNextQueue();
+            tq.SetCurrent(eps[0]);
+            using (var cache = new ThumbCache(() => null, null))
+            using (var first = new CancellationTokenSource())
+            using (var second = new CancellationTokenSource())
+            {
+                int calls = 0, changed = 0;
+                cache.ExtractOverride = async (p, at, token) =>
+                {
+                    if (Interlocked.Increment(ref calls) == 1) await Task.Delay(Timeout.Infinite, token);
+                    return png;
+                };
+                Func<QueueItem, string> source = it => it.Path;
+                var a = QueueThumbs.FillAsync(tq, source, cache.EnsureAsync, () => changed++, () => false, first.Token);
+                for (int i = 0; i < 100 && Volatile.Read(ref calls) == 0; i++) Pump(5);
+                var b = QueueThumbs.FillAsync(tq, source, cache.EnsureAsync, () => changed++, () => false, second.Token);
+                Pump(30);
+                first.Cancel();
+                for (int i = 0; i < 300 && !(a.IsCompleted && b.IsCompleted); i++) Pump(10);
+                Ok(b.IsCompleted && tq.Items.All(i => i.Thumbnail != null), "the new pass takes over a cancelled extraction and every row gets a picture");
+                Ok(changed >= tq.Items.Count, "each new picture asks for a repaint (" + changed + ")");
+
+                var remote = new UpNextQueue();
+                remote.SyncSingleStream("https://x.example.com/a.mkv", "A");
+                int asked = 0;
+                var c = QueueThumbs.FillAsync(remote, it => null, (p, d, t) => { asked++; return cache.EnsureAsync(p, d, t); }, () => { }, () => false, second.Token);
+                for (int i = 0; i < 50 && !c.IsCompleted; i++) Pump(5);
+                Ok(c.IsCompleted && asked == 0, "a remote stream with no local file keeps the placeholder");
+                foreach (var e in eps) { try { File.Delete(ThumbCache.CachePathFor(e)); } catch { } }
+            }
+            Ok(ThumbCache.SeekPoints(1440).SequenceEqual(new double[] { 30, 2, 0 }), "a failed frame is retried earlier in the file");
+        }
+
         static void UpNextQueue_()
         {
+            QueuePickup_();
             var p1 = EpisodeParser.Parse(@"C:\Animes\[SubsPlease] Frieren - 02 (1080p) [A1B2C3D4].mkv");
             Eq("E02", p1.Badge, "parses - 02 episode badge");
             Eq("Frieren", p1.CleanTitle, "cleans group, resolution and CRC tags");

@@ -67,6 +67,7 @@ namespace Blend
                 Switch_ On(Func<bool> get, Action<bool> set) => new Switch_ { Get = get, Set = set };
                 return switches = new Dictionary<string, Switch_>
                 {
+                    { "smoothui", On(() => st.SmoothUi, v => { st.SmoothUi = v; Motion.SmoothUi = v; }) },
                     { "showskip", On(() => st.ShowSkip, v => st.ShowSkip = v) },
                     { "showanime4k", On(() => st.ShowAnime4K, v => st.ShowAnime4K = v) },
                     { "showcompare", On(() => st.ShowCompare, v => st.ShowCompare = v) },
@@ -321,7 +322,8 @@ namespace Blend
                 default:
                     yield return Card("Look",
                         Segments("theme", "Theme", 78, () => Theme.ModeName(Theme.Mode), Pair("dark", "Dark"), Pair("oled", "OLED")),
-                        new Row { Kind = RowKind.Accents, Key = "accent", Colors = Theme.Presets, Picked = () => Theme.Accent });
+                        new Row { Kind = RowKind.Accents, Key = "accent", Colors = Theme.Presets, Picked = () => Theme.Accent },
+                        Toggle_("smoothui", "Smooth UI", "Smooth animations and scrolling. Turn off for lower CPU use."));
                     yield return Card("Windows",
                         Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"),
                         Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"),
@@ -412,6 +414,7 @@ namespace Blend
         static readonly Dictionary<string, string> SearchKeywords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["theme"] = "theme dark oled light appearance look colour color",
+            ["smoothui"] = "smooth ui animations motion performance cpu lag",
             ["accent"] = "accent color colour theme custom picker",
             ["newwindow"] = "window new instance separate",
             ["lockshape"] = "window shape aspect ratio lock resize",

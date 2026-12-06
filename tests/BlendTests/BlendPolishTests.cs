@@ -309,9 +309,103 @@ namespace Blend
             }
         }
 
+        static void QueueRenameButtons_()
+        {
+            string dir = Path.Combine(sandbox, "qrename");
+            Directory.CreateDirectory(dir);
+            for (int i = 1; i <= 3; i++) File.WriteAllText(Path.Combine(dir, "[Grp] Show - 0" + i + " (1080p).mkv"), "x");
+            string undo = Path.Combine(sandbox, "qrename-undo.txt");
+
+            foreach (float scale in new[] { 1.0f, 1.5f })
+            {
+                var q = new UpNextQueue();
+                q.SetCurrent(EpisodeRename.Videos(dir)[0]);
+                string folder = dir;
+                using (var qp = new QueuePopup(scale, q, () => true, () => { }) { RenameFolder = () => folder, UndoStorePath = undo })
+                {
+                    qp.DisableAutoCloseForTest();
+                    qp.RefreshRenameState();
+                    Ok(qp.RenameVisible && !qp.UndoVisible && qp.Hits.ContainsKey("rename") && !qp.Hits.ContainsKey("undo"),
+                        "Rename shows for a local folder, Undo stays hidden before any rename, at " + scale + "x");
+
+                    EpisodeRename.Apply(EpisodeRename.Plan(EpisodeRename.Videos(dir), "Show", NameFormat.SxE, 2), (o, n) => q.ReplacePath(o, n, 0), undo);
+                    qp.RefreshRenameState();
+                    Ok(qp.UndoVisible && qp.Hits.ContainsKey("undo"), "Undo appears after a rename in this folder at " + scale + "x");
+
+                    foreach (var order in QueueMeta.AllOrders)
+                    {
+                        q.SetOrder(order);
+                        var h = qp.ComputeHeaderLayout();
+                        var row = new[] { h.Order, h.Undo, h.Rename, h.Shuffle, h.Repeat, h.Clear };
+                        bool apart = true;
+                        for (int i = 0; i + 1 < row.Length; i++) apart &= !row[i].IsEmpty && row[i].Right <= row[i + 1].Left;
+                        Ok(apart && row[0].Left >= 0 && h.Clear.Right <= qp.ClientSize.Width, "header buttons never overlap with Undo shown (" + order + ", " + scale + "x)");
+                    }
+
+                    EpisodeRename.Undo(undo, (o, n) => q.ReplacePath(o, n, 0), out int failed);
+                    qp.RefreshRenameState();
+                    Ok(failed == 0 && qp.RenameVisible && !qp.UndoVisible, "Undo hides once the names are back at " + scale + "x");
+                    Ok(q.Items.All(i => File.Exists(i.Path)), "queue paths follow the rename and the undo");
+
+                    folder = null;
+                    qp.RefreshRenameState();
+                    var none = qp.ComputeHeaderLayout();
+                    Ok(!qp.RenameVisible && none.Rename.IsEmpty && none.Undo.IsEmpty, "a stream with no local folder hides Rename and Undo");
+                }
+            }
+        }
+
+        static void SmoothUi_()
+        {
+            Ok(new Settings().SmoothUi, "Smooth UI is on by default");
+            string f = Path.Combine(sandbox, "smooth.ini");
+            new Settings { SmoothUi = false }.Save(f);
+            Ok(File.ReadAllText(f).Contains("smoothui=0") && !Settings.Load(f).SmoothUi, "smoothui=0 round-trips");
+            new Settings { SmoothUi = true }.Save(f);
+            Ok(Settings.Load(f).SmoothUi, "smoothui=1 round-trips");
+
+            var prevOverride = Motion.AnimationsEnabledOverride;
+            try
+            {
+                Motion.AnimationsEnabledOverride = true;
+                var owner = new object();
+                float a = 0f, b = 0f;
+                int done = 0;
+                Motion.SmoothUi = true;
+                Motion.To(owner, "a", 0f, 1f, 5000, v => a = v, Motion.EaseOut, () => done++);
+                Motion.SpringTo(owner, "b", 0f, 500f, v => b = v, naturalFreq: 2f, onDone: () => done++);
+                Ok(Motion.ActiveCount == 2 && Motion.TimerRunning && Motion.HighResTimerActive, "two animations are in flight");
+                Motion.SmoothUi = false;
+                Ok(Math.Abs(a - 1f) < 1e-4f && Math.Abs(b - 500f) < 1e-3f && done == 2, "turning Smooth UI off snaps tweens and springs to their targets");
+                Ok(Motion.ActiveCount == 0 && !Motion.TimerRunning && !Motion.HighResTimerActive && Motion.HighResPeriodBalance == 0,
+                    "turning Smooth UI off stops the timer and releases timeBeginPeriod(1)");
+
+                a = 0f;
+                Motion.To(owner, "a", 0f, 1f, 5000, v => a = v, Motion.EaseOut);
+                Ok(Math.Abs(a - 1f) < 1e-4f && Motion.ActiveCount == 0 && !Motion.TimerRunning, "with Smooth UI off new animations are instant");
+                Ok(!Motion.AnimationsEnabled, "Windows animations alone are not enough");
+                var many = Enumerable.Range(0, 60).Select(i => new PopupItem { Text = "Item " + i }).ToList();
+                using (var m = new PopupMenu(1f, many, 8, 200))
+                {
+                    m.Wheel(-120);
+                    Ok(m.ScrollValueForTest >= 60 && Motion.ActiveCount == 0, "with Smooth UI off the wheel scrolls without momentum");
+                }
+                Motion.SmoothUi = true;
+                Motion.AnimationsEnabledOverride = false;
+                Ok(!Motion.AnimationsEnabled, "Smooth UI alone is not enough when Windows animations are off");
+            }
+            finally
+            {
+                Motion.SmoothUi = true;
+                Motion.AnimationsEnabledOverride = prevOverride;
+            }
+        }
+
         static void BlendPolish_()
         {
             PopupGlide_();
+            QueueRenameButtons_();
+            SmoothUi_();
             if (OnHiddenDesktop) { OverlayInput_(); OverlayMove_(); }
             // ---- Quintic & S-curve easing bounds and monotonicity
             Ok(Math.Abs(Motion.EaseOutQuint(0f)) < 1e-6f, "EaseOutQuint(0) == 0");

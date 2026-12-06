@@ -803,6 +803,7 @@ namespace Blend
         // something changed in Settings: apply it live
         void ApplySettings()
         {
+            Motion.SmoothUi = st.SmoothUi;
             if (Look != appliedLook)
             {
                 appliedLook = Look;
@@ -871,7 +872,7 @@ namespace Blend
             var ps = player?.State;
             bool has = ps != null && ps.HasFile;
             // the neighbours are looked up once per file and queue change, not on every state tick
-            string key = has ? ps.Path + "|" + queue.Items.Count + "|" + queue.Repeat : "";
+            string key = has ? ps.Path + "|" + queue.Version + "|" + queue.Repeat : "";
             if (key != thumbKey) { thumbKey = key; thumbPrev = has && StepTarget(-1) != null; thumbNext = has && StepTarget(+1) != null; }
             return new ThumbState { On = st.TaskbarButtons, Playing = has && ps.Playing, Prev = thumbPrev, Next = thumbNext };
         }

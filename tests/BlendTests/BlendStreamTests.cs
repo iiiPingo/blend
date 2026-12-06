@@ -16,8 +16,105 @@ namespace Blend
 {
     static partial class Test
     {
+        static void StreamHistory_()
+        {
+            string dir = Path.Combine(sandbox, "history");
+            string file = Path.Combine(dir, "stream-history.json");
+            var now = new DateTime(2026, 3, 4, 12, 0, 0, DateTimeKind.Utc);
+            var h = new StreamHistory(file) { UtcNow = () => now };
+            Eq(0, h.Items(StreamTab.Nyaa).Count, "a missing history file reads as empty");
+
+            Func<string, StreamTab, string, StreamHistoryEntry> entry = (key, tab, title) => new StreamHistoryEntry { Tab = tab, Key = key, Title = title, Link = "magnet:?xt=urn:btih:" + key };
+            h.Record(entry("aaa", StreamTab.Nyaa, "First \"quoted\" \\ title"));
+            h.Record(entry("bbb", StreamTab.Nyaa, "Second"));
+            now = now.AddMinutes(5);
+            h.Record(entry("AAA", StreamTab.Nyaa, "First \"quoted\" \\ title"));
+            var list = h.Items(StreamTab.Nyaa);
+            Ok(list.Count == 2 && list[0].Key == "AAA" && list[0].OpenedUtc == now, "reopening bumps an item to the top with a new time, without a duplicate");
+
+            h.Record(new StreamHistoryEntry
+            {
+                Tab = StreamTab.MoviesSeries, Key = "tt1", Title = "Blue Box", Subtitle = "S02E05", Link = "https://x.example.com/v", FileIdx = 3,
+                ImdbId = "tt1", MediaType = "series", Year = "2024", PosterUrl = "https://x.example.com/p.jpg", Season = 2, Episode = 5,
+            });
+            var back = new StreamHistory(file);
+            var m = back.Items(StreamTab.MoviesSeries).Single();
+            Ok(m.IsSeries && m.Season == 2 && m.Episode == 5 && m.FileIdx == 3 && m.ImdbId == "tt1" && m.Year == "2024" && m.PosterUrl.EndsWith("p.jpg") &&
+               m.Subtitle == "S02E05" && m.Link == "https://x.example.com/v" && m.OpenedUtc == now, "every field round-trips through the file");
+            Eq("First \"quoted\" \\ title", back.Items(StreamTab.Nyaa)[0].Title, "quotes and backslashes survive");
+            var bytes = File.ReadAllBytes(file);
+            Ok(bytes.Length > 3 && bytes[0] == (byte)'{', "history file is written without a BOM");
+            Eq(1, Directory.GetFiles(dir).Length, "no temp file is left behind");
+
+            for (int i = 0; i < 30; i++) h.Record(entry("n" + i, StreamTab.Nyaa, "Item " + i));
+            Ok(h.Items(StreamTab.Nyaa).Count == StreamHistory.CapPerTab && h.Items(StreamTab.Nyaa)[0].Key == "n29", "each tab keeps the newest 25");
+            Eq(1, h.Items(StreamTab.MoviesSeries).Count, "the cap is per tab");
+            h.Remove(StreamTab.Nyaa, "n29");
+            Ok(h.Items(StreamTab.Nyaa).Count == 24 && h.Items(StreamTab.Nyaa)[0].Key == "n28", "one entry can be removed");
+            var other = new StreamHistory(file);
+            other.Record(entry("zzz", StreamTab.Magnet, "From a second window"));
+            h.Record(entry("yyy", StreamTab.Magnet, "From the first"));
+            Eq(2, h.Items(StreamTab.Magnet).Count, "two windows add to one list");
+            h.Clear(StreamTab.Nyaa);
+            Ok(h.Items(StreamTab.Nyaa).Count == 0 && h.Items(StreamTab.Magnet).Count == 2 && h.Items(StreamTab.MoviesSeries).Count == 1, "Clear empties only its own tab");
+
+            File.WriteAllText(file, "{\"items\":[{\"tab\":\"Nyaa\",");
+            var broken = new StreamHistory(file);
+            Eq(0, broken.Items(StreamTab.Nyaa).Count, "a corrupt file reads as empty");
+            broken.Record(entry("ccc", StreamTab.Nyaa, "After corruption"));
+            Eq(1, new StreamHistory(file).Items(StreamTab.Nyaa).Count, "and is replaced by a good one on the next open");
+
+            Eq("btih:abcdef", StreamHistory.KeyForLink("magnet:?xt=urn:btih:ABCDEF&dn=x"), "magnets are matched by info hash");
+            Eq(StreamHistory.KeyForLink(@"C:\V\A.mkv"), StreamHistory.KeyForLink("\"c:\\v\\a.mkv\""), "files are matched by path, whatever the case");
+
+            Eq("Just now", StreamHistory.FormatRelativeTime(now.AddSeconds(-30), now), "under a minute");
+            Eq("Just now", StreamHistory.FormatRelativeTime(now.AddMinutes(3), now), "a clock that moved back");
+            Eq("15m ago", StreamHistory.FormatRelativeTime(now.AddMinutes(-15), now), "minutes");
+            Eq("3h ago", StreamHistory.FormatRelativeTime(now.AddHours(-3), now), "hours");
+            Eq("Yesterday", StreamHistory.FormatRelativeTime(now.AddHours(-30), now), "yesterday");
+            Eq("4d ago", StreamHistory.FormatRelativeTime(now.AddDays(-4), now), "days");
+
+            if (!OnHiddenDesktop) return;
+            foreach (float dpi in new[] { 1.0f, 1.5f })
+            {
+                var store = new StreamHistory(Path.Combine(dir, "ui" + (int)(dpi * 100) + ".json"));
+                store.Record(entry("one", StreamTab.Nyaa, "[SubsPlease] Frieren - 01 (1080p).mkv"));
+                store.Record(entry("two", StreamTab.Nyaa, "[SubsPlease] Frieren - 02 (1080p).mkv"));
+                store.Record(entry("mag", StreamTab.Magnet, "Some torrent"));
+                string picked = null;
+                using (var sf = new StreamForm(dpi, new Settings { Streaming = true }, store) { ShowInTaskbar = false, Opacity = 0 })
+                {
+                    sf.StreamSelected += link => picked = link;
+                    sf.Show();
+                    sf.SetTabForTest(StreamTab.Nyaa);
+                    Pump(30);
+                    Ok(sf.RecentForTest.Count == 2 && sf.HitsForTest.ContainsKey("recent:clear"), "an empty Nyaa search shows Recently opened with Clear at " + dpi + "x");
+                    sf.SetSearchTextForTest("frieren");
+                    Ok(sf.RecentForTest.Count == 0 && !sf.HitsForTest.ContainsKey("recent:clear"), "typing switches to search at " + dpi + "x");
+                    sf.SetSearchTextForTest("");
+                    Eq(2, sf.RecentForTest.Count, "clearing the search brings the history back at " + dpi + "x");
+
+                    var x = sf.RecentRemoveRectForTest(0);
+                    sf.ClickForTest(new Point(x.X + x.Width / 2, x.Y + x.Height / 2));
+                    Ok(sf.RecentForTest.Count == 1 && sf.RecentForTest[0].Key == "one", "the x removes just that row at " + dpi + "x");
+                    var clear = sf.HitsForTest["recent:clear"];
+                    sf.ClickForTest(new Point(clear.X + clear.Width / 2, clear.Y + clear.Height / 2));
+                    Ok(sf.RecentForTest.Count == 0 && store.Items(StreamTab.Nyaa).Count == 0, "Clear empties the tab and the hint comes back at " + dpi + "x");
+
+                    sf.SetTabForTest(StreamTab.Magnet);
+                    Pump(30);
+                    var row = sf.RecentRowRectForTest(0);
+                    Ok(!row.IsEmpty && !row.IntersectsWith(sf.HitsForTest["magnet:play"]) && row.Top > sf.HitsForTest["recent:clear"].Top,
+                        "the Magnet tab lists its history below the controls at " + dpi + "x");
+                    sf.ClickForTest(new Point(row.X + row.Width / 3, row.Y + row.Height / 2));
+                    Eq("magnet:?xt=urn:btih:mag", picked, "clicking a recent torrent streams it at once at " + dpi + "x");
+                }
+            }
+        }
+
         static void BlendStream_()
         {
+            StreamHistory_();
             // 1. Settings defaults: Streaming is OFF by default, cache defaults to 256 MB
             var defSt = new Settings();
             Ok(!defSt.Streaming, "streaming is OFF by default");

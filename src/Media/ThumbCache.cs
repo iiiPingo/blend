@@ -24,7 +24,9 @@ namespace Blend
         readonly Func<CancellationToken, Task<string>> ensureFfmpeg;
         readonly MediaProber prober;
         readonly ConcurrentDictionary<string, Image> mem = new ConcurrentDictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
-        readonly ConcurrentDictionary<string, byte> inflight = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        // one extraction per video at a time; the result says whether it was cancelled (and so is worth trying again)
+        readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> inflight = new ConcurrentDictionary<string, TaskCompletionSource<bool>>(StringComparer.OrdinalIgnoreCase);
+        internal Func<string, double, CancellationToken, Task<byte[]>> ExtractOverride;   // tests: no ffmpeg
         readonly SemaphoreSlim gate = new SemaphoreSlim(2);
 
         public ThumbCache(Func<string> findFfmpeg, MediaProber prober, Func<CancellationToken, Task<string>> ensureFfmpeg = null)
@@ -95,9 +97,20 @@ namespace Blend
                 catch { }
             }
 
-            var existing = TryCached(videoPath);
-            if (existing != null) return (existing, dur);
-            if (!inflight.TryAdd(videoPath, 0)) return (null, dur);
+            TaskCompletionSource<bool> mine;
+            while (true)
+            {
+                var existing = TryCached(videoPath);
+                if (existing != null) return (existing, dur);
+                if (ct.IsCancellationRequested) return (null, dur);
+                mine = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var running = inflight.GetOrAdd(videoPath, mine);
+                if (running == mine) break;
+                // someone is already on it: wait, and take over if they were cancelled part way
+                await Task.WhenAny(running.Task, Task.Delay(Timeout.Infinite, ct)).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return (null, dur);
+                if (!running.Task.Result) return (TryCached(videoPath), dur);
+            }
 
             try
             {
@@ -108,14 +121,24 @@ namespace Blend
                     string png = CachePathFor(videoPath);
                     if (!File.Exists(png))
                     {
-                        string ffmpeg = findFfmpeg?.Invoke();
-                        if ((string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) && ensureFfmpeg != null)
-                            try { ffmpeg = await ensureFfmpeg(ct).ConfigureAwait(false); } catch { ffmpeg = null; }
-                        if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return (null, dur);
+                        var extract = ExtractOverride;
+                        if (extract == null)
+                        {
+                            string ffmpeg = findFfmpeg?.Invoke();
+                            if ((string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) && ensureFfmpeg != null)
+                                try { ffmpeg = await ensureFfmpeg(ct).ConfigureAwait(false); } catch { ffmpeg = null; }
+                            if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return (null, dur);
+                            var color = await Task.Run(() => SeekThumbCache.ProbeColorKind(ffmpeg, videoPath, ct), ct).ConfigureAwait(false);
+                            extract = (path, at, token) => Task.Run(() => SeekThumbCache.ExtractFramePng(ffmpeg, path, at, color, token), token);
+                        }
                         Directory.CreateDirectory(CacheDir);
-                        double seek = dur > 4 ? Math.Min(30, dur * 0.15) : Math.Max(0, dur * 0.25);
-                        var color = SeekThumbCache.ProbeColorKind(ffmpeg, videoPath, ct);
-                        byte[] bytes = await Task.Run(() => SeekThumbCache.ExtractFramePng(ffmpeg, videoPath, seek, color, ct), ct).ConfigureAwait(false);
+                        byte[] bytes = null;
+                        // a damaged spot or a half-downloaded file can fail at one point and decode at an earlier one
+                        foreach (double seek in SeekPoints(dur))
+                        {
+                            bytes = await extract(videoPath, seek, ct).ConfigureAwait(false);
+                            if (bytes != null || ct.IsCancellationRequested) break;
+                        }
                         if (bytes != null && SeekThumbCache.IsValidPngBytes(bytes))
                         {
                             string tmp = png + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
@@ -138,8 +161,20 @@ namespace Blend
                 finally { gate.Release(); }
             }
             catch { }
-            finally { inflight.TryRemove(videoPath, out _); }
+            finally
+            {
+                inflight.TryRemove(videoPath, out _);
+                mine.TrySetResult(ct.IsCancellationRequested);
+            }
             return (null, dur);
+        }
+
+        public static IEnumerable<double> SeekPoints(double duration)
+        {
+            double first = duration > 4 ? Math.Min(30, duration * 0.15) : Math.Max(0, duration * 0.25);
+            yield return first;
+            if (first > 2) yield return 2;
+            if (first > 0) yield return 0;
         }
 
         static Image LoadSafe(string file)
@@ -158,6 +193,39 @@ namespace Blend
             foreach (var img in mem.Values) { try { img.Dispose(); } catch { } }
             mem.Clear();
             gate.Dispose();
+        }
+    }
+
+    // Fills the Up next rows: the playing video first, then the rest in list order.
+    static class QueueThumbs
+    {
+        // source: the local file a row's picture can be decoded from, or null (a remote stream keeps the placeholder)
+        public static async Task FillAsync(UpNextQueue queue, Func<QueueItem, string> source,
+            Func<string, double, CancellationToken, Task<(Image Thumb, double Duration)>> ensure,
+            Action changed, Func<bool> stop, CancellationToken ct)
+        {
+            var snapshot = new List<QueueItem>(queue.Items);
+            int current = snapshot.FindIndex(x => x.IsCurrent);
+            if (current > 0) { var c = snapshot[current]; snapshot.RemoveAt(current); snapshot.Insert(0, c); }
+            foreach (var it in snapshot)
+            {
+                if (ct.IsCancellationRequested || stop()) return;
+                if (it.Thumbnail != null && it.Duration > 0) continue;
+                string path = it.Path, file = source(it);
+                if (string.IsNullOrEmpty(file)) continue;
+                try
+                {
+                    var res = await ensure(file, it.Duration, ct);
+                    if (ct.IsCancellationRequested || stop()) return;
+                    if (!string.Equals(path, it.Path, StringComparison.OrdinalIgnoreCase)) continue;   // renamed meanwhile
+                    if (res.Thumb != null || res.Duration > 0)
+                    {
+                        queue.UpdateMetadata(path, res.Duration, res.Thumb);
+                        changed();
+                    }
+                }
+                catch { }
+            }
         }
     }
 

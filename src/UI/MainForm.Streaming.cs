@@ -100,6 +100,7 @@ namespace Blend
             IEnumerable<(string Url, string FileName, int FileId)> pack = null)
         {
             if (string.IsNullOrEmpty(streamUrl) || player == null) return;
+            SaveResumeProgress();             // while the state still describes the video being left
             IsStream = true;
             CurrentDisplayName = displayName;
             CurrentStreamHash = infoHash;
@@ -119,11 +120,13 @@ namespace Blend
             }
             if (player == null) { pendingFile = url; return; }
 
+            SaveResumeProgress();
             ResetStreamState(dropTorrent: true);
             IsStream = true;
             CurrentDisplayName = string.IsNullOrWhiteSpace(displayName) ? url : displayName.Trim();
             CurrentStreamHash = null;
             CurrentStreamFileId = 0;
+            queue.SyncSingleStream(url.Trim(), CurrentDisplayName);
             ApplyMpvStreamOptions(true);
             OpenInternal(url.Trim(), isStreamLoad: true);
             if (downloadAndSave)
@@ -321,6 +324,7 @@ namespace Blend
                     {
                         top?.SetDownloadState(StreamDownloadStatus.Completed, 100, 0, p.SavedFilePath);
                         SyncTopProgressStrip();
+                        RefreshQueuePopup();          // the saved file can give the row its picture now
                     }
                     else if (p.Status == StreamDownloadStatus.Cancelled)
                     {

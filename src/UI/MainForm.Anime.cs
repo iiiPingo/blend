@@ -180,28 +180,41 @@ namespace Blend
         // a rename keeps resume spots and the queue, and lets go of (then reopens) the playing file
         void HookPicker(AnimePickerForm f)
         {
+            var hooks = MakeRenameHooks(() => f.RenameFolder);
+            f.Moved = hooks.Moved;
+            f.BeforeRename = hooks.Before;
+            f.AfterRename = hooks.After;
+        }
+
+        (Action<string, string> Moved, Action Before, Action After) MakeRenameHooks(Func<string> renameFolder)
+        {
             string playing = null;
             double at = 0;
             bool wasPaused = false;
-            f.Moved = (o, n) =>
+            Action<string, string> moved = (o, n) =>
             {
                 resumeStore.MovePath(o, n);
                 queue.ReplacePath(o, n, 0);
+                thumbCache?.Invalidate(o);
+                thumbCache?.Invalidate(n);
+                prober?.Invalidate(o);
+                prober?.Invalidate(n);
                 if (string.Equals(playing, o, StringComparison.OrdinalIgnoreCase)) playing = n;
             };
             // the playing file is locked by the player: let it go for the rename, then pick it up where it was
-            f.BeforeRename = () =>
+            Action before = () =>
             {
+                playing = null;
                 if (player?.State.HasFile != true) return;
                 var ps = player.State;
                 lock (ps) { playing = ps.Path; at = ps.Position; wasPaused = ps.Paused; }
-                if (!string.Equals(AnimeFolderStore.FolderOf(playing), AnimeFolderStore.Norm(f.RenameFolder), StringComparison.OrdinalIgnoreCase)) { playing = null; return; }   // the folder being renamed (or put back by Undo)
+                if (!string.Equals(AnimeFolderStore.FolderOf(playing), AnimeFolderStore.Norm(renameFolder()), StringComparison.OrdinalIgnoreCase)) { playing = null; return; }   // the folder being renamed (or put back by Undo)
                 SaveResumeProgress();
                 player.Command("stop");
             };
-            f.AfterRename = () =>
+            Action after = () =>
             {
-                if (playing == null) return;
+                if (playing == null) { RefreshQueuePopup(); return; }
                 string p = playing;
                 playing = null;
                 if (!System.IO.File.Exists(p)) return;
@@ -211,6 +224,52 @@ namespace Blend
                 pendingSaveReopenPaused = wasPaused;
                 Open(p);
             };
+            return (moved, before, after);
+        }
+
+        // ---------------------------------------------------------------- Up next: Rename and Undo
+        bool reopenQueueAfterLoad;
+
+        // the local folder Up next's Rename works on, or null while streaming
+        string QueueRenameFolder()
+        {
+            if (IsStream || queue.IsStreamMode || string.IsNullOrEmpty(queue.CurrentPath)) return null;
+            string folder = AnimeFolderStore.FolderOf(queue.CurrentPath);
+            return !string.IsNullOrEmpty(folder) && System.IO.Directory.Exists(folder) ? folder : null;
+        }
+
+        void RenameFromQueue()
+        {
+            string folder = closing ? null : QueueRenameFolder();
+            if (folder == null) return;
+            queuePop?.ClosePopup();       // the renamer is a window of its own; the list comes back when it closes
+            ShowPicker(folder, PickerMode.Rename, null, PlayingFile);
+            if (closing || IsDisposed) return;
+            queue.Refresh();
+            reopenQueueAfterLoad = true;
+            if (fileLoadedForCurrent) ReopenQueueIfAsked();
+        }
+
+        void ReopenQueueIfAsked()
+        {
+            if (!reopenQueueAfterLoad || closing || player?.State.HasFile != true) return;
+            reopenQueueAfterLoad = false;
+            ShowQueuePopup(bar.Hits.TryGetValue("queue", out var q) ? q : bar.ClientRectangle);
+        }
+
+        void UndoRenameFromQueue()
+        {
+            if (closing) return;
+            string folder = EpisodeRename.UndoFolder(Paths.RenameUndo);
+            if (folder == null) { RefreshQueuePopup(); return; }
+            var hooks = MakeRenameHooks(() => folder);
+            hooks.Before();
+            int back = 0, failed = 0;
+            try { back = EpisodeRename.Undo(Paths.RenameUndo, hooks.Moved, out failed); }
+            finally { hooks.After(); }
+            queue.Refresh();
+            ShowToast("Put back " + back + " file name" + (back == 1 ? "" : "s") + (failed > 0 ? "; " + failed + " couldn't be" : ""));
+            RefreshQueuePopup();
         }
 
         string PlayingFolder => player?.State.HasFile == true ? AnimeFolderStore.FolderOf(player.State.Path) : null;

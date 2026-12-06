@@ -64,6 +64,7 @@ namespace Blend
                     if (st.FolderMenu && (Paths.Sandbox == null || FileAssoc.Root != "Software")) Log.Safe(() => FileAssoc.SetFolderMenu(Application.ExecutablePath, true));
                     Theme.SetMode(Theme.ParseMode(st.Theme));
                     if (Theme.TryHex(st.Accent, out var accent)) Theme.SetAccent(accent);
+                    Motion.SmoothUi = st.SmoothUi;
                     Application.Run(new MainForm(st, file));
                 }
                 catch (Exception ex)
@@ -86,6 +87,7 @@ namespace Blend
             Startup.PrepareUiThread();
             Theme.SetMode(Theme.ParseMode(st.Theme));
             if (Theme.TryHex(st.Accent, out var accent)) Theme.SetAccent(accent);
+            Motion.SmoothUi = st.SmoothUi;
             try
             {
                 // "Blend.exe --rename" with no folder: ask for one
