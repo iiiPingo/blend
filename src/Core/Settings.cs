@@ -40,6 +40,8 @@ namespace Blend
         public double OsdSeconds = DefaultOsdSeconds;    // osdseconds: seconds on-screen OSD/toast messages stay visible
         public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
         public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true;
+        public bool ShowRecentlyPlayed = true;           // showrecent=0: hide Recently played strip on EmptyView (Spacebar resume still works)
+        public bool ShowRecentlyPlayedThumbs = true;     // showrecentthumbs=0: compact file-names-only strip on EmptyView
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
         public bool SeekPreview = true;                  // seekpreview=0: hide seekbar thumbnail preview
         public bool NewWindow;                           // newwindow=1: open each video in its own Blend window
@@ -113,7 +115,7 @@ namespace Blend
         public Rectangle StreamWindow = Rectangle.Empty; // streamwindow=x,y,w,h
         public string SubSourceApiKey = "";              // subsourceapikey: personal SubSource API key (local only)
         public string SubDlApiKey = "";                  // subdlapikey: personal SubDL API key (local only)
-        public string OnlineSubProvider = "subsource";   // onlinesubprovider=subsource|subdl
+        public string OnlineSubProvider = "opensubtitles"; // onlinesubprovider=opensubtitles|subsource|subdl
         public string OnlineSubLang = "ar,en";           // onlinesublang=ar,en|ar|en|all
         public bool OnlineSubHideHi;                     // onlinesubhidehi=1
         public bool OnlineSubSaveBeside;                 // onlinesubsavebeside=1
@@ -139,7 +141,7 @@ namespace Blend
             if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
             StreamCacheMb = ClampStreamCacheMb(StreamCacheMb);
             string prov = (OnlineSubProvider ?? "").Trim().ToLowerInvariant();
-            OnlineSubProvider = prov == "subdl" ? "subdl" : "subsource";
+            OnlineSubProvider = (prov == "subdl" || prov == "subsource" || prov == "opensubtitles") ? prov : "opensubtitles";
             string lang = (OnlineSubLang ?? "").Trim().ToLowerInvariant();
             OnlineSubLang = (lang == "ar" || lang == "en" || lang == "all" || lang == "ar,en") ? lang : "ar,en";
             Subs.Clamp();
@@ -193,6 +195,8 @@ namespace Blend
                         case "showqueue": s.ShowQueue = v != "0"; break;
                         case "showcopy": s.ShowCopy = v != "0"; break;
                         case "showspeed": s.ShowSpeed = v != "0"; break;
+                        case "showrecent": s.ShowRecentlyPlayed = v != "0"; break;
+                        case "showrecentthumbs": s.ShowRecentlyPlayedThumbs = v != "0"; break;
                         case "chapterticks": s.ChapterTicks = v != "0"; break;
                         case "seekpreview": s.SeekPreview = v != "0"; break;
                         case "newwindow": s.NewWindow = v == "1"; break;
@@ -352,6 +356,8 @@ namespace Blend
                 ["showqueue"] = Flag(ShowQueue),
                 ["showcopy"] = Flag(ShowCopy),
                 ["showspeed"] = Flag(ShowSpeed),
+                ["showrecent"] = Flag(ShowRecentlyPlayed),
+                ["showrecentthumbs"] = Flag(ShowRecentlyPlayedThumbs),
                 ["chapterticks"] = Flag(ChapterTicks),
                 ["seekpreview"] = Flag(SeekPreview),
                 ["newwindow"] = Flag(NewWindow),
@@ -446,7 +452,7 @@ namespace Blend
         {
             "theme", "accent", "smoothui", "autocheckupdates", "lastupdatecheck", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "pinstay", "screensharebar", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
-            "showbars", "showedit", "showqueue", "showcopy", "showspeed", "chapterticks", "seekpreview", "newwindow",
+            "showbars", "showedit", "showqueue", "showcopy", "showspeed", "showrecent", "showrecentthumbs", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",

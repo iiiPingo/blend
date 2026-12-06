@@ -25,6 +25,8 @@ namespace Blend
         readonly Dictionary<string, Bitmap> recentThumbs = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
 
         public bool Fullscreen, Maximized, Mini, ShowStream;
+        public bool ShowRecentlyPlayed = true;
+        public bool ShowRecentlyPlayedThumbs = true;
 
         public event Action BrowseClicked, StreamClicked;
         public event Action<string> RecentClicked, RecentRemoveClicked;
@@ -122,6 +124,7 @@ namespace Blend
         struct StripLayout
         {
             public bool Show;
+            public bool TextOnly;
             public Rectangle StripRect;
             public Rectangle HeaderRect;
             public Rectangle ClearRect;
@@ -130,7 +133,8 @@ namespace Blend
             public Rectangle[] Removes;
         }
 
-        bool CanShowRecentStrip => recentItems.Count > 0 && !Compact && Height >= S(450) && Width >= S(520);
+        bool CanShowRecentStrip => ShowRecentlyPlayed && recentItems.Count > 0 && !Compact &&
+            (ShowRecentlyPlayedThumbs ? (Height >= S(450) && Width >= S(520)) : (Height >= S(380) && Width >= S(460)));
 
         int ButtonRowY
         {
@@ -139,9 +143,9 @@ namespace Blend
                 if (Compact) return Height / 2 + S(6);
                 if (CanShowRecentStrip)
                 {
-                    int heroY = (int)Math.Round(Height * 0.40) + S(6);
+                    int heroY = (int)Math.Round(Height * (ShowRecentlyPlayedThumbs ? 0.40 : 0.44)) + S(6);
                     int minY = S(TopBar.BarHeight + 162);
-                    int maxY = Height - S(236);
+                    int maxY = Height - S(ShowRecentlyPlayedThumbs ? 236 : 148);
                     return Math.Max(minY, Math.Min(maxY, heroY));
                 }
                 return Height / 2 + S(32);
@@ -179,9 +183,10 @@ namespace Blend
             int availW = Math.Min(S(980), Width - sidePad * 2);
             if (availW < S(220)) return empty;
 
-            int gap = S(12);
+            bool textOnly = !ShowRecentlyPlayedThumbs;
+            int gap = S(textOnly ? 10 : 12);
             int minCardW = S(148);
-            int maxCardW = S(196);
+            int maxCardW = S(textOnly ? 210 : 196);
             int maxFit = Math.Min(5, (availW + gap) / (minCardW + gap));
             int count = Math.Min(recentItems.Count, maxFit);
             if (count <= 0) return empty;
@@ -189,8 +194,8 @@ namespace Blend
             // Compute balanced card width for the visible row (prefer up to 4-5 cards cleanly centered)
             int cardW = Math.Min(maxCardW, (availW - gap * (count - 1)) / count);
             if (cardW < minCardW) return empty;
-            int thumbH = (int)Math.Round(cardW * 9.0 / 16.0);
-            int footerH = S(42);
+            int thumbH = textOnly ? 0 : (int)Math.Round(cardW * 9.0 / 16.0);
+            int footerH = S(textOnly ? 48 : 42);
             int cardH = thumbH + footerH;
 
             int headerH = S(22);
@@ -223,13 +228,16 @@ namespace Blend
             {
                 int cx = cardsX + i * (cardW + gap);
                 cards[i] = new Rectangle(cx, cardsY, cardW, cardH);
-                thumbs[i] = new Rectangle(cx, cardsY, cardW, thumbH);
-                removes[i] = new Rectangle(cx + cardW - rmSize - rmPad, cardsY + rmPad, rmSize, rmSize);
+                thumbs[i] = textOnly ? Rectangle.Empty : new Rectangle(cx, cardsY, cardW, thumbH);
+                removes[i] = textOnly
+                    ? new Rectangle(cx + cardW - rmSize - S(7), cardsY + (cardH - rmSize) / 2, rmSize, rmSize)
+                    : new Rectangle(cx + cardW - rmSize - rmPad, cardsY + rmPad, rmSize, rmSize);
             }
 
             return new StripLayout
             {
                 Show = true,
+                TextOnly = textOnly,
                 StripRect = new Rectangle(stripX, stripTop, stripW, totalH),
                 HeaderRect = headerRect,
                 ClearRect = clearRect,
@@ -241,6 +249,7 @@ namespace Blend
 
         // Test & layout inspection helpers
         public bool ShowsRecentStrip => ComputeStripLayout().Show;
+        public bool IsRecentStripTextOnly => ComputeStripLayout().TextOnly;
         public int VisibleRecentCardCount => ComputeStripLayout().Cards.Length;
         public Rectangle RecentClearRectForTest => ComputeStripLayout().ClearRect;
         public Rectangle RecentCardRectForTest(int index)
@@ -407,57 +416,102 @@ namespace Blend
 
                 Theme.Fill(g, cardF, isHov ? cardBgHover : cardBg, cardRad);
 
-                // Thumbnail clipped to card's rounded top corners
-                var prevClip = g.Clip;
-                using (var cardPath = Theme.Round(cardF, cardRad))
-                using (var thumbClip = new Region(cardPath))
+                if (sl.TextOnly)
                 {
-                    thumbClip.Intersect(thumbF);
-                    g.Clip = thumbClip;
-
-                    if (recentThumbs.TryGetValue(entry.Path, out var bmp) && bmp != null)
-                    {
-                        DrawCoverImage(g, bmp, thumbF);
-                    }
-                    else
-                    {
-                        g.FillRectangle(Theme.Brush(thumbPlaceholder), thumbF);
-                        DrawPlayPlaceholderGlyph(g, thumbF, isHov ? Theme.Sub : Theme.Dim);
-                    }
-
-                    // Slim 2.5px accent progress bar along the bottom edge of the thumbnail
+                    // Slim 2px accent progress bar clipped cleanly along the bottom edge of the pill/card
                     if (entry.Duration > 0 && entry.Position > 0)
                     {
-                        float frac = Math.Max(0.02f, Math.Min(1f, (float)(entry.Position / entry.Duration)));
-                        float barH = Math.Max(2f, 2.5f * s);
-                        var trackR = new RectangleF(thumbF.X, thumbF.Bottom - barH, thumbF.Width, barH);
-                        g.FillRectangle(Theme.Brush(Color.FromArgb(135, 0, 0, 0)), trackR);
-                        var fillR = new RectangleF(thumbF.X, thumbF.Bottom - barH, Math.Max(barH, thumbF.Width * frac), barH);
-                        g.FillRectangle(Theme.Brush(Theme.Accent), fillR);
+                        var prevClip = g.Clip;
+                        using (var cardPath = Theme.Round(cardF, cardRad))
+                        {
+                            g.SetClip(cardPath);
+                            float frac = Math.Max(0.02f, Math.Min(1f, (float)(entry.Position / entry.Duration)));
+                            float barH = Math.Max(2f, 2f * s);
+                            var trackR = new RectangleF(cardF.X, cardF.Bottom - barH, cardF.Width, barH);
+                            g.FillRectangle(Theme.Brush(Color.FromArgb(90, 0, 0, 0)), trackR);
+                            var fillR = new RectangleF(cardF.X, cardF.Bottom - barH, Math.Max(barH, cardF.Width * frac), barH);
+                            g.FillRectangle(Theme.Brush(Theme.Accent), fillR);
+                        }
+                        g.Clip = prevClip;
+                    }
+
+                    int padX = S(10);
+                    int rightReserve = isHov ? (rm.Width + S(12)) : padX;
+                    int textW = Math.Max(16, card.Width - padX - rightReserve);
+                    int liftI = (int)Math.Round(lift);
+                    var titleR = new Rectangle(card.X + padX, card.Y + liftI + S(7), textW, S(17));
+                    MixedText.Draw(g, string.IsNullOrWhiteSpace(entry.Title) ? RecentMediaStore.DefaultTitle(entry.Path) : entry.Title, fCardTitle, titleR, Theme.Text);
+
+                    string meta = FormatTimeBadge(entry.Position, entry.Duration);
+                    if (meta.Length > 0)
+                    {
+                        var metaR = new RectangleF(card.X + padX, titleR.Bottom + S(2), textW, S(15));
+                        Surface.DrawText(g, meta, fCardMeta, metaR, Theme.Dim, Ux.L);
+                    }
+
+                    if (isHov)
+                    {
+                        var rmF = new RectangleF(rm.X, rm.Y + lift, rm.Width, rm.Height);
+                        bool rmHot = hoverRemove == i;
+                        Color rmBg = rmHot ? Color.FromArgb(225, Theme.CloseRed) : Color.FromArgb(175, 16, 16, 20);
+                        Theme.Fill(g, rmF, rmBg, rmF.Height * 0.5f);
+                        Surface.DrawText(g, "\u00D7", fClose, new RectangleF(rmF.X, rmF.Y - 0.5f * s, rmF.Width, rmF.Height), Color.White, Ux.C);
                     }
                 }
-                g.Clip = prevClip;
-
-                // Subtle hover x button in top-right corner of thumbnail
-                if (isHov)
+                else
                 {
-                    var rmF = new RectangleF(rm.X, rm.Y + lift, rm.Width, rm.Height);
-                    bool rmHot = hoverRemove == i;
-                    Color rmBg = rmHot ? Color.FromArgb(225, Theme.CloseRed) : Color.FromArgb(175, 16, 16, 20);
-                    Theme.Fill(g, rmF, rmBg, rmF.Height * 0.5f);
-                    Surface.DrawText(g, "\u00D7", fClose, new RectangleF(rmF.X, rmF.Y - 0.5f * s, rmF.Width, rmF.Height), Color.White, Ux.C);
-                }
+                    // Thumbnail clipped to card's rounded top corners
+                    var prevClip = g.Clip;
+                    using (var cardPath = Theme.Round(cardF, cardRad))
+                    using (var thumbClip = new Region(cardPath))
+                    {
+                        thumbClip.Intersect(thumbF);
+                        g.Clip = thumbClip;
 
-                // Footer: 1-line Arabic+Latin safe ellipsized title + muted time badge
-                int padX = S(8);
-                var titleR = new Rectangle(card.X + padX, (int)Math.Round(thumbF.Bottom) + S(5), Math.Max(16, card.Width - padX * 2), S(17));
-                MixedText.Draw(g, string.IsNullOrWhiteSpace(entry.Title) ? RecentMediaStore.DefaultTitle(entry.Path) : entry.Title, fCardTitle, titleR, Theme.Text);
+                        if (recentThumbs.TryGetValue(entry.Path, out var bmp) && bmp != null)
+                        {
+                            DrawCoverImage(g, bmp, thumbF);
+                        }
+                        else
+                        {
+                            g.FillRectangle(Theme.Brush(thumbPlaceholder), thumbF);
+                            DrawPlayPlaceholderGlyph(g, thumbF, isHov ? Theme.Sub : Theme.Dim);
+                        }
 
-                string meta = FormatTimeBadge(entry.Position, entry.Duration);
-                if (meta.Length > 0)
-                {
-                    var metaR = new RectangleF(card.X + padX, titleR.Bottom + S(1), Math.Max(16, card.Width - padX * 2), S(15));
-                    Surface.DrawText(g, meta, fCardMeta, metaR, Theme.Dim, Ux.L);
+                        // Slim 2.5px accent progress bar along the bottom edge of the thumbnail
+                        if (entry.Duration > 0 && entry.Position > 0)
+                        {
+                            float frac = Math.Max(0.02f, Math.Min(1f, (float)(entry.Position / entry.Duration)));
+                            float barH = Math.Max(2f, 2.5f * s);
+                            var trackR = new RectangleF(thumbF.X, thumbF.Bottom - barH, thumbF.Width, barH);
+                            g.FillRectangle(Theme.Brush(Color.FromArgb(135, 0, 0, 0)), trackR);
+                            var fillR = new RectangleF(thumbF.X, thumbF.Bottom - barH, Math.Max(barH, thumbF.Width * frac), barH);
+                            g.FillRectangle(Theme.Brush(Theme.Accent), fillR);
+                        }
+                    }
+                    g.Clip = prevClip;
+
+                    // Subtle hover x button in top-right corner of thumbnail
+                    if (isHov)
+                    {
+                        var rmF = new RectangleF(rm.X, rm.Y + lift, rm.Width, rm.Height);
+                        bool rmHot = hoverRemove == i;
+                        Color rmBg = rmHot ? Color.FromArgb(225, Theme.CloseRed) : Color.FromArgb(175, 16, 16, 20);
+                        Theme.Fill(g, rmF, rmBg, rmF.Height * 0.5f);
+                        Surface.DrawText(g, "\u00D7", fClose, new RectangleF(rmF.X, rmF.Y - 0.5f * s, rmF.Width, rmF.Height), Color.White, Ux.C);
+                    }
+
+                    // Footer: 1-line Arabic+Latin safe ellipsized title + muted time badge
+                    int padX = S(8);
+                    var titleR = new Rectangle(card.X + padX, (int)Math.Round(thumbF.Bottom) + S(5), Math.Max(16, card.Width - padX * 2), S(17));
+                    MixedText.Draw(g, string.IsNullOrWhiteSpace(entry.Title) ? RecentMediaStore.DefaultTitle(entry.Path) : entry.Title, fCardTitle, titleR, Theme.Text);
+
+                    string meta = FormatTimeBadge(entry.Position, entry.Duration);
+                    if (meta.Length > 0)
+                    {
+                        var metaR = new RectangleF(card.X + padX, titleR.Bottom + S(1), Math.Max(16, card.Width - padX * 2), S(15));
+                        Surface.DrawText(g, meta, fCardMeta, metaR, Theme.Dim, Ux.L);
+                    }
                 }
 
                 // Border rim

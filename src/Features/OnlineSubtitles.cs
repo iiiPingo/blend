@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -14,7 +15,7 @@ using System.Threading.Tasks;
 
 namespace Blend
 {
-    enum OnlineSubProvider { SubSource, SubDl }
+    enum OnlineSubProvider { OpenSubtitles, SubSource, SubDl }
     enum OnlineSubLangFilter { ArEn, Arabic, English, All }
 
     sealed class OnlineSubTitleItem
@@ -59,11 +60,13 @@ namespace Blend
         public List<string> AmbiguousEntries = new List<string>();
     }
 
-    // Online subtitle search & download for SubSource (BYO API key) and SubDL (BYO API key).
-    // Includes smart title cleanup, release tag matching, safe zip extraction, season-pack episode auto-pick,
+    // Online subtitle search & download for OpenSubtitles (zero-key via Stremio v3), SubSource (BYO API key), and SubDL (BYO API key).
+    // Includes smart title cleanup, release tag matching, safe zip/gz extraction, season-pack episode auto-pick,
     // automatic Windows-1256 -> UTF-8 Arabic encoding repair, and save-beside-video resolution.
     static class OnlineSubtitles
     {
+        public const string CinemetaBase = "https://v3-cinemeta.strem.io";
+        public const string OpenSubtitlesBase = "https://opensubtitles-v3.strem.io";
         public const string SubSourceBase = "https://api.subsource.net/api/v1";
         public const string SubDlBase = "https://api.subdl.com/api/v1/subtitles";
         public const string SubDlDownloadHost = "https://dl.subdl.com";
@@ -71,13 +74,27 @@ namespace Blend
 
         static readonly HttpClient Http = CreateHttpClient();
 
+        public static void EnsureTlsSupport()
+        {
+            try
+            {
+                // Enable TLS 1.2 and TLS 1.3 (12288) on .NET Framework 4.8
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+            }
+            catch
+            {
+                try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+            }
+        }
+
         static HttpClient CreateHttpClient()
         {
+            EnsureTlsSupport();
             var handler = new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
             };
-            var c = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+            var c = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
             string ver = "1.4";
             try
             {
@@ -88,6 +105,32 @@ namespace Blend
             c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Blend/" + ver);
             c.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
             return c;
+        }
+
+        public static string ProviderKey(OnlineSubProvider p)
+        {
+            switch (p)
+            {
+                case OnlineSubProvider.SubSource: return "subsource";
+                case OnlineSubProvider.SubDl: return "subdl";
+                default: return "opensubtitles";
+            }
+        }
+
+        public static OnlineSubProvider ResolveDefaultProvider(string savedProvider, string subSourceKey, string subDlKey)
+        {
+            bool hasSubSource = !string.IsNullOrWhiteSpace(subSourceKey);
+            bool hasSubDl = !string.IsNullOrWhiteSpace(subDlKey);
+            if (!hasSubSource && !hasSubDl)
+                return OnlineSubProvider.OpenSubtitles;
+
+            switch ((savedProvider ?? "").Trim().ToLowerInvariant())
+            {
+                case "opensubtitles": return OnlineSubProvider.OpenSubtitles;
+                case "subdl": return OnlineSubProvider.SubDl;
+                case "subsource": return OnlineSubProvider.SubSource;
+                default: return hasSubSource ? OnlineSubProvider.SubSource : OnlineSubProvider.SubDl;
+            }
         }
 
         public static string TempDir =>
@@ -180,8 +223,22 @@ namespace Blend
             if (s.StartsWith("turkish") || s == "tur") return "tr";
             if (s.StartsWith("korean") || s == "kor") return "ko";
             if (s.StartsWith("italian") || s == "ita") return "it";
-            if (s.StartsWith("portuguese") || s == "por") return "pt";
+            if (s.StartsWith("portuguese") || s == "por" || s == "pob" || s == "pt-br") return "pt";
             if (s.StartsWith("russian") || s == "rus") return "ru";
+            if (s.StartsWith("chinese") || s == "chi" || s == "zho") return "zh";
+            if (s.StartsWith("dutch") || s == "dut" || s == "nld") return "nl";
+            if (s.StartsWith("polish") || s == "pol") return "pl";
+            if (s.StartsWith("swedish") || s == "swe") return "sv";
+            if (s.StartsWith("indonesian") || s == "ind") return "id";
+            if (s.StartsWith("vietnamese") || s == "vie") return "vi";
+            if (s.StartsWith("thai") || s == "tha") return "th";
+            if (s.StartsWith("hebrew") || s == "heb") return "he";
+            if (s.StartsWith("persian") || s.StartsWith("farsi") || s == "per" || s == "fas") return "fa";
+            if (s.StartsWith("ukrainian") || s == "ukr") return "uk";
+            if (s.StartsWith("romanian") || s == "rum" || s == "ron") return "ro";
+            if (s.StartsWith("czech") || s == "cze" || s == "ces") return "cs";
+            if (s.StartsWith("hungarian") || s == "hun") return "hu";
+            if (s.StartsWith("greek") || s == "gre" || s == "ell") return "el";
             return s.Length >= 2 ? s.Substring(0, 2) : s;
         }
 
@@ -305,6 +362,82 @@ namespace Blend
             return false;
         }
 
+        public static bool IsSeasonEpisodeMatch(string releaseName, int? season, int? episode)
+        {
+            if (string.IsNullOrWhiteSpace(releaseName) || (!season.HasValue && !episode.HasValue)) return false;
+            var meta = DetectVideoMeta(releaseName);
+            if (season.HasValue && episode.HasValue)
+            {
+                if (meta.Season.HasValue && meta.Episode.HasValue)
+                    return meta.Season.Value == season.Value && meta.Episode.Value == episode.Value;
+                if (!meta.Season.HasValue && meta.Episode.HasValue)
+                    return meta.Episode.Value == episode.Value;
+                return false;
+            }
+            if (episode.HasValue)
+                return meta.Episode.HasValue && meta.Episode.Value == episode.Value;
+            if (season.HasValue)
+            {
+                if (meta.Season.HasValue) return meta.Season.Value == season.Value;
+                string sTag = "s" + season.Value.ToString("00", CultureInfo.InvariantCulture);
+                string sShort = "season " + season.Value.ToString(CultureInfo.InvariantCulture);
+                string low = releaseName.ToLowerInvariant();
+                return Regex.IsMatch(low, @"(?:^|[^a-z0-9])" + Regex.Escape(sTag) + @"(?:$|[^0-9])") ||
+                       low.Contains(sShort);
+            }
+            return false;
+        }
+
+        public static string FormatRequestError(string prefix, Exception ex, params string[] secrets)
+        {
+            if (ex == null) return SanitizeError(prefix, secrets);
+            Exception cur = ex;
+            Exception deepest = ex;
+            SocketException sock = null;
+            WebException web = null;
+            int depth = 0;
+            while (cur != null && depth++ < 10)
+            {
+                if (cur is AggregateException agg && agg.InnerExceptions.Count > 0)
+                {
+                    cur = agg.InnerExceptions[0];
+                    continue;
+                }
+                if (cur is SocketException se) sock = se;
+                if (cur is WebException we) web = we;
+                if (!string.IsNullOrWhiteSpace(cur.Message) &&
+                    !cur.Message.Equals("An error occurred while sending the request.", StringComparison.OrdinalIgnoreCase))
+                {
+                    deepest = cur;
+                }
+                cur = cur.InnerException;
+            }
+
+            string detail;
+            if (sock != null && (sock.SocketErrorCode == SocketError.ConnectionReset || sock.SocketErrorCode == SocketError.ConnectionAborted))
+                detail = "Connection was reset by the server or network (check VPN/DNS, or try OpenSubtitles or SubDL).";
+            else if (sock != null && sock.SocketErrorCode == SocketError.HostNotFound)
+                detail = "Server host could not be resolved (check DNS or internet connection).";
+            else if (sock != null && sock.SocketErrorCode == SocketError.TimedOut)
+                detail = "Connection timed out.";
+            else if (ex is TaskCanceledException)
+                detail = "Request timed out.";
+            else if (web != null && web.Status == WebExceptionStatus.TrustFailure)
+                detail = "SSL/TLS certificate verification failed.";
+            else if (web != null && web.Status == WebExceptionStatus.SecureChannelFailure)
+                detail = "Secure TLS handshake failed.";
+            else
+            {
+                string msg = deepest?.Message ?? ex.Message ?? "Network error.";
+                if (msg.IndexOf("forcibly closed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    msg.IndexOf("connection was closed", StringComparison.OrdinalIgnoreCase) >= 0)
+                    detail = "Connection was reset by the server or network (check VPN/DNS, or try OpenSubtitles or SubDL).";
+                else
+                    detail = msg;
+            }
+            return SanitizeError(prefix + ": " + detail, secrets);
+        }
+
         // ---------------------------------------------------------------- security & encoding repair
         public static string SanitizeError(string message, params string[] secrets)
         {
@@ -385,7 +518,7 @@ namespace Blend
         }
 
         public static OnlineSubExtractResult ExtractSubtitleFromZip(
-            string zipPath, string destDir, string videoPathOrName, string langCode, string preferredEntry = null)
+            string zipPath, string destDir, string videoPathOrName, string langCode, string preferredEntry = null, int? preferredEpisode = null)
         {
             var res = new OnlineSubExtractResult { ZipTempPath = zipPath };
             if (string.IsNullOrEmpty(zipPath) || !File.Exists(zipPath))
@@ -433,7 +566,7 @@ namespace Blend
                     }
                     else
                     {
-                        int? vidEp = SubtitleMatcher.EpisodeNumber(videoPathOrName);
+                        int? vidEp = preferredEpisode ?? SubtitleMatcher.EpisodeNumber(videoPathOrName);
                         if (vidEp.HasValue)
                         {
                             var epMatches = validEntries.Where(e => SubtitleMatcher.EpisodeNumber(e.Name) == vidEp.Value).ToList();
@@ -735,14 +868,193 @@ namespace Blend
             return (titles, subs);
         }
 
+        public static List<OnlineSubTitleItem> ParseCinemetaSearch(string json, string fallbackType = "Movie")
+        {
+            var titles = new List<OnlineSubTitleItem>();
+            var root = MiniJson.Parse(json) as Dictionary<string, object>;
+            if (root == null) return titles;
+            if (!root.TryGetValue("metas", out var mObj) || !(mObj is List<object> arr)) return titles;
+
+            foreach (var item in arr)
+            {
+                var d = item as Dictionary<string, object>;
+                if (d == null) continue;
+                string id = Str(d, "imdb_id", "id");
+                string title = Str(d, "name", "title");
+                if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(title)) continue;
+                string year = Str(d, "releaseInfo", "year");
+                if (year.Length > 4)
+                {
+                    var ym = Regex.Match(year, @"(19|20)\d{2}");
+                    if (ym.Success) year = ym.Value;
+                }
+                string rawType = Str(d, "type");
+                string type = string.IsNullOrEmpty(rawType)
+                    ? fallbackType
+                    : (rawType.IndexOf("series", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       rawType.IndexOf("tv", StringComparison.OrdinalIgnoreCase) >= 0 ? "Series" : "Movie");
+                titles.Add(new OnlineSubTitleItem
+                {
+                    Provider = OnlineSubProvider.OpenSubtitles,
+                    Id = id,
+                    Title = title,
+                    Year = year,
+                    Type = type,
+                });
+            }
+            return titles;
+        }
+
+        public static List<OnlineSubItem> ParseOpenSubtitlesList(string json, OnlineSubLangFilter langFilter, bool hideHi)
+        {
+            var subs = new List<OnlineSubItem>();
+            var root = MiniJson.Parse(json) as Dictionary<string, object>;
+            if (root == null) return subs;
+            if (!root.TryGetValue("subtitles", out var sObj) || !(sObj is List<object> arr)) return subs;
+
+            foreach (var item in arr)
+            {
+                var d = item as Dictionary<string, object>;
+                if (d == null) continue;
+                string url = Str(d, "url");
+                if (string.IsNullOrEmpty(url)) continue;
+
+                string rawLang = Str(d, "lang", "language");
+                string code = NormalizeLangCode(rawLang);
+                if (!MatchesLangFilter(code, langFilter)) continue;
+
+                string id = Str(d, "id");
+                string rel = Str(d, "movieReleaseName", "subtitleFileName", "release_name", "name");
+                if (string.IsNullOrEmpty(rel)) rel = "Subtitle #" + (string.IsNullOrEmpty(id) ? (subs.Count + 1).ToString(CultureInfo.InvariantCulture) : id);
+
+                bool hi = Bool(d, "hi", "hearingImpaired", "hearing_impaired") ||
+                          Regex.IsMatch(rel, @"(?:^|[\s._\-\[\(])(?:HI|SDH)(?=$|[\s._\-\]\)])", RegexOptions.IgnoreCase);
+                if (hideHi && hi) continue;
+
+                string author = Str(d, "releaseGroup", "author", "uploader");
+                subs.Add(new OnlineSubItem
+                {
+                    Provider = OnlineSubProvider.OpenSubtitles,
+                    Id = string.IsNullOrEmpty(id) ? url : id,
+                    ReleaseName = rel,
+                    LangCode = code,
+                    LangLabel = string.IsNullOrEmpty(code) ? "?" : code.ToUpperInvariant(),
+                    HearingImpaired = hi,
+                    Author = author,
+                    DownloadUrl = url,
+                });
+            }
+            return subs;
+        }
+
         // ---------------------------------------------------------------- live HTTP API calls
-        static string FriendlyHttpError(HttpStatusCode status)
+        static string FriendlyHttpError(HttpStatusCode status, bool requiresKey = true)
         {
             int code = (int)status;
-            if (code == 401 || code == 403) return "Invalid API key. Check your key or enter a new one.";
+            if (code == 401 || code == 403) return requiresKey ? "Invalid API key. Check your key or enter a new one." : "Subtitle server refused the request (" + code + ").";
             if (code == 429) return "Rate limit reached. Please wait a moment and try again.";
             if (code == 404) return "No matching subtitles found.";
             return "Subtitle server returned an error (" + code + ").";
+        }
+
+        public static async Task<OnlineSubSearchResult> SearchOpenSubtitlesTitlesAsync(string query, CancellationToken ct)
+        {
+            var res = new OnlineSubSearchResult();
+            if (string.IsNullOrWhiteSpace(query)) { res.Error = "Enter a title to search."; return res; }
+            string q = Uri.EscapeDataString(query.Trim());
+            string movieUrl = CinemetaBase + "/catalog/movie/top/search=" + q + ".json";
+            string seriesUrl = CinemetaBase + "/catalog/series/top/search=" + q + ".json";
+
+            async Task<(bool Ok, List<OnlineSubTitleItem> Items, string Err)> FetchCatalog(string url, string kind)
+            {
+                try
+                {
+                    using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                    using (var resp = await Http.SendAsync(req, ct).ConfigureAwait(false))
+                    {
+                        if (!resp.IsSuccessStatusCode) return (false, null, FriendlyHttpError(resp.StatusCode, false));
+                        string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        return (true, ParseCinemetaSearch(body, kind), null);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) { return (false, null, FormatRequestError("Couldn't reach OpenSubtitles catalog", ex)); }
+            }
+
+            try
+            {
+                var movieTask = FetchCatalog(movieUrl, "Movie");
+                var seriesTask = FetchCatalog(seriesUrl, "Series");
+                await Task.WhenAll(movieTask, seriesTask).ConfigureAwait(false);
+
+                var mr = movieTask.Result;
+                var sr = seriesTask.Result;
+                if (!mr.Ok && !sr.Ok)
+                {
+                    res.Error = mr.Err ?? sr.Err ?? "Couldn't reach OpenSubtitles catalog.";
+                    return res;
+                }
+
+                // Interleave series and movies so both show near the top, deduping by IMDb ID
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var mList = mr.Items ?? new List<OnlineSubTitleItem>();
+                var sList = sr.Items ?? new List<OnlineSubTitleItem>();
+                int max = Math.Max(mList.Count, sList.Count);
+                for (int i = 0; i < max && res.Titles.Count < 24; i++)
+                {
+                    if (i < sList.Count && seen.Add(sList[i].Id)) res.Titles.Add(sList[i]);
+                    if (i < mList.Count && seen.Add(mList[i].Id) && res.Titles.Count < 24) res.Titles.Add(mList[i]);
+                }
+                res.Ok = true;
+                return res;
+            }
+            catch (OperationCanceledException) { res.Error = ""; return res; }
+            catch (Exception ex)
+            {
+                res.Error = FormatRequestError("Couldn't reach OpenSubtitles catalog", ex);
+                return res;
+            }
+        }
+
+        public static async Task<OnlineSubSearchResult> ListOpenSubtitlesAsync(
+            string imdbId, bool isSeries, int? season, int? episode, OnlineSubLangFilter langFilter, bool hideHi, CancellationToken ct)
+        {
+            var res = new OnlineSubSearchResult();
+            if (string.IsNullOrWhiteSpace(imdbId)) { res.Error = "Pick a title first."; return res; }
+
+            string idPart = Uri.EscapeDataString(imdbId.Trim());
+            string url;
+            if (isSeries)
+            {
+                int sNum = season.HasValue && season.Value > 0 ? season.Value : 1;
+                int eNum = episode.HasValue && episode.Value > 0 ? episode.Value : 1;
+                url = OpenSubtitlesBase + "/subtitles/series/" + idPart + ":" +
+                      sNum.ToString(CultureInfo.InvariantCulture) + ":" +
+                      eNum.ToString(CultureInfo.InvariantCulture) + ".json";
+            }
+            else
+            {
+                url = OpenSubtitlesBase + "/subtitles/movie/" + idPart + ".json";
+            }
+
+            try
+            {
+                using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                using (var resp = await Http.SendAsync(req, ct).ConfigureAwait(false))
+                {
+                    if (!resp.IsSuccessStatusCode) { res.Error = FriendlyHttpError(resp.StatusCode, false); return res; }
+                    string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    res.Subtitles = ParseOpenSubtitlesList(body, langFilter, hideHi);
+                    res.Ok = true;
+                    return res;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { res.Error = ""; return res; }
+            catch (Exception ex)
+            {
+                res.Error = FormatRequestError("Couldn't reach OpenSubtitles", ex);
+                return res;
+            }
         }
 
         public static async Task<OnlineSubSearchResult> SearchSubSourceTitlesAsync(string query, string apiKey, CancellationToken ct)
@@ -767,10 +1079,10 @@ namespace Blend
                     }
                 }
             }
-            catch (OperationCanceledException) { res.Error = ""; return res; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { res.Error = ""; return res; }
             catch (Exception ex)
             {
-                res.Error = SanitizeError("Couldn't reach SubSource: " + ex.Message, apiKey);
+                res.Error = FormatRequestError("Couldn't reach SubSource", ex, apiKey);
                 return res;
             }
         }
@@ -801,53 +1113,76 @@ namespace Blend
                     }
                 }
             }
-            catch (OperationCanceledException) { res.Error = ""; return res; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { res.Error = ""; return res; }
             catch (Exception ex)
             {
-                res.Error = SanitizeError("Couldn't load SubSource subtitles: " + ex.Message, apiKey);
+                res.Error = FormatRequestError("Couldn't load SubSource subtitles", ex, apiKey);
                 return res;
             }
         }
 
         public static async Task<OnlineSubSearchResult> SearchSubDlAsync(
-            string query, OnlineSubLangFilter langFilter, bool hideHi, string apiKey, CancellationToken ct)
+            string query, OnlineSubLangFilter langFilter, bool hideHi, string apiKey, CancellationToken ct,
+            int? season = null, int? episode = null)
         {
             var res = new OnlineSubSearchResult();
             if (string.IsNullOrWhiteSpace(apiKey)) { res.Error = "Enter your SubDL API key first."; return res; }
             if (string.IsNullOrWhiteSpace(query)) { res.Error = "Enter a title to search."; return res; }
 
-            var sb = new StringBuilder(SubDlBase);
-            sb.Append("?api_key=").Append(Uri.EscapeDataString(apiKey.Trim()));
-            sb.Append("&film_name=").Append(Uri.EscapeDataString(query.Trim()));
-            string langParam = SubDlLangParam(langFilter);
-            if (!string.IsNullOrEmpty(langParam)) sb.Append("&languages=").Append(Uri.EscapeDataString(langParam));
-            sb.Append("&subs_per_page=30&releases=1&comment=1&unpack=1");
-            if (hideHi) sb.Append("&hi=0");
+            string BuildUrl(int? sNum, int? eNum)
+            {
+                var sb = new StringBuilder(SubDlBase);
+                sb.Append("?api_key=").Append(Uri.EscapeDataString(apiKey.Trim()));
+                sb.Append("&film_name=").Append(Uri.EscapeDataString(query.Trim()));
+                string langParam = SubDlLangParam(langFilter);
+                if (!string.IsNullOrEmpty(langParam)) sb.Append("&languages=").Append(Uri.EscapeDataString(langParam));
+                if (sNum.HasValue && sNum.Value > 0) sb.Append("&season_number=").Append(sNum.Value.ToString(CultureInfo.InvariantCulture));
+                if (eNum.HasValue && eNum.Value > 0) sb.Append("&episode_number=").Append(eNum.Value.ToString(CultureInfo.InvariantCulture));
+                sb.Append("&subs_per_page=30&releases=1&comment=1&unpack=1");
+                if (hideHi) sb.Append("&hi=0");
+                return sb.ToString();
+            }
 
             try
             {
-                using (var req = new HttpRequestMessage(HttpMethod.Get, sb.ToString()))
+                using (var req = new HttpRequestMessage(HttpMethod.Get, BuildUrl(season, episode)))
                 using (var resp = await Http.SendAsync(req, ct).ConfigureAwait(false))
                 {
                     if (!resp.IsSuccessStatusCode) { res.Error = FriendlyHttpError(resp.StatusCode); return res; }
                     string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                     var parsed = ParseSubDlResponse(body, langFilter, hideHi);
+
+                    // Fallback to full-season packs if episode-specific query returned zero subtitles
+                    if (parsed.Subtitles.Count == 0 && episode.HasValue && episode.Value > 0 && !ct.IsCancellationRequested)
+                    {
+                        using (var req2 = new HttpRequestMessage(HttpMethod.Get, BuildUrl(season, null)))
+                        using (var resp2 = await Http.SendAsync(req2, ct).ConfigureAwait(false))
+                        {
+                            if (resp2.IsSuccessStatusCode)
+                            {
+                                string body2 = await resp2.Content.ReadAsStringAsync().ConfigureAwait(false);
+                                var parsed2 = ParseSubDlResponse(body2, langFilter, hideHi);
+                                if (parsed2.Subtitles.Count > 0) parsed = parsed2;
+                            }
+                        }
+                    }
+
                     res.Titles = parsed.Titles;
                     res.Subtitles = parsed.Subtitles;
                     res.Ok = true;
                     return res;
                 }
             }
-            catch (OperationCanceledException) { res.Error = ""; return res; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { res.Error = ""; return res; }
             catch (Exception ex)
             {
-                res.Error = SanitizeError("Couldn't reach SubDL: " + ex.Message, apiKey);
+                res.Error = FormatRequestError("Couldn't reach SubDL", ex, apiKey);
                 return res;
             }
         }
 
         public static async Task<OnlineSubExtractResult> DownloadAndExtractAsync(
-            OnlineSubItem item, string apiKey, string videoPathOrName, CancellationToken ct)
+            OnlineSubItem item, string apiKey, string videoPathOrName, CancellationToken ct, int? preferredEpisode = null)
         {
             var res = new OnlineSubExtractResult();
             if (item == null || string.IsNullOrWhiteSpace(item.DownloadUrl))
@@ -864,22 +1199,36 @@ namespace Blend
                         req.Headers.TryAddWithoutValidation("X-API-Key", apiKey.Trim());
                     using (var resp = await Http.SendAsync(req, ct).ConfigureAwait(false))
                     {
-                        if (!resp.IsSuccessStatusCode) { res.Error = FriendlyHttpError(resp.StatusCode); return res; }
+                        if (!resp.IsSuccessStatusCode) { res.Error = FriendlyHttpError(resp.StatusCode, item.Provider != OnlineSubProvider.OpenSubtitles); return res; }
                         byte[] data = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                         if (data == null || data.Length < 4) { res.Error = "Downloaded file was empty."; return res; }
+
+                        // GZIP signature 0x1F 0x8B (OpenSubtitles / CDN gz payloads)
+                        if (data[0] == 0x1F && data[1] == 0x8B)
+                        {
+                            using (var msIn = new MemoryStream(data))
+                            using (var gz = new GZipStream(msIn, CompressionMode.Decompress))
+                            using (var msOut = new MemoryStream())
+                            {
+                                gz.CopyTo(msOut);
+                                data = msOut.ToArray();
+                            }
+                            if (data.Length < 4) { res.Error = "Downloaded archive was empty."; return res; }
+                        }
 
                         // ZIP signature PK\x03\x04
                         if (data[0] == 0x50 && data[1] == 0x4B)
                         {
                             string zipFile = Path.Combine(TempDir, "dl_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
                             File.WriteAllBytes(zipFile, data);
-                            return ExtractSubtitleFromZip(zipFile, TempDir, videoPathOrName, item.LangCode);
+                            return ExtractSubtitleFromZip(zipFile, TempDir, videoPathOrName, item.LangCode, null, preferredEpisode);
                         }
                         else
                         {
-                            // Direct subtitle file fallback
+                            // Direct subtitle file (.srt / .vtt / .ass)
                             byte[] utf8 = DecodeSubtitleBytesToUtf8(data, item.LangCode);
-                            string outFile = Path.Combine(TempDir, "sub_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".srt");
+                            string ext = DetectDirectSubExt(utf8, item.DownloadUrl, item.ReleaseName);
+                            string outFile = Path.Combine(TempDir, "sub_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ext);
                             File.WriteAllBytes(outFile, utf8);
                             res.Ok = true;
                             res.ExtractedPath = outFile;
@@ -888,12 +1237,27 @@ namespace Blend
                     }
                 }
             }
-            catch (OperationCanceledException) { res.Error = ""; return res; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { res.Error = ""; return res; }
             catch (Exception ex)
             {
-                res.Error = SanitizeError("Couldn't download subtitle: " + ex.Message, apiKey);
+                res.Error = FormatRequestError("Couldn't download subtitle", ex, apiKey);
                 return res;
             }
+        }
+
+        static string DetectDirectSubExt(byte[] utf8Bytes, string url, string releaseName)
+        {
+            try
+            {
+                string head = Encoding.UTF8.GetString(utf8Bytes, 0, Math.Min(64, utf8Bytes.Length)).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+                if (head.StartsWith("WEBVTT", StringComparison.OrdinalIgnoreCase)) return ".vtt";
+                if (head.StartsWith("[Script Info]", StringComparison.OrdinalIgnoreCase)) return ".ass";
+            }
+            catch { }
+            string check = (url ?? "") + " " + (releaseName ?? "");
+            if (check.IndexOf(".vtt", StringComparison.OrdinalIgnoreCase) >= 0) return ".vtt";
+            if (check.IndexOf(".ass", StringComparison.OrdinalIgnoreCase) >= 0) return ".ass";
+            return ".srt";
         }
     }
 }

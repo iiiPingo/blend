@@ -826,6 +826,8 @@ namespace Blend
             gestures.HoldEnabled = st.Hold2x;
             toast.HoldSeconds = skipToast.HoldSeconds = volumeHud.HoldSeconds = st.OsdSeconds;
             if (emptyView.ShowStream != st.Streaming) { emptyView.ShowStream = st.Streaming; emptyView.Invalidate(); }
+            if (emptyView.ShowRecentlyPlayed != st.ShowRecentlyPlayed || emptyView.ShowRecentlyPlayedThumbs != st.ShowRecentlyPlayedThumbs)
+                RefreshEmptyRecent();
             if (torrEngine != null && torrEngine.IsRunning)
                 _ = torrEngine.UpdateCacheSizeAsync(st.StreamCacheMb);
             if (IsStream && player != null)

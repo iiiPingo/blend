@@ -159,11 +159,37 @@ namespace Blend
                         }
                         Directory.CreateDirectory(CacheDir);
                         byte[] bytes = null;
-                        // a damaged spot or a half-downloaded file can fail at one point and decode at an earlier one
-                        foreach (double seek in SeekPoints(dur))
+                        // When using real ffmpeg (not unit-test ExtractOverride), probe mid-video timestamps and skip near-black frames
+                        if (ExtractOverride == null)
                         {
-                            bytes = await extract(videoPath, seek, token).ConfigureAwait(false);
-                            if (bytes != null || token.IsCancellationRequested) break;
+                            byte[] fallback = null;
+                            foreach (double seek in RecentMediaStore.ProbeTimestamps(0, dur))
+                            {
+                                var cand = await extract(videoPath, seek, token).ConfigureAwait(false);
+                                if (token.IsCancellationRequested) break;
+                                if (cand == null || !SeekThumbCache.IsValidPngBytes(cand)) continue;
+                                fallback = fallback ?? cand;
+                                bool usable = false;
+                                try
+                                {
+                                    using (var ms = new MemoryStream(cand, false))
+                                    using (var img = Image.FromStream(ms))
+                                    using (var bmp = new Bitmap(img))
+                                        usable = RecentMediaStore.IsFrameUsable(bmp);
+                                }
+                                catch { }
+                                if (usable) { bytes = cand; break; }
+                            }
+                            if (bytes == null) bytes = fallback;
+                        }
+                        if (bytes == null && !token.IsCancellationRequested)
+                        {
+                            // a damaged spot or a half-downloaded file can fail at one point and decode at an earlier one
+                            foreach (double seek in SeekPoints(dur))
+                            {
+                                bytes = await extract(videoPath, seek, token).ConfigureAwait(false);
+                                if (bytes != null || token.IsCancellationRequested) break;
+                            }
                         }
                         if (bytes != null && SeekThumbCache.IsValidPngBytes(bytes))
                         {

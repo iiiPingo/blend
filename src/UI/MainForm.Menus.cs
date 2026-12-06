@@ -27,6 +27,24 @@ namespace Blend
             menu.OpenAt(bar, anchor, trigger);
         }
 
+        void OpenSubtitleMenuFromShortcut()
+        {
+            if (closing || player == null || !player.State.HasFile) return;
+            var cur = Cursor.Position;
+            if (Bounds.Contains(cur))
+            {
+                if (PopupMenu.ShouldSwallowTrigger(this, "subs")) return;
+                var wa = Screen.FromPoint(cur).WorkingArea;
+                int rows = Math.Max(6, Math.Min(15, (wa.Height - S(32)) / S(28)));
+                PopupMenu menu = null;
+                PageTurn turn = (items, keep) => menu.SetItems(items, keep);
+                menu = new PopupMenu(s, SubsPage(turn, null), rows, S(290)) { PreferAbove = false };
+                menu.OpenAt(this, new Rectangle(PointToClient(cur), new Size(1, 1)), "subs");
+                return;
+            }
+            OpenMenu("subs", bar.Hits.TryGetValue("subs", out var sr) ? sr : bar.ClientRectangle, t => SubsPage(t, null), 290);
+        }
+
         // the first row of a page: a way back when it was opened from another page, else its name
         static PopupItem Title(string text, Action back) => back != null ? PopupItem.Back(text, back) : PopupItem.Header(text);
 

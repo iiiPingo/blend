@@ -81,7 +81,7 @@ namespace Blend
             new ShortcutAction("back", "Back 5 seconds", ShortcutCategory.Navigation, Keys.Left),
             new ShortcutAction("forward", "Forward 5 seconds", ShortcutCategory.Navigation, Keys.Right),
             new ShortcutAction("back30", "Back 30 seconds", ShortcutCategory.Navigation, Keys.Shift | Keys.Left, Keys.J),
-            new ShortcutAction("forward30", "Forward 30 seconds", ShortcutCategory.Navigation, Keys.Shift | Keys.Right, Keys.L),
+            new ShortcutAction("forward30", "Forward 30 seconds", ShortcutCategory.Navigation, Keys.Shift | Keys.Right),
             new ShortcutAction("nextchapter", "Next chapter", ShortcutCategory.Navigation, Keys.PageDown, Keys.Tab),
             new ShortcutAction("prevchapter", "Previous chapter", ShortcutCategory.Navigation, Keys.PageUp, Keys.Shift | Keys.Tab),
             new ShortcutAction("framenext", "Next frame", ShortcutCategory.Navigation, Keys.OemPeriod),
@@ -108,7 +108,7 @@ namespace Blend
             new ShortcutAction("copysubs", "Copy frame with subtitles", ShortcutCategory.VideoAudio).WithKeywords("screenshot clipboard"),
 
             // Subtitles
-            new ShortcutAction("submenu", "Subtitle settings menu", ShortcutCategory.Subtitles).WithKeywords("cc subtitles caption track style"),
+            new ShortcutAction("submenu", "Subtitle settings menu", ShortcutCategory.Subtitles, Keys.L).WithKeywords("cc subtitles caption track style"),
             new ShortcutAction("subsecondary", "Secondary subtitle menu", ShortcutCategory.Subtitles).WithKeywords("cc dual subtitle top"),
             new ShortcutAction("subsync", "Auto subtitle sync", ShortcutCategory.Subtitles).WithKeywords("timing delay align"),
             new ShortcutAction("subload", "Load subtitle file", ShortcutCategory.Subtitles).WithKeywords("srt ass external subtitle"),

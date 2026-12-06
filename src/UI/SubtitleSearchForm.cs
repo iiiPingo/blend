@@ -11,13 +11,13 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    // Seamless Dark/OLED Online Subtitle Browser for SubSource & SubDL (BYO API key).
-    // Supports 2-step SubSource title->subtitles flow, 1-step SubDL flow with title switcher,
-    // inline season-pack zip file picker, in-popup API key setup card, and 1-click primary/secondary attach.
+    // Seamless Dark/OLED Online Subtitle Browser for OpenSubtitles (zero-key), SubSource & SubDL (BYO API key).
+    // Supports 2-step OpenSubtitles & SubSource title->subtitles flow, 1-step SubDL flow with title switcher,
+    // inline season/episode filter pills, inline season-pack zip file picker, in-popup API key setup card, and 1-click primary/secondary attach.
     sealed class SubtitleSearchForm : Form
     {
-        public const int DefaultWidth = 720, DefaultHeight = 560;
-        public const int MinWidth = 560, MinHeight = 440;
+        public const int DefaultWidth = 760, DefaultHeight = 560;
+        public const int MinWidth = 600, MinHeight = 440;
 
         float s;
         readonly Settings st;
@@ -140,6 +140,8 @@ namespace Blend
             Font fTitle, fBody, fBold, fSmall, fMeta, fBadge;
             readonly TextBox searchBox;
             readonly TextBox keyBox;
+            readonly TextBox seasonBox;
+            readonly TextBox episodeBox;
             readonly SmoothScroller sc;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
 
@@ -147,6 +149,8 @@ namespace Blend
             OnlineSubLangFilter langFilter;
             bool hideHi, saveBeside, revealKey;
             float providerSlideT;
+            int? seasonFilter, episodeFilter;
+            bool syncingSeInputs;
 
             ViewMode mode = ViewMode.Subtitles;
             bool loading, downloading;
@@ -167,6 +171,7 @@ namespace Blend
             List<string> zipEntries = new List<string>();
 
             Rectangle listArea, scrollThumbRect, searchFieldRect, keyFieldRect, setupCardRect;
+            Rectangle seasonFieldRect, episodeFieldRect;
             int contentH, hoverRow = -1, pressedRow = -1;
             string hoverKey, pressedKey;
             bool draggingScroll;
@@ -183,22 +188,17 @@ namespace Blend
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
                 BackColor = Theme.Bg;
 
-                // Default to whichever provider has a key saved; otherwise remember last provider
-                bool hasSubSource = !string.IsNullOrWhiteSpace(f.st.SubSourceApiKey);
-                bool hasSubDl = !string.IsNullOrWhiteSpace(f.st.SubDlApiKey);
-                if (f.st.OnlineSubProvider == "subdl" && (hasSubDl || !hasSubSource))
-                    provider = OnlineSubProvider.SubDl;
-                else if (hasSubSource)
-                    provider = OnlineSubProvider.SubSource;
-                else if (hasSubDl)
-                    provider = OnlineSubProvider.SubDl;
-                else
-                    provider = f.st.OnlineSubProvider == "subdl" ? OnlineSubProvider.SubDl : OnlineSubProvider.SubSource;
-
-                providerSlideT = provider == OnlineSubProvider.SubDl ? 1f : 0f;
+                // Default to OpenSubtitles when no keys are saved; otherwise remember last selected provider
+                provider = OnlineSubtitles.ResolveDefaultProvider(f.st.OnlineSubProvider, f.st.SubSourceApiKey, f.st.SubDlApiKey);
+                providerSlideT = ProviderIndex(provider);
                 langFilter = OnlineSubtitles.ParseLangFilter(f.st.OnlineSubLang);
                 hideHi = f.st.OnlineSubHideHi;
                 saveBeside = !f.isStream && f.st.OnlineSubSaveBeside;
+                mode = IsTwoStepProvider ? ViewMode.Titles : ViewMode.Subtitles;
+
+                var meta = OnlineSubtitles.DetectVideoMeta(f.videoPathOrName);
+                seasonFilter = meta.Season;
+                episodeFilter = meta.Episode;
 
                 BuildFonts();
 
@@ -221,6 +221,11 @@ namespace Blend
                 searchBox.GotFocus += (o, e) => Invalidate();
                 searchBox.LostFocus += (o, e) => Invalidate();
                 Controls.Add(searchBox);
+
+                seasonBox = CreateSeTextBox(seasonFilter, isSeason: true);
+                episodeBox = CreateSeTextBox(episodeFilter, isSeason: false);
+                Controls.Add(seasonBox);
+                Controls.Add(episodeBox);
 
                 keyBox = TextInputs.Enhance(new TextBox
                 {
@@ -263,14 +268,140 @@ namespace Blend
                 BuildFonts();
                 searchBox.Font = fBody;
                 keyBox.Font = fBody;
+                seasonBox.Font = fSmall;
+                episodeBox.Font = fSmall;
                 DoLayout();
                 Invalidate();
             }
 
             int S(float v) => (int)Math.Round(v * s);
 
-            string ActiveApiKey => provider == OnlineSubProvider.SubSource ? (f.st.SubSourceApiKey ?? "").Trim() : (f.st.SubDlApiKey ?? "").Trim();
-            bool HasApiKey => ActiveApiKey.Length > 0;
+            static float ProviderIndex(OnlineSubProvider p) =>
+                p == OnlineSubProvider.OpenSubtitles ? 0f : p == OnlineSubProvider.SubSource ? 1f : 2f;
+
+            bool IsTwoStepProvider => provider == OnlineSubProvider.OpenSubtitles || provider == OnlineSubProvider.SubSource;
+
+            string ActiveApiKey => provider == OnlineSubProvider.SubSource ? (f.st.SubSourceApiKey ?? "").Trim()
+                : provider == OnlineSubProvider.SubDl ? (f.st.SubDlApiKey ?? "").Trim()
+                : "";
+            bool HasApiKey => provider == OnlineSubProvider.OpenSubtitles || ActiveApiKey.Length > 0;
+
+            TextBox CreateSeTextBox(int? initial, bool isSeason)
+            {
+                var tb = TextInputs.Enhance(new TextBox
+                {
+                    BorderStyle = BorderStyle.None,
+                    BackColor = Theme.CardSoft,
+                    ForeColor = Theme.Text,
+                    Font = fSmall,
+                    MaxLength = 3,
+                    TextAlign = HorizontalAlignment.Center,
+                    Text = initial.HasValue ? initial.Value.ToString() : "",
+                });
+                tb.KeyPress += (o, e) =>
+                {
+                    if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar)) e.Handled = true;
+                };
+                tb.KeyDown += (o, e) =>
+                {
+                    if (e.KeyCode == Keys.Enter)
+                    {
+                        e.SuppressKeyPress = true;
+                        CommitSeInputs(triggerRefresh: true);
+                    }
+                    else if (e.KeyCode == Keys.Up)
+                    {
+                        e.SuppressKeyPress = true;
+                        NudgeSe(isSeason, +1);
+                    }
+                    else if (e.KeyCode == Keys.Down)
+                    {
+                        e.SuppressKeyPress = true;
+                        NudgeSe(isSeason, -1);
+                    }
+                };
+                tb.LostFocus += (o, e) => { CommitSeInputs(triggerRefresh: true); Invalidate(); };
+                tb.GotFocus += (o, e) => Invalidate();
+                return tb;
+            }
+
+            static int? ParsePositiveInt(string raw)
+            {
+                if (int.TryParse((raw ?? "").Trim(), out int n) && n > 0 && n <= 999) return n;
+                return null;
+            }
+
+            void SyncSeTextBoxes()
+            {
+                syncingSeInputs = true;
+                try
+                {
+                    seasonBox.Text = seasonFilter.HasValue ? seasonFilter.Value.ToString() : "";
+                    episodeBox.Text = episodeFilter.HasValue ? episodeFilter.Value.ToString() : "";
+                }
+                finally { syncingSeInputs = false; }
+            }
+
+            void NudgeSe(bool isSeason, int delta)
+            {
+                if (isSeason)
+                {
+                    int cur = seasonFilter ?? 0;
+                    int next = Math.Max(1, Math.Min(99, cur + delta));
+                    seasonFilter = next;
+                }
+                else
+                {
+                    int cur = episodeFilter ?? 0;
+                    int next = Math.Max(1, Math.Min(999, cur + delta));
+                    episodeFilter = next;
+                }
+                SyncSeTextBoxes();
+                OnSeFilterChanged();
+            }
+
+            void ClearSeFilter()
+            {
+                if (!seasonFilter.HasValue && !episodeFilter.HasValue) return;
+                seasonFilter = null;
+                episodeFilter = null;
+                SyncSeTextBoxes();
+                OnSeFilterChanged();
+            }
+
+            void CommitSeInputs(bool triggerRefresh)
+            {
+                if (syncingSeInputs) return;
+                int? nextS = ParsePositiveInt(seasonBox.Text);
+                int? nextE = ParsePositiveInt(episodeBox.Text);
+                bool changed = nextS != seasonFilter || nextE != episodeFilter;
+                seasonFilter = nextS;
+                episodeFilter = nextE;
+                SyncSeTextBoxes();
+                if (changed && triggerRefresh) OnSeFilterChanged();
+                else Invalidate();
+            }
+
+            void OnSeFilterChanged()
+            {
+                DoLayout();
+                Invalidate();
+                if (!HasApiKey) return;
+                if (provider == OnlineSubProvider.OpenSubtitles && mode == ViewMode.Subtitles && selectedTitle != null && selectedTitle.Type == "Series")
+                {
+                    _ = LoadTitleSubtitlesAsync(selectedTitle);
+                }
+                else if (provider == OnlineSubProvider.SubDl && !string.IsNullOrWhiteSpace(searchBox.Text))
+                {
+                    _ = RunSearchAsync();
+                }
+                else if (provider == OnlineSubProvider.SubSource && mode == ViewMode.Subtitles)
+                {
+                    RebuildVisibleSubs();
+                    sc.JumpTo(0);
+                    Invalidate();
+                }
+            }
 
             public void OnOpen()
             {
@@ -295,9 +426,9 @@ namespace Blend
             {
                 if (provider == next) return;
                 provider = next;
-                f.st.OnlineSubProvider = next == OnlineSubProvider.SubDl ? "subdl" : "subsource";
+                f.st.OnlineSubProvider = OnlineSubtitles.ProviderKey(next);
                 f.st.Save();
-                Motion.To(this, "prov", providerSlideT, provider == OnlineSubProvider.SubDl ? 1f : 0f, Motion.HoverMs,
+                Motion.To(this, "prov", providerSlideT, ProviderIndex(next), Motion.HoverMs,
                     v => { providerSlideT = v; Invalidate(); }, Motion.EaseOutQuint);
 
                 CancelInFlight();
@@ -309,7 +440,7 @@ namespace Blend
                 selectedTitle = null;
                 subDlTitleFilterId = "";
                 zipEntries.Clear();
-                mode = provider == OnlineSubProvider.SubSource ? ViewMode.Titles : ViewMode.Subtitles;
+                mode = IsTwoStepProvider ? ViewMode.Titles : ViewMode.Subtitles;
                 keyBox.Text = "";
                 revealKey = false;
                 keyBox.UseSystemPasswordChar = true;
@@ -332,8 +463,8 @@ namespace Blend
                 Invalidate();
                 if (HasApiKey)
                 {
-                    if (provider == OnlineSubProvider.SubSource && mode == ViewMode.Subtitles && selectedTitle != null)
-                        _ = LoadSubSourceTitleAsync(selectedTitle);
+                    if (IsTwoStepProvider && mode == ViewMode.Subtitles && selectedTitle != null)
+                        _ = LoadTitleSubtitlesAsync(selectedTitle);
                     else if (!string.IsNullOrWhiteSpace(searchBox.Text))
                         _ = RunSearchAsync();
                 }
@@ -347,8 +478,8 @@ namespace Blend
                 Invalidate();
                 if (HasApiKey)
                 {
-                    if (provider == OnlineSubProvider.SubSource && mode == ViewMode.Subtitles && selectedTitle != null)
-                        _ = LoadSubSourceTitleAsync(selectedTitle);
+                    if (IsTwoStepProvider && mode == ViewMode.Subtitles && selectedTitle != null)
+                        _ = LoadTitleSubtitlesAsync(selectedTitle);
                     else if (!string.IsNullOrWhiteSpace(searchBox.Text))
                         _ = RunSearchAsync();
                 }
@@ -383,6 +514,7 @@ namespace Blend
 
             async Task RunSearchAsync()
             {
+                CommitSeInputs(triggerRefresh: false);
                 if (!HasApiKey) { DoLayout(); Invalidate(); return; }
                 string q = (searchBox.Text ?? "").Trim();
                 if (q.Length == 0) { errorMessage = "Type a title to search."; Invalidate(); return; }
@@ -397,16 +529,18 @@ namespace Blend
                 selectedTitle = null;
                 subDlTitleFilterId = "";
                 zipEntries.Clear();
-                mode = provider == OnlineSubProvider.SubSource ? ViewMode.Titles : ViewMode.Subtitles;
+                mode = IsTwoStepProvider ? ViewMode.Titles : ViewMode.Subtitles;
                 sc.JumpTo(0);
                 DoLayout();
                 Invalidate();
 
                 OnlineSubSearchResult res;
-                if (provider == OnlineSubProvider.SubSource)
+                if (provider == OnlineSubProvider.OpenSubtitles)
+                    res = await OnlineSubtitles.SearchOpenSubtitlesTitlesAsync(q, cts.Token);
+                else if (provider == OnlineSubProvider.SubSource)
                     res = await OnlineSubtitles.SearchSubSourceTitlesAsync(q, ActiveApiKey, cts.Token);
                 else
-                    res = await OnlineSubtitles.SearchSubDlAsync(q, langFilter, hideHi, ActiveApiKey, cts.Token);
+                    res = await OnlineSubtitles.SearchSubDlAsync(q, langFilter, hideHi, ActiveApiKey, cts.Token, seasonFilter, episodeFilter);
 
                 if (cts.IsCancellationRequested || IsDisposed) return;
                 loading = false;
@@ -419,7 +553,7 @@ namespace Blend
                     errorMessage = string.IsNullOrEmpty(res.Error) ? "Search failed." : res.Error;
                     statusMessage = "";
                 }
-                else if (provider == OnlineSubProvider.SubSource)
+                else if (IsTwoStepProvider)
                 {
                     titles = res.Titles;
                     subtitles.Clear();
@@ -438,9 +572,10 @@ namespace Blend
                 Invalidate();
             }
 
-            async Task LoadSubSourceTitleAsync(OnlineSubTitleItem title)
+            async Task LoadTitleSubtitlesAsync(OnlineSubTitleItem title)
             {
                 if (title == null || !HasApiKey) return;
+                CommitSeInputs(triggerRefresh: false);
                 try { searchCts?.Cancel(); searchCts?.Dispose(); } catch { }
                 var cts = new CancellationTokenSource();
                 searchCts = cts;
@@ -456,7 +591,16 @@ namespace Blend
                 DoLayout();
                 Invalidate();
 
-                var res = await OnlineSubtitles.ListSubSourceSubtitlesAsync(title.Id, langFilter, hideHi, ActiveApiKey, cts.Token);
+                OnlineSubSearchResult res;
+                if (provider == OnlineSubProvider.OpenSubtitles)
+                {
+                    bool isSeries = string.Equals(title.Type, "Series", StringComparison.OrdinalIgnoreCase);
+                    res = await OnlineSubtitles.ListOpenSubtitlesAsync(title.Id, isSeries, seasonFilter, episodeFilter, langFilter, hideHi, cts.Token);
+                }
+                else
+                {
+                    res = await OnlineSubtitles.ListSubSourceSubtitlesAsync(title.Id, langFilter, hideHi, ActiveApiKey, cts.Token);
+                }
                 if (cts.IsCancellationRequested || IsDisposed) return;
                 loading = false;
 
@@ -483,9 +627,10 @@ namespace Blend
                 else
                     visibleSubs = new List<OnlineSubItem>(subtitles);
 
-                // Sort matching release tags first while preserving relative order
+                // Sort matching season/episode (for SubSource) and matching release tags first while preserving relative order
                 visibleSubs = visibleSubs
-                    .OrderByDescending(x => OnlineSubtitles.IsReleaseTagMatch(f.videoPathOrName, x.ReleaseName))
+                    .OrderByDescending(x => provider == OnlineSubProvider.SubSource && OnlineSubtitles.IsSeasonEpisodeMatch(x.ReleaseName, seasonFilter, episodeFilter))
+                    .ThenByDescending(x => OnlineSubtitles.IsReleaseTagMatch(f.videoPathOrName, x.ReleaseName))
                     .ToList();
             }
 
@@ -501,7 +646,7 @@ namespace Blend
                 statusMessage = "Downloading subtitle...";
                 Invalidate();
 
-                var res = await OnlineSubtitles.DownloadAndExtractAsync(item, ActiveApiKey, f.videoPathOrName, cts.Token);
+                var res = await OnlineSubtitles.DownloadAndExtractAsync(item, ActiveApiKey, f.videoPathOrName, cts.Token, episodeFilter);
                 if (cts.IsCancellationRequested || IsDisposed) return;
                 downloading = false;
 
@@ -572,15 +717,19 @@ namespace Blend
                 int y = S(14);
                 int fullW = Math.Max(S(240), Width - pad * 2);
 
-                // Row 1: Provider segmented pill on left + Search bar + Search button
-                int segW = S(176), segH = S(32);
+                // Row 1: 3-Provider segmented pill (OpenSubtitles | SubSource | SubDL) + Search bar + Search button
+                int segW = S(276), segH = S(32);
                 var segRect = new Rectangle(pad, y, segW, segH);
-                hits["prov:subsource"] = new Rectangle(segRect.X, segRect.Y, segW / 2, segH);
-                hits["prov:subdl"] = new Rectangle(segRect.X + segW / 2, segRect.Y, segW - segW / 2, segH);
+                int w1 = segW / 3;
+                int w2 = segW / 3;
+                int w3 = segW - w1 - w2;
+                hits["prov:opensubtitles"] = new Rectangle(segRect.X, segRect.Y, w1, segH);
+                hits["prov:subsource"] = new Rectangle(segRect.X + w1, segRect.Y, w2, segH);
+                hits["prov:subdl"] = new Rectangle(segRect.X + w1 + w2, segRect.Y, w3, segH);
 
-                int btnW = S(76);
+                int btnW = S(72);
                 int searchX = segRect.Right + S(10);
-                int searchW = Math.Max(S(120), pad + fullW - searchX - btnW - S(8));
+                int searchW = Math.Max(S(110), pad + fullW - searchX - btnW - S(8));
                 searchFieldRect = new Rectangle(searchX, y, searchW, segH);
                 hits["search:go"] = new Rectangle(searchFieldRect.Right + S(8), y, btnW, segH);
 
@@ -590,43 +739,83 @@ namespace Blend
                     Math.Max(S(40), searchFieldRect.Width - S(20)), sbh);
                 searchBox.Visible = true;
 
-                // Row 2: Language pills + No HI + Save beside video (right)
+                // Row 2: Language pills + No HI + S/E filter pills + Save beside video (right)
                 y += segH + S(10);
                 int pillH = S(26);
                 int px = pad;
                 (string key, string lbl, int w)[] langPills =
                 {
-                    ("lang:ar,en", "AR + EN", S(66)),
-                    ("lang:ar", "Arabic", S(58)),
-                    ("lang:en", "English", S(60)),
-                    ("lang:all", "All", S(40)),
+                    ("lang:ar,en", "AR + EN", S(62)),
+                    ("lang:ar", "Arabic", S(54)),
+                    ("lang:en", "English", S(56)),
+                    ("lang:all", "All", S(36)),
                 };
                 foreach (var lp in langPills)
                 {
                     hits[lp.key] = new Rectangle(px, y, lp.w, pillH);
-                    px += lp.w + S(6);
+                    px += lp.w + S(5);
                 }
-                px += S(6);
-                hits["toggle:hi"] = new Rectangle(px, y, S(58), pillH);
+                px += S(3);
+                hits["toggle:hi"] = new Rectangle(px, y, S(52), pillH);
+                px += S(52) + S(8);
+
+                // Compact editable S and E filter pills + quick clear x
+                int seW = S(42);
+                seasonFieldRect = new Rectangle(px, y, seW, pillH);
+                px += seW + S(4);
+                episodeFieldRect = new Rectangle(px, y, seW, pillH);
+                px += seW + S(4);
+                if (seasonFilter.HasValue || episodeFilter.HasValue)
+                {
+                    hits["se:clear"] = new Rectangle(px, y + S(3), S(20), pillH - S(6));
+                    px += S(24);
+                }
+
+                int seBoxH = seasonBox.PreferredHeight;
+                int seBoxY = y + (pillH - seBoxH) / 2;
+                seasonBox.SetBounds(seasonFieldRect.X + S(15), seBoxY, Math.Max(S(16), seasonFieldRect.Width - S(19)), seBoxH);
+                episodeBox.SetBounds(episodeFieldRect.X + S(15), seBoxY, Math.Max(S(16), episodeFieldRect.Width - S(19)), seBoxH);
+                seasonBox.Visible = true;
+                episodeBox.Visible = true;
 
                 if (!f.isStream)
                 {
-                    int sbW = S(132);
-                    hits["toggle:save"] = new Rectangle(pad + fullW - sbW, y, sbW, pillH);
+                    int sbW = fullW < S(620) ? S(92) : S(124);
+                    int sbX = Math.Max(px + S(4), pad + fullW - sbW);
+                    if (sbX + sbW <= pad + fullW + S(2))
+                        hits["toggle:save"] = new Rectangle(sbX, y, sbW, pillH);
                 }
 
                 y += pillH + S(10);
 
-                // Optional sub-header row (Back pill for SubSource step 2 / ZipPicker, or Title switcher for SubDL)
-                bool showBack = HasApiKey && (mode == ViewMode.ZipPicker || (provider == OnlineSubProvider.SubSource && mode == ViewMode.Subtitles && selectedTitle != null));
+                // Optional sub-header row (Back pill for 2-step providers / ZipPicker, inline S/E stepper for OpenSubtitles series, or Title switcher for SubDL)
+                bool showBack = HasApiKey && (mode == ViewMode.ZipPicker || (IsTwoStepProvider && mode == ViewMode.Subtitles && selectedTitle != null));
                 bool showSwitcher = HasApiKey && provider == OnlineSubProvider.SubDl && mode == ViewMode.Subtitles && titles.Count > 1;
+                bool showOsStepper = HasApiKey && provider == OnlineSubProvider.OpenSubtitles && mode == ViewMode.Subtitles && selectedTitle != null && selectedTitle.Type == "Series";
                 if (showBack || showSwitcher)
                 {
                     int subBarH = S(26);
                     if (showBack)
+                    {
                         hits["nav:back"] = new Rectangle(pad, y, S(72), subBarH);
+                        if (showOsStepper)
+                        {
+                            // Compact right-aligned S-/S+ and E-/E+ steppers
+                            int stepBtnW = S(22), lblW = S(30);
+                            int rightEdge = pad + fullW;
+                            hits["step:e+"] = new Rectangle(rightEdge - stepBtnW, y, stepBtnW, subBarH);
+                            rightEdge -= stepBtnW + lblW;
+                            hits["step:e-"] = new Rectangle(rightEdge - stepBtnW, y, stepBtnW, subBarH);
+                            rightEdge -= stepBtnW + S(8);
+                            hits["step:s+"] = new Rectangle(rightEdge - stepBtnW, y, stepBtnW, subBarH);
+                            rightEdge -= stepBtnW + lblW;
+                            hits["step:s-"] = new Rectangle(rightEdge - stepBtnW, y, stepBtnW, subBarH);
+                        }
+                    }
                     else if (showSwitcher)
+                    {
                         hits["subdl:title"] = new Rectangle(pad, y, Math.Min(fullW, S(280)), subBarH);
+                    }
                     y += subBarH + S(8);
                 }
 
@@ -736,23 +925,27 @@ namespace Blend
 
             void DrawTopBar(Graphics g)
             {
-                var rL = hits["prov:subsource"];
-                var rR = hits["prov:subdl"];
-                var seg = new RectangleF(rL.X, rL.Y, rR.Right - rL.X, rL.Height);
+                var r0 = hits["prov:opensubtitles"];
+                var r1 = hits["prov:subsource"];
+                var r2 = hits["prov:subdl"];
+                var seg = new RectangleF(r0.X, r0.Y, r2.Right - r0.X, r0.Height);
                 float rad = seg.Height * 0.5f;
                 Theme.Fill(g, seg, Theme.CardSoft, rad);
                 Theme.Stroke(g, new RectangleF(seg.X + 0.5f, seg.Y + 0.5f, seg.Width - 1, seg.Height - 1), Theme.Border, rad, 1f);
 
                 float pad = S(3);
-                float pillW = (seg.Width - pad * 2) * 0.5f;
-                float slideX = Motion.Lerp(seg.X + pad, seg.X + pad + pillW, Motion.Clamp01(providerSlideT));
+                float pillW = (seg.Width - pad * 2) / 3f;
+                float t = Math.Max(0f, Math.Min(2f, providerSlideT));
+                float slideX = seg.X + pad + pillW * t;
                 var ind = new RectangleF(slideX, seg.Y + pad, pillW, seg.Height - pad * 2);
                 Surface.DrawPrimaryAccent(g, ind, ind.Height * 0.5f, 0f, 0f, s, specularRim: true);
 
-                Color cL = provider == OnlineSubProvider.SubSource ? Theme.Ink : (hoverKey == "prov:subsource" ? Theme.Text : Theme.Sub);
-                Color cR = provider == OnlineSubProvider.SubDl ? Theme.Ink : (hoverKey == "prov:subdl" ? Theme.Text : Theme.Sub);
-                Surface.DrawText(g, "SubSource", fBold, rL, cL, Ux.C);
-                Surface.DrawText(g, "SubDL", fBold, rR, cR, Ux.C);
+                Color c0 = provider == OnlineSubProvider.OpenSubtitles ? Theme.Ink : (hoverKey == "prov:opensubtitles" ? Theme.Text : Theme.Sub);
+                Color c1 = provider == OnlineSubProvider.SubSource ? Theme.Ink : (hoverKey == "prov:subsource" ? Theme.Text : Theme.Sub);
+                Color c2 = provider == OnlineSubProvider.SubDl ? Theme.Ink : (hoverKey == "prov:subdl" ? Theme.Text : Theme.Sub);
+                Surface.DrawText(g, "OpenSubtitles", fSmall, r0, c0, Ux.C);
+                Surface.DrawText(g, "SubSource", fSmall, r1, c1, Ux.C);
+                Surface.DrawText(g, "SubDL", fSmall, r2, c2, Ux.C);
 
                 // Search input field
                 Surface.DrawRecessedField(g, searchFieldRect, S(8), s, 0f, TextInputs.FocusAmount(searchBox));
@@ -772,8 +965,30 @@ namespace Blend
                 DrawFilterPill(g, "lang:en", "English", langFilter == OnlineSubLangFilter.English);
                 DrawFilterPill(g, "lang:all", "All", langFilter == OnlineSubLangFilter.All);
                 DrawFilterPill(g, "toggle:hi", "No HI", hideHi);
-                if (!f.isStream && hits.ContainsKey("toggle:save"))
-                    DrawFilterPill(g, "toggle:save", "Save beside video", saveBeside);
+
+                DrawSePill(g, seasonFieldRect, "S", seasonFilter.HasValue, seasonBox.Focused);
+                DrawSePill(g, episodeFieldRect, "E", episodeFilter.HasValue, episodeBox.Focused);
+                if (hits.TryGetValue("se:clear", out var clrR))
+                {
+                    bool hov = hoverKey == "se:clear";
+                    Theme.Fill(g, clrR, hov ? Theme.CardHover : Theme.CardSoft, clrR.Height * 0.5f);
+                    Surface.DrawText(g, "\u00D7", fSmall, clrR, hov ? Theme.Text : Theme.Sub, Ux.C);
+                }
+
+                if (!f.isStream && hits.TryGetValue("toggle:save", out var svR))
+                {
+                    string lbl = svR.Width < S(110) ? "Save beside" : "Save beside video";
+                    DrawFilterPill(g, "toggle:save", lbl, saveBeside);
+                }
+            }
+
+            void DrawSePill(Graphics g, Rectangle r, string prefix, bool active, bool focused)
+            {
+                float rad = r.Height * 0.5f;
+                Theme.Fill(g, r, Theme.CardSoft, rad);
+                Color rim = focused || active ? Theme.Accent : Theme.Border;
+                Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), rim, rad, 1f);
+                Surface.DrawText(g, prefix, fBadge, new RectangleF(r.X + S(5), r.Y, S(11), r.Height), active ? Theme.Accent : Theme.Dim, Ux.C);
             }
 
             void DrawFilterPill(Graphics g, string key, string label, bool active)
@@ -807,8 +1022,16 @@ namespace Blend
                     string heading = mode == ViewMode.ZipPicker
                         ? "Pick a subtitle file from the archive (" + zipEntries.Count + ")"
                         : (selectedTitle?.Title ?? "");
-                    var hRect = new Rectangle(backR.Right + S(10), backR.Y, Math.Max(40, listArea.Right - backR.Right - S(10)), backR.Height);
+                    int headRight = hits.TryGetValue("step:s-", out var sMinR) ? sMinR.Left - S(10) : listArea.Right;
+                    var hRect = new Rectangle(backR.Right + S(10), backR.Y, Math.Max(40, headRight - backR.Right - S(10)), backR.Height);
                     MixedText.Draw(g, heading, fBold, hRect, Theme.Text);
+
+                    if (hits.TryGetValue("step:s-", out var smR) && hits.TryGetValue("step:s+", out var spR) &&
+                        hits.TryGetValue("step:e-", out var emR) && hits.TryGetValue("step:e+", out var epR))
+                    {
+                        DrawStepperGroup(g, smR, spR, "step:s-", "step:s+", "S" + (seasonFilter ?? 1));
+                        DrawStepperGroup(g, emR, epR, "step:e-", "step:e+", "E" + (episodeFilter ?? 1));
+                    }
                 }
                 else if (hits.TryGetValue("subdl:title", out var swR))
                 {
@@ -823,6 +1046,21 @@ namespace Blend
                     }
                     MixedText.Draw(g, activeTitle + "  \u25BE", fSmall, new Rectangle(swR.X + S(10), swR.Y, swR.Width - S(20), swR.Height), Theme.Text);
                 }
+            }
+
+            void DrawStepperGroup(Graphics g, Rectangle minusR, Rectangle plusR, string minusKey, string plusKey, string centerText)
+            {
+                var full = new Rectangle(minusR.X, minusR.Y, plusR.Right - minusR.X, minusR.Height);
+                float rad = full.Height * 0.5f;
+                Theme.Fill(g, full, Theme.CardSoft, rad);
+                Theme.Stroke(g, new RectangleF(full.X + 0.5f, full.Y + 0.5f, full.Width - 1, full.Height - 1), Theme.Border, rad, 1f);
+
+                if (hoverKey == minusKey) Theme.Fill(g, minusR, Theme.CardHover, rad);
+                if (hoverKey == plusKey) Theme.Fill(g, plusR, Theme.CardHover, rad);
+                Surface.DrawText(g, "\u2212", fSmall, minusR, hoverKey == minusKey ? Theme.Text : Theme.Sub, Ux.C);
+                Surface.DrawText(g, "+", fSmall, plusR, hoverKey == plusKey ? Theme.Text : Theme.Sub, Ux.C);
+                var mid = new RectangleF(minusR.Right, full.Y, Math.Max(10, plusR.Left - minusR.Right), full.Height);
+                Surface.DrawText(g, centerText, fBadge, mid, Theme.Text, Ux.C);
             }
 
             void DrawSetupCard(Graphics g)
@@ -944,6 +1182,19 @@ namespace Blend
                     Theme.Fill(g, mR, Color.FromArgb(46, 95, 208, 104), S(5));
                     Surface.DrawText(g, "Match", fBadge, mR, Color.FromArgb(255, 130, 230, 140), Ux.C);
                     rightX = mR.X - S(6);
+                }
+
+                if (provider == OnlineSubProvider.SubSource && OnlineSubtitles.IsSeasonEpisodeMatch(item.ReleaseName, seasonFilter, episodeFilter))
+                {
+                    string epTag = seasonFilter.HasValue && episodeFilter.HasValue
+                        ? "S" + seasonFilter.Value.ToString("00") + "E" + episodeFilter.Value.ToString("00")
+                        : episodeFilter.HasValue ? "E" + episodeFilter.Value.ToString("00")
+                        : "S" + seasonFilter.Value.ToString("00");
+                    int epW = S(epTag.Length > 3 ? 48 : 34);
+                    var epR = new Rectangle(rightX - epW, pillY, epW, pillH);
+                    Theme.Fill(g, epR, Theme.AccentSoft, S(5));
+                    Surface.DrawText(g, epTag, fBadge, epR, Theme.Text, Ux.C);
+                    rightX = epR.X - S(6);
                 }
 
                 if (item.HearingImpaired)
@@ -1104,7 +1355,7 @@ namespace Blend
                 if (pr >= 0 && RowAtPoint(e.Location) == pr)
                 {
                     if (mode == ViewMode.Titles && pr < titles.Count)
-                        _ = LoadSubSourceTitleAsync(titles[pr]);
+                        _ = LoadTitleSubtitlesAsync(titles[pr]);
                     else if (mode == ViewMode.ZipPicker && pr < zipEntries.Count)
                         PickZipEntry(zipEntries[pr]);
                     else if (mode == ViewMode.Subtitles && pr < visibleSubs.Count)
@@ -1116,6 +1367,7 @@ namespace Blend
             {
                 switch (key)
                 {
+                    case "prov:opensubtitles": SetProvider(OnlineSubProvider.OpenSubtitles); break;
                     case "prov:subsource": SetProvider(OnlineSubProvider.SubSource); break;
                     case "prov:subdl": SetProvider(OnlineSubProvider.SubDl); break;
                     case "search:go": _ = RunSearchAsync(); break;
@@ -1125,6 +1377,11 @@ namespace Blend
                     case "lang:all": SetLangFilter(OnlineSubLangFilter.All); break;
                     case "toggle:hi": ToggleHideHi(); break;
                     case "toggle:save": ToggleSaveBeside(); break;
+                    case "se:clear": ClearSeFilter(); break;
+                    case "step:s-": NudgeSe(true, -1); break;
+                    case "step:s+": NudgeSe(true, +1); break;
+                    case "step:e-": NudgeSe(false, -1); break;
+                    case "step:e+": NudgeSe(false, +1); break;
                     case "setup:link":
                         try { Process.Start(new ProcessStartInfo(provider == OnlineSubProvider.SubSource ? "https://subsource.net" : "https://subdl.com") { UseShellExecute = true }); }
                         catch { }
@@ -1141,7 +1398,7 @@ namespace Blend
                             mode = ViewMode.Subtitles;
                             zipEntries.Clear();
                         }
-                        else if (provider == OnlineSubProvider.SubSource)
+                        else if (IsTwoStepProvider)
                         {
                             mode = ViewMode.Titles;
                             selectedTitle = null;

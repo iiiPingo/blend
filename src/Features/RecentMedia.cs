@@ -40,6 +40,100 @@ namespace Blend
         public const int MaxEntries = 12;
         public const int ThumbW = 320;
         public const int ThumbH = 180;
+        public const double MinUsableLuma = 18.0;
+        public const double MinFlatDarkStdDev = 6.0;
+        public const double MinLiveCaptureSec = 15.0;
+        public const double MaxLiveCaptureRatio = 0.92;
+
+        // Returns true when the bitmap is bright enough and not a flat near-black frame.
+        // Samples an inner 16x9 grid (skipping 10% letterbox/pillarbox margins).
+        public static bool IsFrameUsable(Bitmap bmp)
+        {
+            if (bmp == null || bmp.Width < 4 || bmp.Height < 4) return false;
+            try
+            {
+                const int cols = 16, rows = 9;
+                int x0 = Math.Max(0, (int)(bmp.Width * 0.10));
+                int x1 = Math.Min(bmp.Width - 1, (int)(bmp.Width * 0.90));
+                int y0 = Math.Max(0, (int)(bmp.Height * 0.10));
+                int y1 = Math.Min(bmp.Height - 1, (int)(bmp.Height * 0.90));
+                if (x1 <= x0) { x0 = 0; x1 = bmp.Width - 1; }
+                if (y1 <= y0) { y0 = 0; y1 = bmp.Height - 1; }
+
+                double sum = 0, sumSq = 0;
+                int count = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    int py = y0 + (int)Math.Round((y1 - y0) * (r + 0.5) / rows);
+                    for (int c = 0; c < cols; c++)
+                    {
+                        int px = x0 + (int)Math.Round((x1 - x0) * (c + 0.5) / cols);
+                        Color col = bmp.GetPixel(px, py);
+                        double y = 0.2126 * col.R + 0.7152 * col.G + 0.0722 * col.B;
+                        sum += y;
+                        sumSq += y * y;
+                        count++;
+                    }
+                }
+                if (count == 0) return false;
+                double mean = sum / count;
+                if (mean < MinUsableLuma) return false;
+                double variance = Math.Max(0.0, (sumSq / count) - mean * mean);
+                double stdDev = Math.Sqrt(variance);
+                // Reject flat dark/near-black fades (e.g. uniform dark grey frames) while allowing bright solid frames
+                if (mean < 45.0 && stdDev < MinFlatDarkStdDev) return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // Only allow live libmpv captures in the middle of the video (never < 15s or > 92% / EOF).
+        public static bool IsSafeLiveCapturePosition(double position, double duration)
+        {
+            if (double.IsNaN(position) || double.IsInfinity(position) || position < 0) return false;
+            if (double.IsNaN(duration) || double.IsInfinity(duration) || duration <= 0)
+                return position >= MinLiveCaptureSec;
+            if (duration < 20.0)
+                return position >= duration * 0.25 && position <= duration * 0.85;
+            return position >= MinLiveCaptureSec && position <= duration * MaxLiveCaptureRatio;
+        }
+
+        // Picks up to 3 representative mid-video probe timestamps (avoiding < 15s and > 92% EOF).
+        public static double[] ProbeTimestamps(double positionHint, double durationHint)
+        {
+            var list = new List<double>(3);
+            void AddUnique(double t)
+            {
+                double rounded = Math.Round(Math.Max(0, t), 2);
+                if (list.Count >= 3) return;
+                foreach (var existing in list)
+                    if (Math.Abs(existing - rounded) < 2.0) return;
+                list.Add(rounded);
+            }
+
+            if (durationHint > 0 && !double.IsNaN(durationHint) && !double.IsInfinity(durationHint))
+            {
+                double minSafe = durationHint >= 20.0 ? MinLiveCaptureSec : durationHint * 0.20;
+                double maxSafe = Math.Max(minSafe, durationHint * 0.90);
+                double Clamp(double t) => Math.Max(minSafe, Math.Min(maxSafe, t));
+
+                if (IsSafeLiveCapturePosition(positionHint, durationHint))
+                    AddUnique(Clamp(positionHint));
+
+                AddUnique(Clamp(durationHint * 0.18));
+                AddUnique(Clamp(durationHint * 0.30));
+                AddUnique(Clamp(durationHint * 0.45));
+            }
+            else
+            {
+                if (positionHint >= MinLiveCaptureSec && !double.IsNaN(positionHint) && !double.IsInfinity(positionHint))
+                    AddUnique(positionHint);
+                AddUnique(90.0);
+                AddUnique(180.0);
+                AddUnique(30.0);
+            }
+            return list.ToArray();
+        }
 
         readonly List<RecentMediaEntry> entries = new List<RecentMediaEntry>();
         readonly object gate = new object();
@@ -336,7 +430,7 @@ namespace Blend
             return removed;
         }
 
-        public bool SaveThumbFromBitmap(string videoPath, Image source)
+        public bool SaveThumbFromBitmap(string videoPath, Image source, bool requireUsable = false)
         {
             if (source == null || !IsLocalVideoPath(videoPath) || string.IsNullOrEmpty(thumbDir)) return false;
             string dst = ThumbPathFor(videoPath);
@@ -346,6 +440,7 @@ namespace Blend
                 Directory.CreateDirectory(thumbDir);
                 using (var thumb = ResizeTo16x9(source, ThumbW, ThumbH))
                 {
+                    if (requireUsable && !IsFrameUsable(thumb)) return false;
                     string tmp = dst + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
                     try
                     {
@@ -360,27 +455,35 @@ namespace Blend
             catch { return false; }
         }
 
-        public bool SaveThumbFromFile(string videoPath, string imageFile)
+        public bool SaveThumbFromFile(string videoPath, string imageFile, bool requireUsable = false)
         {
             if (string.IsNullOrEmpty(imageFile) || !File.Exists(imageFile)) return false;
             try
             {
                 using (var fs = new FileStream(imageFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (var img = Image.FromStream(fs))
-                    return SaveThumbFromBitmap(videoPath, img);
+                    return SaveThumbFromBitmap(videoPath, img, requireUsable);
             }
             catch { return false; }
         }
 
-        public Bitmap LoadThumbSafe(string videoPath)
+        public Bitmap LoadThumbSafe(string videoPath, bool rejectDark = false)
         {
             string dst = ThumbPathFor(videoPath);
             if (string.IsNullOrEmpty(dst) || !File.Exists(dst)) return null;
             try
             {
+                Bitmap bmp;
                 using (var fs = new FileStream(dst, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (var raw = Image.FromStream(fs))
-                    return new Bitmap(raw);
+                    bmp = new Bitmap(raw);
+                if (rejectDark && !IsFrameUsable(bmp))
+                {
+                    bmp.Dispose();
+                    try { File.Delete(dst); } catch { }
+                    return null;
+                }
+                return bmp;
             }
             catch { return null; }
         }
@@ -388,16 +491,16 @@ namespace Blend
         public async Task<Bitmap> EnsureThumbAsync(string videoPath, double positionHint, double durationHint, Func<string> findFfmpeg, CancellationToken ct)
         {
             if (!IsLocalVideoPath(videoPath) || ct.IsCancellationRequested) return null;
-            var existing = LoadThumbSafe(videoPath);
+            var existing = LoadThumbSafe(videoPath, rejectDark: true);
             if (existing != null) return existing;
 
-            // 1. Reuse existing ThumbCache PNG if already generated (zero ffmpeg cost)
+            // 1. Reuse existing ThumbCache PNG if already generated and non-black (zero ffmpeg cost)
             try
             {
                 string cachedPng = ThumbCache.CachePathFor(videoPath);
                 if (File.Exists(cachedPng))
                 {
-                    if (await Task.Run(() => SaveThumbFromFile(videoPath, cachedPng), ct).ConfigureAwait(false))
+                    if (await Task.Run(() => SaveThumbFromFile(videoPath, cachedPng, requireUsable: true), ct).ConfigureAwait(false))
                         return LoadThumbSafe(videoPath);
                 }
             }
@@ -405,19 +508,40 @@ namespace Blend
 
             if (ct.IsCancellationRequested || !FileExists(videoPath)) return null;
 
-            // 2. Single fast keyframe fallback via ffmpeg if already installed (never downloads ffmpeg on startup)
+            // 2. Probe up to 3 representative mid-video timestamps via ffmpeg, picking the first non-black 16:9 frame
             string ffmpeg = null;
             try { ffmpeg = findFfmpeg?.Invoke(); } catch { }
             if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg)) return null;
 
-            double seek = positionHint > 2 ? positionHint : (durationHint > 10 ? Math.Min(30, durationHint * 0.15) : 1.0);
+            double[] probes = ProbeTimestamps(positionHint, durationHint);
             return await Task.Run(() =>
             {
                 if (ct.IsCancellationRequested) return null;
-                byte[] jpg = ExtractKeyframeJpeg(ffmpeg, videoPath, seek, ct);
-                if (jpg == null && seek > 2 && !ct.IsCancellationRequested)
-                    jpg = ExtractKeyframeJpeg(ffmpeg, videoPath, 1.0, ct);
-                if (jpg == null || ct.IsCancellationRequested) return null;
+                byte[] chosenJpg = null;
+                byte[] fallbackJpg = null;
+                foreach (double seek in probes)
+                {
+                    if (ct.IsCancellationRequested) return null;
+                    byte[] jpg = ExtractKeyframeJpeg(ffmpeg, videoPath, seek, ct);
+                    if (jpg == null) continue;
+                    fallbackJpg = fallbackJpg ?? jpg;
+                    try
+                    {
+                        using (var ms = new MemoryStream(jpg, false))
+                        using (var img = Image.FromStream(ms))
+                        using (var bmp = new Bitmap(img))
+                        {
+                            if (IsFrameUsable(bmp))
+                            {
+                                chosenJpg = jpg;
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                byte[] finalJpg = chosenJpg ?? fallbackJpg;
+                if (finalJpg == null || ct.IsCancellationRequested) return null;
                 try
                 {
                     string dst = ThumbPathFor(videoPath);
@@ -425,7 +549,7 @@ namespace Blend
                     string tmp = dst + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
                     try
                     {
-                        File.WriteAllBytes(tmp, jpg);
+                        File.WriteAllBytes(tmp, finalJpg);
                         if (File.Exists(dst)) File.Delete(dst);
                         File.Move(tmp, dst);
                     }

@@ -107,7 +107,14 @@ namespace Blend
             recentMedia.Load(Paths.Recent);
             aniSkip = new AniSkipService(Paths.AniSkip);
             InitAnime();
-            emptyView = new EmptyView(s) { Dock = DockStyle.Fill, Visible = true, ShowStream = st.Streaming };
+            emptyView = new EmptyView(s)
+            {
+                Dock = DockStyle.Fill,
+                Visible = true,
+                ShowStream = st.Streaming,
+                ShowRecentlyPlayed = st.ShowRecentlyPlayed,
+                ShowRecentlyPlayedThumbs = st.ShowRecentlyPlayedThumbs,
+            };
             bar = new BottomBar(s) { Volume = st.Volume, Muted = st.Muted, Anime4K = st.Anime4K, BlackBars = st.BlackBars, Timeline = timeline, History = history };
             top = new TopBar(s);
             prober = new MediaProber(() => tools.EnsureFfprobeAsync(p => { }, CancellationToken.None));
@@ -1350,10 +1357,12 @@ namespace Blend
         void RefreshEmptyRecent()
         {
             if (emptyView == null || closing) return;
+            emptyView.ShowRecentlyPlayed = st.ShowRecentlyPlayed;
+            emptyView.ShowRecentlyPlayedThumbs = st.ShowRecentlyPlayedThumbs;
             var items = recentMedia.Items;
             emptyView.SetRecentItems(items);
             CancelAndDispose(ref recentThumbCts);
-            if (items.Count == 0 || !emptyView.Visible) return;
+            if (items.Count == 0 || !emptyView.Visible || !st.ShowRecentlyPlayed || !st.ShowRecentlyPlayedThumbs) return;
             var cts = new CancellationTokenSource();
             recentThumbCts = cts;
             _ = LoadRecentThumbsAsync(items, cts.Token);
@@ -1367,7 +1376,7 @@ namespace Blend
                 if (ct.IsCancellationRequested || closing || emptyView == null || emptyView.IsDisposed) return;
                 var entry = items[i];
                 if (string.IsNullOrEmpty(entry.Path) || emptyView.HasThumbFor(entry.Path)) continue;
-                var cached = recentMedia.LoadThumbSafe(entry.Path);
+                var cached = recentMedia.LoadThumbSafe(entry.Path, rejectDark: true);
                 if (cached != null)
                 {
                     if (!ct.IsCancellationRequested && !closing && !emptyView.IsDisposed)
@@ -1405,7 +1414,7 @@ namespace Blend
         {
             if (closing || player == null || IsStream || string.IsNullOrEmpty(path)) return;
             if (string.Equals(recentFrameCapturedFor, path, StringComparison.OrdinalIgnoreCase)) return;
-            recentFrameCapturedFor = path;
+            if (!RecentMediaStore.IsSafeLiveCapturePosition(player.State.Position, player.State.Duration)) return;
             var p = player;
             _ = Task.Run(() =>
             {
@@ -1414,7 +1423,10 @@ namespace Blend
                     var raw = p.Screenshot("video");
                     if (raw == null) return;
                     using (var bmp = FrameCopy.ToBitmap(raw))
-                        if (bmp != null) recentMedia.SaveThumbFromBitmap(path, bmp);
+                    {
+                        if (bmp != null && recentMedia.SaveThumbFromBitmap(path, bmp, requireUsable: true))
+                            recentFrameCapturedFor = path;
+                    }
                 }
                 catch { }
             });
@@ -2394,7 +2406,7 @@ namespace Blend
                     }
                     break;
                 case "submenu":
-                    if (player.State.HasFile) BeginInvoke((Action)(() => OpenMenu("subs", bar.Hits.TryGetValue("subs", out var sr) ? sr : bar.ClientRectangle, t => SubsPage(t, null), 260)));
+                    if (player.State.HasFile) BeginInvoke((Action)OpenSubtitleMenuFromShortcut);
                     break;
                 case "subsecondary":
                     if (player.State.HasFile) BeginInvoke((Action)(() => OpenMenu("subs", bar.Hits.TryGetValue("subs", out var sr) ? sr : bar.ClientRectangle, t => SecondarySubsPage(null), 260)));

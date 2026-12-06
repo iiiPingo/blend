@@ -236,7 +236,7 @@ namespace Blend
 
             // Central registry has categories and all key new actions defaulting to Unassigned
             Ok(ShortcutMap.Categories.Length >= 5, "central registry defines shortcut categories");
-            string[] expectedUnassigned = { "submenu", "subsecondary", "subsync", "audiomenu", "anime4k", "smoothmotion", "blackbars", "dialogueboost", "pin", "cast", "stopafter", "copysubs" };
+            string[] expectedUnassigned = { "subsecondary", "subsync", "audiomenu", "anime4k", "smoothmotion", "blackbars", "dialogueboost", "pin", "cast", "stopafter", "copysubs" };
             foreach (var id in expectedUnassigned)
             {
                 Ok(ShortcutMap.Action(id) != null, "registry contains action: " + id);

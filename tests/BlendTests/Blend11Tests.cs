@@ -460,8 +460,8 @@ namespace Blend
                 Eq("seek 10 relative+exact", fake.Log.Last(), "Right uses custom SeekShort=10");
                 f.HandleKey(Keys.Left);
                 Eq("seek -10 relative+exact", fake.Log.Last(), "Left uses custom SeekShort=-10");
-                f.HandleKey(Keys.L);
-                Eq("seek 60 relative+exact", fake.Log.Last(), "L uses custom SeekLong=60");
+                f.HandleKey(Keys.Shift | Keys.Right);
+                Eq("seek 60 relative+exact", fake.Log.Last(), "Shift+Right uses custom SeekLong=60");
                 f.HandleKey(Keys.J);
                 Eq("seek -60 relative+exact", fake.Log.Last(), "J uses custom SeekLong=-60");
 

@@ -4,6 +4,9 @@ using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Windows.Forms;
 
@@ -95,6 +98,47 @@ namespace Blend
             safe.Load();
             Eq(1, safe.Count, "corrupt lines skipped without crashing, valid line parsed");
             Eq("Title With | Pipe", safe.Items[0].Title, "escaped pipe in title unescapes cleanly");
+
+            // Near-black frame rejection + dark cached thumb invalidation + safe mid-video timestamps
+            using (var blackBmp = new Bitmap(320, 180))
+            using (var flatDarkBmp = new Bitmap(320, 180))
+            using (var brightBmp = new Bitmap(320, 180))
+            {
+                using (var g = Graphics.FromImage(blackBmp)) g.Clear(Color.FromArgb(4, 4, 4));
+                using (var g = Graphics.FromImage(flatDarkBmp)) g.Clear(Color.FromArgb(22, 22, 22));
+                using (var g = Graphics.FromImage(brightBmp))
+                {
+                    g.Clear(Color.FromArgb(40, 60, 90));
+                    using (var b = new SolidBrush(Color.FromArgb(220, 180, 120)))
+                        g.FillRectangle(b, 60, 40, 200, 100);
+                }
+                Ok(!RecentMediaStore.IsFrameUsable(blackBmp), "pure/near-black bitmap rejected by luminance check");
+                Ok(!RecentMediaStore.IsFrameUsable(flatDarkBmp), "flat dark uniform bitmap rejected by variance check");
+                Ok(RecentMediaStore.IsFrameUsable(brightBmp), "bright non-black scene bitmap accepted");
+
+                string darkVid = Path.Combine(dir, "DarkCheck.mkv");
+                Ok(!safe.SaveThumbFromBitmap(darkVid, blackBmp, requireUsable: true), "SaveThumbFromBitmap(requireUsable:true) rejects black frame");
+                // Write a black thumb directly (simulating old cached black card), then verify LoadThumbSafe(rejectDark:true) invalidates & deletes it
+                Ok(safe.SaveThumbFromBitmap(darkVid, blackBmp, requireUsable: false), "writes legacy black thumb to disk");
+                Ok(File.Exists(safe.ThumbPathFor(darkVid)), "legacy black thumb file exists before inspection");
+                Ok(safe.LoadThumbSafe(darkVid, rejectDark: true) == null, "LoadThumbSafe(rejectDark:true) rejects legacy black thumb");
+                Ok(!File.Exists(safe.ThumbPathFor(darkVid)), "LoadThumbSafe(rejectDark:true) deletes legacy black thumb for refresh");
+            }
+
+            Ok(!RecentMediaStore.IsSafeLiveCapturePosition(1.5, 1440), "live capture rejects < 15s start");
+            Ok(!RecentMediaStore.IsSafeLiveCapturePosition(14.9, 1440), "live capture rejects 14.9s");
+            Ok(!RecentMediaStore.IsSafeLiveCapturePosition(1360, 1440), "live capture rejects > 92% EOF");
+            Ok(RecentMediaStore.IsSafeLiveCapturePosition(420, 1440), "live capture accepts mid-video position");
+
+            var probesStart = RecentMediaStore.ProbeTimestamps(1.5, 1440);
+            Ok(probesStart.Length == 3 && probesStart.All(t => t >= 15.0 && t <= 1440 * 0.92), "probe timestamps for 0:01 start stay safely in mid-video");
+            Ok(Math.Abs(probesStart[0] - 1440 * 0.18) < 1.0, "first probe for start-of-file targets ~18% of duration");
+
+            var probesEof = RecentMediaStore.ProbeTimestamps(1435, 1440);
+            Ok(probesEof.Length == 3 && probesEof.All(t => t >= 15.0 && t <= 1440 * 0.92), "probe timestamps for EOF stay safely in mid-video");
+
+            var probesMid = RecentMediaStore.ProbeTimestamps(600, 1440);
+            Ok(probesMid.Length == 3 && Math.Abs(probesMid[0] - 600) < 1.0, "probe timestamps prefer valid mid-video position first");
         }
 
         static void EmptyViewRecentCards_()
@@ -141,12 +185,38 @@ namespace Blend
                     ev.Size = new Size((int)Math.Round(420 * scale), (int)Math.Round(300 * scale));
                     Ok(!ev.ShowsRecentStrip, $"EmptyView hides recent strip gracefully on small window at {scale}x");
 
-                    // Clearing hides strip completely
+                    // Compact file-names-only strip (ShowRecentlyPlayedThumbs = false)
                     ev.Size = new Size(w, h);
+                    ev.ShowRecentlyPlayedThumbs = false;
+                    Ok(ev.ShowsRecentStrip && ev.IsRecentStripTextOnly, $"EmptyView shows compact text-only strip when thumbs off at {scale}x");
+                    var tc0 = ev.RecentCardRectForTest(0);
+                    var trm0 = ev.RecentRemoveRectForTest(0);
+                    Ok(!tc0.IsEmpty && tc0.Height < c0.Height, $"compact text-only card is sleeker/shorter than thumb card at {scale}x");
+                    Ok(tc0.Contains(trm0), $"compact remove button sits inside text-only card 0 at {scale}x");
+                    Eq(0, ev.HitTestRecentCard(new Point(tc0.X + tc0.Width / 2, tc0.Y + tc0.Height / 2)), $"compact card 0 hit-test matches at {scale}x");
+                    Eq(0, ev.HitTestRecentRemove(new Point(trm0.X + trm0.Width / 2, trm0.Y + trm0.Height / 2)), $"compact remove 0 hit-test matches at {scale}x");
+
+                    // Hiding Recently played completely (ShowRecentlyPlayed = false)
+                    ev.ShowRecentlyPlayed = false;
+                    Ok(!ev.ShowsRecentStrip, $"EmptyView hides strip completely when ShowRecentlyPlayed=false at {scale}x");
+                    ev.ShowRecentlyPlayed = true;
+                    ev.ShowRecentlyPlayedThumbs = true;
+
+                    // Clearing hides strip completely
                     ev.SetRecentItems(null);
                     Ok(!ev.ShowsRecentStrip, $"EmptyView hides recent strip after clear at {scale}x");
                 }
             }
+
+            // ShowRecentlyPlayed & ShowRecentlyPlayedThumbs defaults (true) + settings.ini round-trip
+            string recStIni = Path.Combine(sandbox, "recent-toggles-settings.ini");
+            var rDef = new Settings();
+            Ok(rDef.ShowRecentlyPlayed && rDef.ShowRecentlyPlayedThumbs, "ShowRecentlyPlayed and ShowRecentlyPlayedThumbs default to true");
+            rDef.ShowRecentlyPlayed = false;
+            rDef.ShowRecentlyPlayedThumbs = false;
+            rDef.Save(recStIni);
+            var rLoaded = Settings.Load(recStIni);
+            Ok(!rLoaded.ShowRecentlyPlayed && !rLoaded.ShowRecentlyPlayedThumbs, "ShowRecentlyPlayed and ShowRecentlyPlayedThumbs round-trip false");
         }
 
         static void OnlineSubtitlesLogic_()
@@ -156,6 +226,8 @@ namespace Blend
             Eq("Dune Part Two", OnlineSubtitles.CleanTitleForSubSearch("Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.x265-FLUX.mkv"), "cleans movie WEB-DL filename");
             Eq("Attack on Titan", OnlineSubtitles.CleanTitleForSubSearch(@"D:\Anime\Attack.on.Titan.S04E12.1080p.BluRay.x264-SPARKS.mkv"), "cleans series SxxExx path");
             Eq("فيلم عربي رائع", OnlineSubtitles.CleanTitleForSubSearch("فيلم.عربي.رائع.2024.1080p.WEB-DL.mkv"), "preserves Arabic title cleanly");
+            Eq("Doumo Suki na Ko ni Horegusuri", OnlineSubtitles.CleanTitleForSubSearch("Doumo. Suki. na. Ko. ni. Horegusuri. S01E05.1080p.WEB-DL.mkv"), "cleans dot+space separated title cleanly");
+            Eq("Doumo Suki", OnlineSubtitles.CleanTitleForSubSearch("Doumo. Suki..."), "strips dots and ellipsis cleanly");
 
             // 2. IsReleaseTagMatch
             Ok(OnlineSubtitles.IsReleaseTagMatch("Movie.2024.1080p.WEB-DL.x265-FLUX.mkv", "Movie.2024.720p.WEBDL.x264-NTb"), "WEB-DL matches WEBDL");
@@ -271,6 +343,54 @@ namespace Blend
             string safeErr = OnlineSubtitles.SanitizeError(leaked, "secret-subdl-888", "secret-subsource-999");
             Ok(!safeErr.Contains("secret-subdl-888") && !safeErr.Contains("secret-subsource-999"), "SanitizeError strips API keys so they never leak");
             Ok(ShortcutMap.Action("subonline") != null && new ShortcutMap().IsUnassigned("subonline"), "subonline shortcut registered as Unassigned by default");
+
+            // 7. SubSource inner-exception unwrapping (never vague "An error occurred while sending the request.") + key redaction
+            var sockReset = new SocketException((int)SocketError.ConnectionReset);
+            var webWrap = new WebException("The underlying connection was closed: secret-key-777", sockReset, WebExceptionStatus.SendFailure, null);
+            var httpWrap = new HttpRequestException("An error occurred while sending the request.", webWrap);
+            string unwrapped = OnlineSubtitles.FormatRequestError("Couldn't reach SubSource", httpWrap, "secret-key-777");
+            Ok(!unwrapped.Contains("An error occurred while sending the request."), "FormatRequestError unwraps vague HttpRequestException message");
+            Ok(unwrapped.IndexOf("reset", StringComparison.OrdinalIgnoreCase) >= 0, "FormatRequestError explains connection reset clearly");
+            Ok(!unwrapped.Contains("secret-key-777"), "FormatRequestError redacts API keys");
+
+            // 8. Cinemeta + OpenSubtitles v3 JSON parsing & ISO-639-2 language mapping
+            string cinemetaJson = @"{""metas"":[{""id"":""tt22248376"",""imdb_id"":""tt22248376"",""type"":""series"",""name"":""Frieren: Beyond Journey's End"",""releaseInfo"":""2023-2024""},{""id"":""tt15239678"",""type"":""movie"",""name"":""Dune: Part Two"",""releaseInfo"":""2024""}]}";
+            var cmTitles = OnlineSubtitles.ParseCinemetaSearch(cinemetaJson);
+            Eq(2, cmTitles.Count, "parses Cinemeta search results");
+            Eq(OnlineSubProvider.OpenSubtitles, cmTitles[0].Provider, "Cinemeta titles tagged as OpenSubtitles");
+            Eq("tt22248376", cmTitles[0].Id, "Cinemeta IMDb ID parsed");
+            Eq("2023", cmTitles[0].Year, "Cinemeta extracts leading 4-digit year");
+            Eq("Series", cmTitles[0].Type, "Cinemeta series type");
+            Eq("Movie", cmTitles[1].Type, "Cinemeta movie type");
+
+            string osJson = @"{""subtitles"":[
+                {""id"":""101"",""url"":""https://subs5.strem.io/file/101"",""lang"":""ara"",""movieReleaseName"":""Frieren.S01E05.WEB-DL""},
+                {""id"":""102"",""url"":""https://subs5.strem.io/file/102"",""lang"":""eng"",""subtitleFileName"":""Frieren.S01E05.SDH.en.srt""},
+                {""id"":""103"",""url"":""https://subs5.strem.io/file/103"",""lang"":""fre"",""movieReleaseName"":""Frieren.S01E05.FR""}
+            ]}";
+            var osArEnNoHi = OnlineSubtitles.ParseOpenSubtitlesList(osJson, OnlineSubLangFilter.ArEn, hideHi: true);
+            Eq(1, osArEnNoHi.Count, "OpenSubtitles AR+EN with hideHi filters SDH and French");
+            Eq("ar", osArEnNoHi[0].LangCode, "OpenSubtitles maps ISO-639-2 ara -> ar");
+            Eq("AR", osArEnNoHi[0].LangLabel, "OpenSubtitles label AR");
+            var osAll = OnlineSubtitles.ParseOpenSubtitlesList(osJson, OnlineSubLangFilter.All, hideHi: false);
+            Eq(3, osAll.Count, "OpenSubtitles All keeps all 3 entries");
+            Eq("en", osAll[1].LangCode, "OpenSubtitles maps ISO-639-2 eng -> en");
+            Eq("fr", osAll[2].LangCode, "OpenSubtitles maps ISO-639-2 fre -> fr");
+
+            // 9. Default provider selection & Season/Episode matching
+            Eq(OnlineSubProvider.OpenSubtitles, OnlineSubtitles.ResolveDefaultProvider("subsource", "", ""), "defaults to OpenSubtitles when no keys are saved");
+            Eq(OnlineSubProvider.SubSource, OnlineSubtitles.ResolveDefaultProvider("subsource", "ss-key", ""), "remembers SubSource when key is saved");
+            Eq(OnlineSubProvider.SubDl, OnlineSubtitles.ResolveDefaultProvider("subdl", "", "dl-key"), "remembers SubDL when key is saved");
+            Eq(OnlineSubProvider.OpenSubtitles, OnlineSubtitles.ResolveDefaultProvider("opensubtitles", "ss-key", "dl-key"), "remembers OpenSubtitles even when keys exist");
+            Ok(OnlineSubtitles.IsSeasonEpisodeMatch("Frieren.S01E05.1080p.WEB-DL", 1, 5), "IsSeasonEpisodeMatch matches S01E05");
+            Ok(!OnlineSubtitles.IsSeasonEpisodeMatch("Frieren.S01E06.1080p.WEB-DL", 1, 5), "IsSeasonEpisodeMatch rejects S01E06");
+
+            // 10. Subtitle settings menu defaults to Keys.L with zero shortcut conflicts
+            var freshMap = new ShortcutMap();
+            Eq("submenu", freshMap.Find(Keys.L), "Subtitle settings menu defaults to Keys.L");
+            Eq("forward30", freshMap.Find(Keys.Shift | Keys.Right), "Forward 30s keeps Shift+Right");
+            Ok(!freshMap.Clashes("submenu") && !freshMap.Clashes("forward30"), "no shortcut conflicts on submenu or forward30");
+            Ok(ShortcutMap.Actions.SelectMany(a => a.Defaults).GroupBy(k => k).All(g => g.Count() == 1), "zero duplicate default keys across entire ShortcutMap");
         }
     }
 }

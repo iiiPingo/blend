@@ -160,7 +160,6 @@ namespace Blend
                 Eq("seek -30 relative+exact", Key(Keys.Shift | Keys.Left), "Shift+Left");
                 Eq("seek 30 relative+exact", Key(Keys.Shift | Keys.Right), "Shift+Right");
                 Eq("seek -30 relative+exact", Key(Keys.J), "J");
-                Eq("seek 30 relative+exact", Key(Keys.L), "L");
                 Eq("seek 85 relative+exact", Key(Keys.PageDown), "PageDown without chapters: +85s");
                 Eq("seek -85 relative+exact", Key(Keys.PageUp), "PageUp without chapters");
                 fake.State.Chapters.AddRange(new double[] { 0, 110, 700 });
