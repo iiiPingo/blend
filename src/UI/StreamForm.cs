@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,11 +12,11 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    enum StreamTab { Nyaa, MoviesSeries, Magnet }
+    enum StreamTab { Nyaa, MyList, MoviesSeries, Magnet, Downloads }
     enum MediaFilter { All, Movies, Series }
     enum MediaScreen { Search, SeriesDetail, Streams }
 
-    // Minimal Dark/OLED stream picker: RSS search, Movies & Series (Stremio addons + Cinemeta), and Magnet / File.
+    // Minimal Dark/OLED stream picker: RSS search, My List (MAL/AniList), Movies & Series, Magnet / File, and Downloads.
     sealed class StreamForm : Form
     {
         public const int DefaultWidth = 780, DefaultHeight = 580;
@@ -27,23 +29,67 @@ namespace Blend
         readonly Settings st;
         readonly NyaaClient client = new NyaaClient();
         readonly StremioClient stremio = new StremioClient();
+        readonly TrackerListClient trackerList;
         readonly View view;
 
         public event Action<string> StreamSelected;
         public event Action<StreamPick> StreamPickSelected;
         public NyaaClient ClientForTest => client;
         public StremioClient StremioClientForTest => stremio;
+        public TrackerListClient TrackerListForTest => trackerList;
         public float ScaleForTest => s;
 
         readonly StreamHistory history;
         public StreamHistory HistoryForTest => history;
 
-        public StreamForm(float scale, Settings settings, StreamHistory streamHistory = null)
+        public static List<StreamTab> VisibleTabs(bool hasTrackerConnected)
+        {
+            return hasTrackerConnected
+                ? new List<StreamTab> { StreamTab.Nyaa, StreamTab.MyList, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads }
+                : new List<StreamTab> { StreamTab.Nyaa, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads };
+        }
+
+        public static int ActiveTabIndex(IList<StreamTab> tabs, StreamTab active)
+        {
+            if (tabs == null || tabs.Count == 0) return 0;
+            for (int i = 0; i < tabs.Count; i++)
+                if (tabs[i] == active) return i;
+            return 0;
+        }
+
+        public static string TabLabel(StreamTab tab)
+        {
+            switch (tab)
+            {
+                case StreamTab.Nyaa: return "RSS";
+                case StreamTab.MyList: return "My List";
+                case StreamTab.MoviesSeries: return "Movies & Series";
+                case StreamTab.Magnet: return "Magnet / File";
+                case StreamTab.Downloads: return "Downloads";
+                default: return "RSS";
+            }
+        }
+
+        public static string TabHitKey(StreamTab tab)
+        {
+            switch (tab)
+            {
+                case StreamTab.Nyaa: return "tab:nyaa";
+                case StreamTab.MyList: return "tab:mylist";
+                case StreamTab.MoviesSeries: return "tab:media";
+                case StreamTab.Magnet: return "tab:magnet";
+                case StreamTab.Downloads: return "tab:downloads";
+                default: return "tab:nyaa";
+            }
+        }
+
+        public StreamForm(float scale, Settings settings, StreamHistory streamHistory = null, TrackerListClient trackerListClient = null)
         {
             s = scale;
             st = settings;
             NyaaClient.ExtraTrackers = st.StreamTrackers;
             history = streamHistory ?? new StreamHistory(Paths.StreamHistory);
+            trackerList = trackerListClient ?? new TrackerListClient(new TokenVault(Paths.Trackers), st.MalClientId);
             Text = "Open stream";
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
@@ -94,6 +140,8 @@ namespace Blend
         public Rectangle RecentRemoveRectForTest(int row) => view.RecentRemoveRectForTest(row);
         public void ClickForTest(Point p) => view.ClickForTest(p);
         public void SetSearchTextForTest(string text) => view.SetSearchTextForTest(text);
+        public void SetMyListSampleForTest(IList<TrackerListEntry> entries, TrackerListStatus status = TrackerListStatus.Watching) => view.SetMyListSample(entries, status);
+        public void SetDownloadsSampleForTest(bool sampleOn) => view.SetDownloadsSample(sampleOn);
 
         public void SetScale(float newScale)
         {
@@ -158,8 +206,18 @@ namespace Blend
             {
                 client.Dispose();
                 stremio.Dispose();
+                trackerList.Dispose();
             }
             base.Dispose(disposing);
+        }
+
+        void PickLocalFileAndClose(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var mf = Owner as MainForm;
+            Close();
+            if (mf != null && !mf.IsDisposed) mf.Open(path);
+            else { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } }
         }
 
         void PickAndClose(string link)
@@ -204,9 +262,10 @@ namespace Blend
             readonly StreamForm f;
             float s;
             readonly SmoothScroller sc;
-            readonly TextBox searchBox, mediaSearchBox, rssBox, addonBox, magnetBox;
+            readonly TextBox searchBox, listSearchBox, mediaSearchBox, rssBox, addonBox, magnetBox;
             readonly System.Windows.Forms.Timer debounce = new System.Windows.Forms.Timer { Interval = 250 };
             readonly System.Windows.Forms.Timer mediaDebounce = new System.Windows.Forms.Timer { Interval = 320 };
+            readonly System.Windows.Forms.Timer toastTimer = new System.Windows.Forms.Timer { Interval = 2400 };
             readonly HintWindow hint;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
 
@@ -229,6 +288,41 @@ namespace Blend
             bool loading;
             string statusMessage = "Search anime releases or paste a magnet link";
             CancellationTokenSource searchCts;
+            TrackerListEntry rssContextEntry;
+            bool rssNextEpFilterActive;
+            bool rssContextUsingEnglish;
+            bool suppressContextClear;
+            Rectangle rssContextRect;
+
+            // --- My List tab state ---
+            string listProvider;
+            TrackerListStatus listStatus = TrackerListStatus.Watching;
+            bool listLoading, listSampleMode, listLoadedOnce;
+            string listError;
+            List<TrackerListEntry> listRaw = new List<TrackerListEntry>();
+            List<TrackerListEntry> listShown = new List<TrackerListEntry>();
+            Dictionary<TrackerListStatus, int> listCounts = TrackerListClient.CountByStatus(null);
+            CancellationTokenSource listCts, listPosterCts;
+            readonly HashSet<string> listPosterInFlight = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int posterCols = 4, posterCardW, posterCardH, posterImgH, posterGap;
+            int hoveredPoster = -1, pressedPoster = -1;
+
+            // --- Downloads tab state (UI preview + read-only folder scan) ---
+            readonly DownloadsNav dlNav = new DownloadsNav();
+            bool dlSampleMode, dlScannedOnce, dlFolderExists;
+            List<ActiveDownloadPreview> dlActive = new List<ActiveDownloadPreview>();
+            List<DownloadLibraryItem> dlSampleRoot;
+            List<DownloadLibraryItem> dlItems = new List<DownloadLibraryItem>();
+            Rectangle dlHeaderRect, dlEmptyCardRect;
+            int dlActiveSectionH, dlGridCols = 3, dlCardW, dlCardH, dlThumbH, dlGap;
+            int hoveredDlCard = -1, pressedDlCard = -1;
+            readonly List<Rectangle> dlActivePauseRects = new List<Rectangle>();
+            readonly List<Rectangle> dlActiveCancelRects = new List<Rectangle>();
+            int hoveredDlActPause = -1, hoveredDlActCancel = -1;
+
+            // --- Non-blocking inline toast ---
+            string inlineToastText;
+            float inlineToastAlpha;
 
             // --- Movies & Series tab state ---
             MediaScreen mediaScreen = MediaScreen.Search;
@@ -274,6 +368,8 @@ namespace Blend
 
             bool HasAddons => f.st.StremioAddons != null && f.st.StremioAddons.Count > 0;
             bool HasFeed => f.st.EffectiveNyaaUrl.Length > 0;
+            bool HasTracker => f.trackerList != null && f.trackerList.HasAnyConnected;
+            List<StreamTab> CurrentVisibleTabs => StreamForm.VisibleTabs(HasTracker || listSampleMode);
 
             public View(StreamForm form)
             {
@@ -289,6 +385,12 @@ namespace Blend
                 searchBox.TextChanged += (o, e) =>
                 {
                     sampleMode = false;
+                    if (!suppressContextClear && rssContextEntry != null)
+                    {
+                        rssContextEntry = null;
+                        rssNextEpFilterActive = false;
+                        rssContextUsingEnglish = false;
+                    }
                     debounce.Stop();
                     if (searchBox.Text.Trim().Length == 0) _ = RunSearchAsync();
                     else
@@ -374,8 +476,31 @@ namespace Blend
                 };
                 Controls.Add(magnetBox);
 
+                listSearchBox = MakeInput(Theme.Card);
+                listSearchBox.Visible = false;
+                listSearchBox.TextChanged += (o, e) =>
+                {
+                    ApplyMyListFilter();
+                    hoveredPoster = -1;
+                    sc.JumpTo(0);
+                    DoLayout();
+                    Invalidate();
+                };
+                Controls.Add(listSearchBox);
+
                 debounce.Tick += (o, e) => { debounce.Stop(); _ = RunSearchAsync(); };
                 mediaDebounce.Tick += (o, e) => { mediaDebounce.Stop(); _ = RunMediaSearchAsync(); };
+                toastTimer.Tick += (o, e) =>
+                {
+                    toastTimer.Stop();
+                    Motion.To(this, "toast", inlineToastAlpha, 0f, 180, v =>
+                    {
+                        inlineToastAlpha = v;
+                        if (v <= 0.01f) inlineToastText = null;
+                        Invalidate();
+                    }, Motion.EaseOut);
+                };
+                listProvider = f.trackerList?.DefaultProvider ?? "mal";
             }
 
             TextBox MakeInput(Color bg)
@@ -415,6 +540,7 @@ namespace Blend
                 BuildFonts();
                 hint.SetScale(newScale);
                 searchBox.Font = fBody;
+                listSearchBox.Font = fBody;
                 mediaSearchBox.Font = fBody;
                 rssBox.Font = fBody;
                 addonBox.Font = fBody;
@@ -449,6 +575,7 @@ namespace Blend
             void FocusActiveInput()
             {
                 if (activeTab == StreamTab.Magnet) { magnetBox.Focus(); magnetBox.SelectAll(); }
+                else if (activeTab == StreamTab.MyList) { listSearchBox.Focus(); listSearchBox.SelectAll(); }
                 else if (activeTab == StreamTab.Nyaa)
                 {
                     if (!HasFeed) { PlaceInput(rssBox, addonInputRect, S(10), S(10), true); rssBox.Focus(); rssBox.SelectAll(); }
@@ -468,11 +595,18 @@ namespace Blend
                     NavigateBack();
                     return true;
                 }
+                if (activeTab == StreamTab.Downloads && !dlNav.IsRoot)
+                {
+                    dlNav.GoBack();
+                    RefreshDownloadsView();
+                    return true;
+                }
                 return false;
             }
 
             public void SetTab(StreamTab tab)
             {
+                if (tab == StreamTab.MyList && !HasTracker && !listSampleMode) tab = StreamTab.Nyaa;
                 if (activeTab == tab) return;
                 activeTab = tab;
                 PopupMenu.CloseCurrent();
@@ -480,10 +614,44 @@ namespace Blend
                 hoveredRow = -1;
                 hoveredDlRow = -1;
                 pressedDlRow = -1;
+                hoveredPoster = -1;
+                pressedPoster = -1;
+                hoveredDlCard = -1;
+                pressedDlCard = -1;
                 rowsDirty = true;
                 sc.JumpTo(0);
+                if (activeTab == StreamTab.MyList && !listLoadedOnce && !listSampleMode && !listLoading)
+                    _ = LoadTrackerListAsync(forceRefresh: false);
+                if (activeTab == StreamTab.Downloads && !dlScannedOnce)
+                    EnsureDownloadsLoaded();
                 DoLayout();
                 FocusActiveInput();
+                Invalidate();
+            }
+
+            public void SetMyListSample(IList<TrackerListEntry> entries, TrackerListStatus status)
+            {
+                listSampleMode = true;
+                listLoadedOnce = true;
+                listLoading = false;
+                listError = null;
+                listStatus = status;
+                listRaw = entries != null ? entries.ToList() : new List<TrackerListEntry>();
+                listCounts = TrackerListClient.CountByStatus(listRaw);
+                ApplyMyListFilter();
+                activeTab = StreamTab.MyList;
+                sc.JumpTo(0);
+                DoLayout();
+                Invalidate();
+            }
+
+            public void SetDownloadsSample(bool sampleOn)
+            {
+                dlSampleMode = sampleOn;
+                dlNav.Reset();
+                RefreshDownloadsView();
+                activeTab = StreamTab.Downloads;
+                DoLayout();
                 Invalidate();
             }
 
@@ -575,9 +743,12 @@ namespace Blend
             {
                 debounce.Stop();
                 mediaDebounce.Stop();
+                toastTimer.Stop();
                 CancelCts(ref searchCts);
                 CancelCts(ref mediaCts);
                 CancelCts(ref posterCts);
+                CancelCts(ref listCts);
+                CancelCts(ref listPosterCts);
             }
 
             static void CancelCts(ref CancellationTokenSource cts)
@@ -593,6 +764,8 @@ namespace Blend
                 IEnumerable<NyaaItem> filtered = rawItems;
                 if (!string.Equals(groupFilter, NyaaClient.GroupAll, StringComparison.OrdinalIgnoreCase))
                     filtered = filtered.Where(i => NyaaClient.MatchesGroupFilter(i, groupFilter));
+                if (rssContextEntry != null && rssNextEpFilterActive && rssContextEntry.NextEpisode > 0)
+                    filtered = filtered.Where(i => TrackerListClient.MatchesNextEpisode(i.Title, rssContextEntry.NextEpisode));
 
                 shownItems = NyaaClient.Sort(filtered, sort);
                 long sum = 0;
@@ -955,6 +1128,334 @@ namespace Blend
                 Invalidate();
             }
 
+            // ---------------------------------------------------------------- Inline toast
+            void ShowInlineToast(string text)
+            {
+                if (string.IsNullOrWhiteSpace(text)) return;
+                inlineToastText = text;
+                toastTimer.Stop();
+                Motion.To(this, "toast", inlineToastAlpha, 1f, 150, v => { inlineToastAlpha = v; Invalidate(); }, Motion.EaseOut);
+                toastTimer.Start();
+            }
+
+            // ---------------------------------------------------------------- My List logic
+            void ApplyMyListFilter()
+            {
+                listShown = TrackerListClient.FilterAndSort(listRaw, listStatus, listSearchBox.Text);
+            }
+
+            async Task LoadTrackerListAsync(bool forceRefresh)
+            {
+                if (f.trackerList == null || !f.trackerList.HasAnyConnected) return;
+                CancelCts(ref listCts);
+                CancelCts(ref listPosterCts);
+                listPosterInFlight.Clear();
+
+                if (string.IsNullOrEmpty(listProvider) ||
+                    (listProvider == "mal" && !f.trackerList.HasMal) ||
+                    (listProvider == "anilist" && !f.trackerList.HasAniList))
+                {
+                    listProvider = f.trackerList.DefaultProvider ?? "mal";
+                }
+
+                var cts = new CancellationTokenSource();
+                listCts = cts;
+                listLoading = true;
+                listError = null;
+                Invalidate();
+
+                try
+                {
+                    var res = await f.trackerList.FetchListAsync(listProvider, forceRefresh, cts.Token);
+                    if (cts.IsCancellationRequested || IsDisposed) return;
+                    listLoading = false;
+                    listLoadedOnce = true;
+                    if (!string.IsNullOrEmpty(res.ErrorMessage))
+                    {
+                        listError = res.ErrorMessage;
+                        listRaw.Clear();
+                        listShown.Clear();
+                        listCounts = TrackerListClient.CountByStatus(null);
+                    }
+                    else
+                    {
+                        listError = null;
+                        listRaw = res.Entries ?? new List<TrackerListEntry>();
+                        listCounts = TrackerListClient.CountByStatus(listRaw);
+                        ApplyMyListFilter();
+                    }
+                    hoveredPoster = -1;
+                    sc.JumpTo(0);
+                    DoLayout();
+                    Invalidate();
+                }
+                catch (OperationCanceledException) { }
+                catch
+                {
+                    if (cts.IsCancellationRequested || IsDisposed) return;
+                    listLoading = false;
+                    listError = "Could not load list";
+                    Invalidate();
+                }
+            }
+
+            void RequestVisibleMyListPosters(int firstIdx, int lastIdx)
+            {
+                if (listSampleMode || listShown.Count == 0) return;
+                int start = Math.Max(0, firstIdx);
+                int end = Math.Min(listShown.Count - 1, lastIdx + posterCols * 2);
+                for (int i = start; i <= end; i++)
+                {
+                    string url = listShown[i].PosterUrl;
+                    if (string.IsNullOrWhiteSpace(url) || f.trackerList.GetCachedPoster(url) != null) continue;
+                    if (!listPosterInFlight.Add(url)) continue;
+                    if (listPosterCts == null) listPosterCts = new CancellationTokenSource();
+                    _ = LoadTrackerPosterOneAsync(url, listPosterCts.Token);
+                }
+            }
+
+            async Task LoadTrackerPosterOneAsync(string url, CancellationToken ct)
+            {
+                try
+                {
+                    var bmp = await f.trackerList.FetchPosterAsync(url, ct);
+                    if (bmp != null && !ct.IsCancellationRequested && !IsDisposed)
+                        Invalidate();
+                }
+                catch { }
+            }
+
+            void SearchFromTrackerEntry(TrackerListEntry entry, bool useEnglish, bool activateNextEp)
+            {
+                if (entry == null) return;
+                string query = useEnglish && entry.HasDistinctEnglishTitle ? entry.TitleEnglish.Trim() : entry.DisplayTitle;
+                if (string.IsNullOrWhiteSpace(query)) return;
+
+                if (!HasFeed && HasAddons)
+                {
+                    SearchTrackerEntryInMoviesSeries(entry);
+                    return;
+                }
+
+                rssContextEntry = entry;
+                rssNextEpFilterActive = activateNextEp && entry.NextEpisode > 0;
+                rssContextUsingEnglish = useEnglish && entry.HasDistinctEnglishTitle;
+
+                SetTab(StreamTab.Nyaa);
+                if (!HasFeed) return;
+
+                suppressContextClear = true;
+                try { searchBox.Text = query; }
+                finally { suppressContextClear = false; }
+                debounce.Stop();
+                _ = RunSearchAsync();
+                DoLayout();
+                Invalidate();
+            }
+
+            void SearchTrackerEntryInMoviesSeries(TrackerListEntry entry)
+            {
+                if (entry == null || !HasAddons) return;
+                string query = entry.DisplayTitle;
+                if (string.IsNullOrWhiteSpace(query)) return;
+                mediaScreen = MediaScreen.Search;
+                SetTab(StreamTab.MoviesSeries);
+                mediaSearchBox.Text = query;
+                mediaDebounce.Stop();
+                _ = RunMediaSearchAsync();
+            }
+
+            void OpenExternalUrl(string url)
+            {
+                if (string.IsNullOrWhiteSpace(url)) return;
+                try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+            }
+
+            void OpenPosterContextMenu(TrackerListEntry entry, Point clientLoc)
+            {
+                if (entry == null) return;
+                hint.Cancel();
+                var rows = new List<PopupItem>
+                {
+                    new PopupItem { Text = "Search releases", Click = () => SearchFromTrackerEntry(entry, false, false) },
+                };
+                if (entry.NextEpisode > 0)
+                {
+                    string epNum = entry.NextEpisode.ToString("00", CultureInfo.InvariantCulture);
+                    rows.Add(new PopupItem
+                    {
+                        Text = "Search next episode (Ep " + epNum + ")",
+                        Click = () => SearchFromTrackerEntry(entry, false, true),
+                    });
+                }
+                if (entry.HasDistinctEnglishTitle)
+                {
+                    rows.Add(new PopupItem
+                    {
+                        Text = "Search English title",
+                        Click = () => SearchFromTrackerEntry(entry, true, false),
+                    });
+                }
+                if (HasAddons)
+                {
+                    rows.Add(new PopupItem
+                    {
+                        Text = "Search in Movies & Series",
+                        Click = () => SearchTrackerEntryInMoviesSeries(entry),
+                    });
+                }
+                rows.Add(PopupItem.Line());
+                string siteLabel = string.Equals(entry.Provider, "anilist", StringComparison.OrdinalIgnoreCase)
+                    ? "Open on AniList"
+                    : "Open on MAL";
+                rows.Add(new PopupItem { Text = siteLabel, Click = () => OpenExternalUrl(entry.ExternalUrl) });
+
+                new PopupMenu(s, rows, 8, S(210)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "posterctx");
+            }
+
+            // ---------------------------------------------------------------- Downloads tab logic
+            void EnsureDownloadsLoaded()
+            {
+                dlScannedOnce = true;
+                RefreshDownloadsView();
+            }
+
+            void RefreshDownloadsView()
+            {
+                hoveredDlCard = -1;
+                pressedDlCard = -1;
+                hoveredDlActPause = -1;
+                hoveredDlActCancel = -1;
+
+                if (dlSampleMode)
+                {
+                    if (dlSampleRoot == null) dlSampleRoot = DownloadsLibrary.CreateSampleRoot();
+                    if (dlActive.Count == 0) dlActive = DownloadsLibrary.CreateSampleActive();
+                    dlItems = DownloadsLibrary.ResolveSampleItems(dlSampleRoot, dlNav.Segments);
+                    dlFolderExists = true;
+                }
+                else
+                {
+                    var scan = DownloadsLibrary.ScanFolderReadOnly(f.st.EffectiveStreamDownloadDir, dlNav.Segments);
+                    dlFolderExists = scan.Exists;
+                    dlItems = scan.Items;
+                }
+                sc.JumpTo(0);
+                DoLayout();
+                Invalidate();
+            }
+
+            void OpenDownloadsFolderInExplorer()
+            {
+                string root = f.st.EffectiveStreamDownloadDir;
+                string target = root;
+                if (!dlNav.IsRoot) target = Path.Combine(root, dlNav.CurrentRelativePath);
+                if (!Directory.Exists(target)) target = Directory.Exists(root) ? root : Path.GetDirectoryName(root);
+                if (string.IsNullOrWhiteSpace(target) || !Directory.Exists(target))
+                {
+                    ShowInlineToast("Downloads folder does not exist yet");
+                    return;
+                }
+                try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + target + "\"") { UseShellExecute = true }); } catch { }
+            }
+
+            void OpenDownloadItem(DownloadLibraryItem item)
+            {
+                if (item == null) return;
+                if (item.IsFolder)
+                {
+                    dlNav.Push(item.Name);
+                    viewT = 0f;
+                    Motion.To(this, "view", 0f, 1f, 170, v => { viewT = v; Invalidate(); }, Motion.EaseOut);
+                    RefreshDownloadsView();
+                    return;
+                }
+                if (item.IsSample)
+                {
+                    ShowInlineToast("Sample preview - download engine coming in Stage 3C");
+                    return;
+                }
+                if (!string.IsNullOrWhiteSpace(item.FullPath) && File.Exists(item.FullPath))
+                    f.PickLocalFileAndClose(item.FullPath);
+            }
+
+            void OpenDownloadCardContextMenu(DownloadLibraryItem item, Point clientLoc)
+            {
+                if (item == null) return;
+                hint.Cancel();
+                var rows = new List<PopupItem>
+                {
+                    new PopupItem
+                    {
+                        Text = "Play",
+                        Click = () =>
+                        {
+                            if (item.IsSample) { ShowInlineToast("Sample preview - download engine coming in Stage 3C"); return; }
+                            if (!item.IsFolder) { OpenDownloadItem(item); return; }
+                            var vids = EpisodeRename.Videos(item.FullPath);
+                            if (vids.Count > 0) f.PickLocalFileAndClose(vids[0]);
+                            else ShowInlineToast("No video files in this folder");
+                        },
+                    },
+                    new PopupItem
+                    {
+                        Text = "Open in Explorer",
+                        Click = () =>
+                        {
+                            if (item.IsSample) { ShowInlineToast("Sample preview - no files on disk"); return; }
+                            try
+                            {
+                                string args = item.IsFolder ? "\"" + item.FullPath + "\"" : "/select,\"" + item.FullPath + "\"";
+                                Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = true });
+                            }
+                            catch { }
+                        },
+                    },
+                    new PopupItem
+                    {
+                        Text = "Rename episodes",
+                        Click = () =>
+                        {
+                            if (item.IsSample) { ShowInlineToast("Sample preview - no files on disk"); return; }
+                            string folder = item.IsFolder ? item.FullPath : Path.GetDirectoryName(item.FullPath);
+                            if (string.IsNullOrEmpty(folder) || EpisodeRename.Videos(folder).Count == 0)
+                            {
+                                ShowInlineToast("No video files to rename");
+                                return;
+                            }
+                            using (var picker = new AnimePickerForm(s, new AniSkipService(Paths.AnimeFolders), f.st, folder, PickerMode.Rename))
+                            {
+                                picker.TopMost = f.TopMost;
+                                picker.ShowDialog(f);
+                            }
+                            RefreshDownloadsView();
+                        },
+                    },
+                    PopupItem.Line(),
+                    new PopupItem
+                    {
+                        Text = "Delete",
+                        Click = () =>
+                        {
+                            if (item.IsSample) { ShowInlineToast("Sample preview - no files on disk"); return; }
+                            string msg = item.IsFolder
+                                ? "Delete folder \"" + item.Name + "\" and all files inside?"
+                                : "Delete \"" + item.Name + "\" from disk?";
+                            if (BlendDialog.Show(f, msg, "Delete download", MessageBoxButtons.YesNo, s) != DialogResult.Yes)
+                                return;
+                            try
+                            {
+                                if (item.IsFolder && Directory.Exists(item.FullPath)) Directory.Delete(item.FullPath, true);
+                                else if (!item.IsFolder && File.Exists(item.FullPath)) File.Delete(item.FullPath);
+                                RefreshDownloadsView();
+                            }
+                            catch { ShowInlineToast("Could not delete item"); }
+                        },
+                    },
+                };
+                new PopupMenu(s, rows, 6, S(186)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "dlctx");
+            }
+
             // ---------------------------------------------------------------- Magnet & RSS menus
             void SubmitMagnet(bool downloadAndSave = false)
             {
@@ -1037,15 +1538,27 @@ namespace Blend
                 }
             }
 
-            void OpenRowContextMenu(int row, Point clientLoc)
+            void OpenRowContextMenu(int row, Point clientLoc, Rectangle? anchorRect = null)
             {
                 hint.Cancel();
-                var rows = new List<PopupItem>
+                var anchor = anchorRect ?? new Rectangle(clientLoc, new Size(1, 1));
+                if (activeTab == StreamTab.Nyaa)
+                {
+                    var rows = new List<PopupItem>
+                    {
+                        new PopupItem { Text = "Stream", Click = () => PickDownloadableRow(row, downloadAndSave: false) },
+                        new PopupItem { Text = "Stream & download", Click = () => ShowInlineToast("Download engine coming in Stage 3C") },
+                        new PopupItem { Text = "Download", Click = () => ShowInlineToast("Download engine coming in Stage 3C") },
+                    };
+                    new PopupMenu(s, rows, 4, S(186)).OpenAt(this, anchor, "rowctx");
+                    return;
+                }
+                var mediaRows = new List<PopupItem>
                 {
                     new PopupItem { Text = "Stream", Click = () => PickDownloadableRow(row, downloadAndSave: false) },
                     new PopupItem { Text = "Download & stream", Click = () => PickDownloadableRow(row, downloadAndSave: true) },
                 };
-                new PopupMenu(s, rows, 4, S(186)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "rowctx");
+                new PopupMenu(s, mediaRows, 4, S(186)).OpenAt(this, anchor, "rowctx");
             }
 
             void BrowseTorrent()
@@ -1125,7 +1638,8 @@ namespace Blend
                 if (activeTab == StreamTab.Nyaa) eligible = HasFeed && !sampleMode && searchBox.Text.Trim().Length == 0;
                 else if (activeTab == StreamTab.MoviesSeries)
                     eligible = HasAddons && mediaScreen == MediaScreen.Search && !mediaSampleMode && mediaSearchBox.Text.Trim().Length == 0;
-                else eligible = true;
+                else if (activeTab == StreamTab.Magnet) eligible = true;
+                else eligible = false;
                 var all = eligible ? f.history.Items(activeTab) : new List<StreamHistoryEntry>();
                 showingRecent = all.Count > 0;
                 if (activeTab == StreamTab.MoviesSeries && mediaFilter != MediaFilter.All)
@@ -1171,6 +1685,7 @@ namespace Blend
             public void SetSearchTextForTest(string text)
             {
                 if (activeTab == StreamTab.MoviesSeries) { mediaSearchBox.Text = text; mediaDebounce.Stop(); }
+                else if (activeTab == StreamTab.MyList) { listSearchBox.Text = text; }
                 else { searchBox.Text = text; debounce.Stop(); }
             }
 
@@ -1551,21 +2066,40 @@ namespace Blend
                 int pad = S(16);
                 int topY = S(12);
                 int tabBarH = S(34);
+                int fullW = Math.Max(S(240), Width - pad * 2);
 
-                // Top segmented tabs: RSS | Movies & Series | Magnet / File
-                int t1W = Math.Max(S(112), MeasureSingleWidth("RSS", fBold) + S(24));
-                int t2W = Math.Max(S(128), MeasureSingleWidth("Movies & Series", fBold) + S(24));
-                int t3W = Math.Max(S(108), MeasureSingleWidth("Magnet / File", fBold) + S(24));
+                // Top segmented tabs: 4-tab or 5-tab layout depending on whether MAL/AniList is connected
+                var visTabs = CurrentVisibleTabs;
+                if (!visTabs.Contains(activeTab)) activeTab = StreamTab.Nyaa;
+
                 int tabGap = S(4);
+                int idealPad = S(22);
+                var tabWidths = new int[visTabs.Count];
+                int sumW = 0;
+                for (int i = 0; i < visTabs.Count; i++)
+                {
+                    int minW = visTabs[i] == StreamTab.Nyaa ? S(64) : S(78);
+                    tabWidths[i] = Math.Max(minW, MeasureSingleWidth(StreamForm.TabLabel(visTabs[i]), fBold) + idealPad);
+                    sumW += tabWidths[i];
+                }
+                int maxTabsW = fullW - S(6) - (visTabs.Count - 1) * tabGap;
+                if (sumW > maxTabsW && visTabs.Count > 0)
+                {
+                    int trim = (sumW - maxTabsW + visTabs.Count - 1) / visTabs.Count;
+                    for (int i = 0; i < visTabs.Count; i++)
+                    {
+                        int textW = MeasureSingleWidth(StreamForm.TabLabel(visTabs[i]), fBold) + S(10);
+                        tabWidths[i] = Math.Max(textW, tabWidths[i] - trim);
+                    }
+                }
                 int tx = pad + S(3);
-                hits["tab:nyaa"] = new Rectangle(tx, topY + S(3), t1W, tabBarH - S(6));
-                tx += t1W + tabGap;
-                hits["tab:media"] = new Rectangle(tx, topY + S(3), t2W, tabBarH - S(6));
-                tx += t2W + tabGap;
-                hits["tab:magnet"] = new Rectangle(tx, topY + S(3), t3W, tabBarH - S(6));
+                for (int i = 0; i < visTabs.Count; i++)
+                {
+                    hits[StreamForm.TabHitKey(visTabs[i])] = new Rectangle(tx, topY + S(3), tabWidths[i], tabBarH - S(6));
+                    tx += tabWidths[i] + tabGap;
+                }
 
                 int contentTop = topY + tabBarH + S(12);
-                int fullW = Math.Max(S(240), Width - pad * 2);
 
                 summaryRect = Rectangle.Empty;
                 searchRect = Rectangle.Empty;
@@ -1575,9 +2109,15 @@ namespace Blend
                 addonInputRect = Rectangle.Empty;
                 mediaHeaderRect = Rectangle.Empty;
                 recentHeaderRect = Rectangle.Empty;
+                rssContextRect = Rectangle.Empty;
+                dlHeaderRect = Rectangle.Empty;
+                dlEmptyCardRect = Rectangle.Empty;
+                dlActivePauseRects.Clear();
+                dlActiveCancelRects.Clear();
                 RefreshRecent();
 
                 if (activeTab != StreamTab.Nyaa || HasFeed) rssBox.Visible = false;
+                if (activeTab != StreamTab.MyList) listSearchBox.Visible = false;
 
                 if (activeTab == StreamTab.Nyaa && !HasFeed)
                 {
@@ -1616,16 +2156,229 @@ namespace Blend
                     groupW = Math.Max(S(78), sortX - S(8) - groupX);
                     hits["group"] = new Rectangle(groupX, filterY, groupW, filterH);
 
-                    int summaryTop = filterY + filterH + S(8);
+                    int belowFilterY = filterY + filterH + S(8);
+                    if (rssContextEntry != null && !showingRecent)
+                    {
+                        rssContextRect = new Rectangle(pad, belowFilterY, fullW, S(34));
+                        int rx = rssContextRect.Right - S(8);
+                        int closeSz = S(22);
+                        var closeR = new Rectangle(rx - closeSz, rssContextRect.Y + (rssContextRect.Height - closeSz) / 2, closeSz, closeSz);
+                        hits["ctx:close"] = closeR;
+                        rx = closeR.X - S(8);
+
+                        if (rssContextEntry.HasDistinctEnglishTitle)
+                        {
+                            string langLbl = rssContextUsingEnglish ? "Try Romaji title" : "Try English title";
+                            int lw = MeasureSingleWidth(langLbl, fSmall) + S(20);
+                            var langR = new Rectangle(rx - lw, rssContextRect.Y + S(5), lw, S(24));
+                            hits["ctx:lang"] = langR;
+                            rx = langR.X - S(6);
+                        }
+                        if (rssContextEntry.NextEpisode > 0)
+                        {
+                            string epLbl = "Next: Ep " + rssContextEntry.NextEpisode.ToString("00", CultureInfo.InvariantCulture);
+                            int ew = MeasureSingleWidth(epLbl, fSmall) + S(20);
+                            var epR = new Rectangle(rx - ew, rssContextRect.Y + S(5), ew, S(24));
+                            hits["ctx:nextep"] = epR;
+                        }
+                        belowFilterY = rssContextRect.Bottom + S(6);
+                    }
+
+                    int summaryTop = belowFilterY;
                     int summaryH = !showingRecent && shownItems.Count > 0 && !loading ? S(18) : 0;
                     summaryRect = summaryH > 0
                         ? new Rectangle(pad + S(2), summaryTop, Math.Max(S(200), fullW - S(4)), summaryH)
                         : Rectangle.Empty;
 
-                    int listTop = summaryH > 0 ? summaryRect.Bottom + S(6) : filterY + filterH + S(12);
+                    int listTop = summaryH > 0 ? summaryRect.Bottom + S(6) : belowFilterY + S(4);
                     if (showingRecent) listTop = LayoutRecentHeader(pad, filterY + filterH + S(8), fullW);
                     listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
                     RebuildRowMetrics();
+                }
+                else if (activeTab == StreamTab.MyList)
+                {
+                    searchBox.Visible = false;
+                    mediaSearchBox.Visible = false;
+                    addonBox.Visible = false;
+                    magnetBox.Visible = false;
+
+                    searchRect = new Rectangle(pad, contentTop, fullW, S(36));
+                    clearRect = new Rectangle(searchRect.Right - S(30), searchRect.Y + S(6), S(24), S(24));
+                    if (!string.IsNullOrEmpty(listSearchBox.Text)) hits["mylist:clear"] = clearRect;
+                    PlaceInput(listSearchBox, searchRect, S(32), S(34), true);
+
+                    int filterY = searchRect.Bottom + S(10);
+                    int filterH = S(28);
+
+                    // Right side: Refresh icon button + optional MAL / AniList switcher
+                    int rightX = Width - pad;
+                    int refSz = filterH;
+                    var refR = new Rectangle(rightX - refSz, filterY, refSz, refSz);
+                    hits["mylist:refresh"] = refR;
+                    rightX = refR.X - S(8);
+
+                    if (f.trackerList != null && f.trackerList.HasMal && f.trackerList.HasAniList)
+                    {
+                        int alW = MeasureSingleWidth("AniList", fSmall) + S(16);
+                        int malW = MeasureSingleWidth("MAL", fSmall) + S(16);
+                        var alR = new Rectangle(rightX - alW, filterY, alW, filterH);
+                        var malR = new Rectangle(alR.X - S(2) - malW, filterY, malW, filterH);
+                        hits["mylist:prov:anilist"] = alR;
+                        hits["mylist:prov:mal"] = malR;
+                        rightX = malR.X - S(10);
+                    }
+
+                    // Left side: 5 status pills with counts
+                    var statuses = new[]
+                    {
+                        TrackerListStatus.Watching,
+                        TrackerListStatus.PlanToWatch,
+                        TrackerListStatus.OnHold,
+                        TrackerListStatus.Completed,
+                        TrackerListStatus.Dropped,
+                    };
+                    int sx = pad;
+                    int sy = filterY;
+                    for (int i = 0; i < statuses.Length; i++)
+                    {
+                        var stVal = statuses[i];
+                        int cnt = listCounts != null && listCounts.TryGetValue(stVal, out int c) ? c : 0;
+                        string lbl = TrackerListClient.StatusLabel(stVal) + " " + cnt.ToString(CultureInfo.InvariantCulture);
+                        int pw = MeasureSingleWidth(lbl, fSmall) + S(16);
+                        int rowLimit = sy == filterY ? rightX : Width - pad;
+                        if (sx + pw > rowLimit && sx > pad)
+                        {
+                            sx = pad;
+                            sy += filterH + S(6);
+                        }
+                        hits["mylist:status:" + ((int)stVal).ToString(CultureInfo.InvariantCulture)] = new Rectangle(sx, sy, pw, filterH);
+                        sx += pw + S(6);
+                    }
+
+                    int listTop = sy + filterH + S(12);
+                    listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
+
+                    // Responsive 2:3 poster grid metrics (3 to 5 columns, ~4 at default width)
+                    posterGap = S(12);
+                    int availW = Math.Max(S(240), listArea.Width - S(12));
+                    int targetCardW = S(156);
+                    posterCols = Math.Max(3, Math.Min(5, (availW + posterGap) / Math.Max(1, targetCardW + posterGap)));
+                    posterCardW = Math.Max(S(100), (availW - (posterCols - 1) * posterGap) / posterCols);
+                    int innerW = Math.Max(S(70), posterCardW - S(12));
+                    posterImgH = (int)Math.Round(innerW * 1.5f);
+                    posterCardH = S(6) + posterImgH + S(7) + titleLineH * 2 + S(8);
+
+                    if (!string.IsNullOrEmpty(listError) && !listLoading)
+                    {
+                        contentHeight = 0;
+                        int btnW = S(96), btnH = S(32);
+                        hits["mylist:retry"] = new Rectangle(
+                            listArea.X + (listArea.Width - btnW) / 2,
+                            listArea.Y + listArea.Height / 2 + S(14),
+                            btnW, btnH);
+                    }
+                    else
+                    {
+                        int rows = (listShown.Count + posterCols - 1) / posterCols;
+                        contentHeight = rows > 0 ? rows * (posterCardH + posterGap) - posterGap + S(8) : 0;
+                    }
+                }
+                else if (activeTab == StreamTab.Downloads)
+                {
+                    searchBox.Visible = false;
+                    mediaSearchBox.Visible = false;
+                    addonBox.Visible = false;
+                    magnetBox.Visible = false;
+                    if (!dlScannedOnce) EnsureDownloadsLoaded();
+
+                    dlHeaderRect = new Rectangle(pad, contentTop, fullW, S(34));
+
+                    // Right side of header: Open folder icon button + Sample preview toggle pill
+                    int rx = dlHeaderRect.Right;
+                    int openSz = S(30);
+                    var openR = new Rectangle(rx - openSz, dlHeaderRect.Y + S(2), openSz, openSz);
+                    hits["dl:openfolder"] = openR;
+                    rx = openR.X - S(8);
+
+                    string sampleLbl = dlSampleMode ? "Sample preview: On" : "Sample preview";
+                    int sampleW = MeasureSingleWidth(sampleLbl, fSmall) + S(20);
+                    var sampleR = new Rectangle(rx - sampleW, dlHeaderRect.Y + S(3), sampleW, S(28));
+                    hits["dl:sample"] = sampleR;
+                    rx = sampleR.X - S(10);
+
+                    // Left side of header: Breadcrumb bar
+                    int bx = dlHeaderRect.X;
+                    if (!dlNav.IsRoot)
+                    {
+                        var backR = new Rectangle(bx, dlHeaderRect.Y + S(3), S(28), S(28));
+                        hits["dl:back"] = backR;
+                        bx = backR.Right + S(6);
+                    }
+                    var crumbs = dlNav.BreadcrumbLabels();
+                    for (int i = 0; i < crumbs.Count; i++)
+                    {
+                        int cw = Math.Min(Math.Max(S(48), rx - bx), MeasureSingleWidth(crumbs[i], i == crumbs.Count - 1 ? fBold : fBody) + S(12));
+                        if (bx + cw > rx && i > 0) break;
+                        hits["dl:crumb:" + (i - 1).ToString(CultureInfo.InvariantCulture)] = new Rectangle(bx, dlHeaderRect.Y + S(3), cw, S(28));
+                        bx += cw + S(14);
+                    }
+
+                    int listTop = dlHeaderRect.Bottom + S(10);
+                    listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
+
+                    if (!dlSampleMode && dlItems.Count == 0)
+                    {
+                        int cw = Math.Min(S(380), fullW);
+                        int ch = S(168);
+                        dlEmptyCardRect = new Rectangle(
+                            listArea.X + (listArea.Width - cw) / 2,
+                            listArea.Y + Math.Max(S(16), (listArea.Height - ch) / 2 - S(12)),
+                            cw, ch);
+                        int btnW = S(136), btnH = S(34);
+                        hits["dl:emptypreview"] = new Rectangle(
+                            dlEmptyCardRect.X + (dlEmptyCardRect.Width - btnW) / 2,
+                            dlEmptyCardRect.Bottom - S(22) - btnH,
+                            btnW, btnH);
+                        dlActiveSectionH = 0;
+                        contentHeight = 0;
+                    }
+                    else
+                    {
+                        dlGap = S(12);
+                        int availW = Math.Max(S(240), listArea.Width - S(12));
+                        int y = 0;
+                        if (dlSampleMode && dlNav.IsRoot && dlActive.Count > 0)
+                        {
+                            y += S(22); // "Active downloads" heading
+                            int cardH = S(64);
+                            for (int i = 0; i < dlActive.Count; i++)
+                            {
+                                var cardR = new Rectangle(listArea.X, listArea.Y + y - sc.Value, availW, cardH);
+                                int iconSz = S(28);
+                                var cancelR = new Rectangle(cardR.Right - S(10) - iconSz, cardR.Y + (cardH - iconSz) / 2, iconSz, iconSz);
+                                var pauseR = new Rectangle(cancelR.X - S(6) - iconSz, cardR.Y + (cardH - iconSz) / 2, iconSz, iconSz);
+                                dlActivePauseRects.Add(pauseR);
+                                dlActiveCancelRects.Add(cancelR);
+                                y += cardH + S(8);
+                            }
+                            y += S(8);
+                            dlActiveSectionH = y;
+                            y += S(24); // "Library" heading
+                        }
+                        else
+                        {
+                            dlActiveSectionH = 0;
+                        }
+
+                        int targetW = S(210);
+                        dlGridCols = Math.Max(2, Math.Min(4, (availW + dlGap) / Math.Max(1, targetW + dlGap)));
+                        dlCardW = Math.Max(S(140), (availW - (dlGridCols - 1) * dlGap) / dlGridCols);
+                        dlThumbH = (int)Math.Round(Math.Max(S(60), dlCardW - S(12)) * 9f / 16f);
+                        dlCardH = S(6) + dlThumbH + S(8) + titleLineH + S(3) + S(16) + S(8);
+
+                        int rows = (dlItems.Count + dlGridCols - 1) / dlGridCols;
+                        contentHeight = rows > 0 ? y + rows * (dlCardH + dlGap) - dlGap + S(8) : y;
+                    }
                 }
                 else if (activeTab == StreamTab.MoviesSeries)
                 {
@@ -1766,30 +2519,49 @@ namespace Blend
                 float slideY = S(8) * (1f - viewT);
                 if (slideY > 0.1f) g.TranslateTransform(0, slideY);
                 if (activeTab == StreamTab.Nyaa) DrawNyaaTab(g);
+                else if (activeTab == StreamTab.MyList) DrawMyListTab(g);
                 else if (activeTab == StreamTab.MoviesSeries) DrawMoviesSeriesTab(g);
+                else if (activeTab == StreamTab.Downloads) DrawDownloadsTab(g);
                 else DrawMagnetTab(g);
                 StartRecentPosters();
                 if (slideY > 0.1f) g.ResetTransform();
                 if (viewT < 0.999f)
                 {
-                    int fadeTop = hits["tab:magnet"].Bottom + S(8);
+                    var vis = CurrentVisibleTabs;
+                    int fadeTop = hits.TryGetValue(StreamForm.TabHitKey(vis[0]), out var firstTab) ? firstTab.Bottom + S(8) : S(52);
                     using (var fade = new SolidBrush(Color.FromArgb((int)Math.Round(255 * (1f - viewT)), Theme.Bg)))
                         g.FillRectangle(fade, 0, fadeTop, Width, Math.Max(0, Height - fadeTop));
-                }            }
+                }
+                DrawInlineToast(g);
+            }
 
             void DrawTopTabs(Graphics g)
             {
-                var t1 = hits["tab:nyaa"];
-                var t2 = hits["tab:media"];
-                var t3 = hits["tab:magnet"];
-                var tabsBg = Rectangle.Inflate(Rectangle.Union(Rectangle.Union(t1, t2), t3), S(3), S(3));
+                var vis = CurrentVisibleTabs;
+                if (vis.Count == 0) return;
+
+                Rectangle union = Rectangle.Empty;
+                for (int i = 0; i < vis.Count; i++)
+                {
+                    if (!hits.TryGetValue(StreamForm.TabHitKey(vis[i]), out var r)) continue;
+                    union = union.IsEmpty ? r : Rectangle.Union(union, r);
+                }
+                if (union.IsEmpty) return;
+
+                var tabsBg = Rectangle.Inflate(union, S(3), S(3));
                 Surface.DrawRecessedField(g, tabsBg, S(9), s);
 
-                if (hoverKey == "tab:nyaa" && activeTab != StreamTab.Nyaa) Theme.Fill(g, t1, Theme.CardHi, S(7));
-                if (hoverKey == "tab:media" && activeTab != StreamTab.MoviesSeries) Theme.Fill(g, t2, Theme.CardHi, S(7));
-                if (hoverKey == "tab:magnet" && activeTab != StreamTab.Magnet) Theme.Fill(g, t3, Theme.CardHi, S(7));
+                for (int i = 0; i < vis.Count; i++)
+                {
+                    string key = StreamForm.TabHitKey(vis[i]);
+                    if (hoverKey == key && activeTab != vis[i] && hits.TryGetValue(key, out var hr))
+                        Theme.Fill(g, hr, Theme.CardHi, S(7));
+                }
 
-                var targetTab = activeTab == StreamTab.Nyaa ? t1 : activeTab == StreamTab.MoviesSeries ? t2 : t3;
+                string activeKey = StreamForm.TabHitKey(activeTab);
+                if (!hits.TryGetValue(activeKey, out var targetTab))
+                    targetTab = hits[StreamForm.TabHitKey(vis[0])];
+
                 if (tabIndX < 0f || tabIndW < 0f) { tabIndX = targetTab.X; tabIndW = targetTab.Width; }
                 else
                 {
@@ -1800,9 +2572,25 @@ namespace Blend
                 }
                 Theme.FillAccent(g, new RectangleF(tabIndX, targetTab.Y, tabIndW, targetTab.Height), S(7), topHighlight: true);
 
-                TextRenderer.DrawText(g, "RSS", fBold, t1, activeTab == StreamTab.Nyaa ? Theme.Ink : Theme.Sub, Ux.C);
-                TextRenderer.DrawText(g, "Movies & Series", fBold, t2, activeTab == StreamTab.MoviesSeries ? Theme.Ink : Theme.Sub, Ux.C);
-                TextRenderer.DrawText(g, "Magnet / File", fBold, t3, activeTab == StreamTab.Magnet ? Theme.Ink : Theme.Sub, Ux.C);
+                for (int i = 0; i < vis.Count; i++)
+                {
+                    var tab = vis[i];
+                    if (!hits.TryGetValue(StreamForm.TabHitKey(tab), out var tr)) continue;
+                    TextRenderer.DrawText(g, StreamForm.TabLabel(tab), fBold, tr, activeTab == tab ? Theme.Ink : Theme.Sub, Ux.C);
+                }
+            }
+
+            void DrawInlineToast(Graphics g)
+            {
+                if (string.IsNullOrEmpty(inlineToastText) || inlineToastAlpha <= 0.01f) return;
+                int tw = MeasureSingleWidth(inlineToastText, fBold);
+                int pw = Math.Min(Width - S(40), tw + S(32));
+                int ph = S(34);
+                var r = new Rectangle((Width - pw) / 2, Height - S(20) - ph, pw, ph);
+                byte a = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(235 * inlineToastAlpha)));
+                Surface.DrawSmokedGlass(g, r, S(10), a, s);
+                Color fg = Color.FromArgb((int)Math.Round(255 * inlineToastAlpha), Theme.Text);
+                TextRenderer.DrawText(g, inlineToastText, fBold, r, fg, Ux.C);
             }
 
             void DrawSearchBar(Graphics g, Rectangle r, TextBox box, string placeholder, string clearKey)
@@ -1892,6 +2680,9 @@ namespace Blend
                 DrawDropPill(g, hits["group"], "Group: " + groupFilter, hoverKey == "group", groupActive);
                 DrawDropPill(g, hits["sort"], "Sort: " + SortLabel, hoverKey == "sort", false);
 
+                if (!rssContextRect.IsEmpty && rssContextEntry != null)
+                    DrawRssContextStrip(g);
+
                 if (!summaryRect.IsEmpty)
                 {
                     string countWord = shownItems.Count == 1 ? "1 result" : shownItems.Count.ToString("N0", CultureInfo.InvariantCulture) + " results";
@@ -1928,10 +2719,63 @@ namespace Blend
                 g.ResetClip();
             }
 
+            void DrawRssContextStrip(Graphics g)
+            {
+                var r = rssContextRect;
+                Surface.DrawElevatedCard(g, r, S(8), s);
+
+                int rightLimit = r.Right - S(8);
+                if (hits.TryGetValue("ctx:close", out var cr))
+                {
+                    bool hot = hoverKey == "ctx:close";
+                    if (hot) Theme.Fill(g, cr, Theme.CardHi, cr.Height / 2f);
+                    float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f, d = S(3.5f);
+                    using (var pen = new Pen(hot ? Theme.Text : Theme.Sub, Math.Max(1.3f, 1.4f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
+                        g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
+                    }
+                    rightLimit = Math.Min(rightLimit, cr.X - S(8));
+                }
+
+                if (hits.TryGetValue("ctx:lang", out var lr))
+                {
+                    bool hot = hoverKey == "ctx:lang";
+                    string langLbl = rssContextUsingEnglish ? "Try Romaji title" : "Try English title";
+                    Theme.Fill(g, lr, hot ? Theme.CardHover : Theme.CardSoft, S(6));
+                    Theme.Stroke(g, new RectangleF(lr.X + 0.5f, lr.Y + 0.5f, lr.Width - 1, lr.Height - 1),
+                        Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(6), Math.Max(1, s));
+                    TextRenderer.DrawText(g, langLbl, fSmall, lr, hot ? Theme.Text : Theme.Sub, Ux.C);
+                    rightLimit = Math.Min(rightLimit, lr.X - S(8));
+                }
+
+                if (hits.TryGetValue("ctx:nextep", out var er) && rssContextEntry.NextEpisode > 0)
+                {
+                    bool hot = hoverKey == "ctx:nextep";
+                    string epLbl = "Next: Ep " + rssContextEntry.NextEpisode.ToString("00", CultureInfo.InvariantCulture);
+                    if (rssNextEpFilterActive)
+                        Theme.FillAccent(g, er, S(6), hot ? 1f : 0f, 0f, topHighlight: true);
+                    else
+                    {
+                        Theme.Fill(g, er, hot ? Theme.CardHover : Theme.AccentSoft, S(6));
+                        Theme.Stroke(g, new RectangleF(er.X + 0.5f, er.Y + 0.5f, er.Width - 1, er.Height - 1), Theme.Accent, S(6), Math.Max(1, s));
+                    }
+                    TextRenderer.DrawText(g, epLbl, fSmall, er, rssNextEpFilterActive ? Theme.Ink : Theme.Accent, Ux.C);
+                    rightLimit = Math.Min(rightLimit, er.X - S(8));
+                }
+
+                var titleRect = new Rectangle(r.X + S(12), r.Y, Math.Max(S(40), rightLimit - (r.X + S(12))), r.Height);
+                MixedText.Draw(g, rssContextEntry.DisplayTitle ?? "", fBold, titleRect, Theme.Text);
+            }
+
             void DrawNyaaRow(Graphics g, NyaaItem item, Rectangle r, int titleH, bool hover, bool dlHover, bool dlPressed)
             {
+                bool matchesNext = rssContextEntry != null && rssContextEntry.NextEpisode > 0 &&
+                    TrackerListClient.MatchesNextEpisode(item.Title, rssContextEntry.NextEpisode);
                 Theme.Fill(g, r, hover ? Theme.CardHover : Theme.Card, S(9));
-                Color edge = hover ? Theme.Border : Theme.Hairline;
+                Color edge = matchesNext
+                    ? (hover ? Theme.Accent : Color.FromArgb(145, Theme.Accent))
+                    : (hover ? Theme.Border : Theme.Hairline);
                 if (edge != Color.Empty)
                     Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), edge, S(9), Math.Max(1, s));
 
@@ -1969,6 +2813,413 @@ namespace Blend
                     TextRenderer.DrawText(g, age, fSmall, new Rectangle(bx, by, Math.Max(0, contentRight - bx), bh), Theme.Dim, SingleClipR);
 
                 DrawDownloadIconButton(g, dlRect, hover, dlHover, dlPressed);
+            }
+
+            // --- My List Tab Painting ---
+            Rectangle PosterCardRect(int index)
+            {
+                int row = index / Math.Max(1, posterCols);
+                int col = index % Math.Max(1, posterCols);
+                return new Rectangle(
+                    listArea.X + col * (posterCardW + posterGap),
+                    listArea.Y + row * (posterCardH + posterGap) - sc.Value,
+                    posterCardW,
+                    posterCardH);
+            }
+
+            int PosterAt(Point p)
+            {
+                if (activeTab != StreamTab.MyList || listLoading || !string.IsNullOrEmpty(listError) || listShown.Count == 0) return -1;
+                if (!listArea.Contains(p)) return -1;
+                if (contentHeight > listArea.Height && p.X >= listArea.Right - S(12)) return -1;
+                int relY = p.Y - listArea.Y + sc.Value;
+                int relX = p.X - listArea.X;
+                if (relY < 0 || relX < 0) return -1;
+                int stepY = posterCardH + posterGap;
+                int stepX = posterCardW + posterGap;
+                int row = relY / Math.Max(1, stepY);
+                int col = relX / Math.Max(1, stepX);
+                if (col < 0 || col >= posterCols) return -1;
+                int idx = row * posterCols + col;
+                if (idx < 0 || idx >= listShown.Count) return -1;
+                return PosterCardRect(idx).Contains(p) ? idx : -1;
+            }
+
+            void DrawMyListTab(Graphics g)
+            {
+                DrawSearchBar(g, searchRect, listSearchBox, "Filter your anime list...", "mylist:clear");
+
+                // Status filter pills
+                var statuses = new[]
+                {
+                    TrackerListStatus.Watching,
+                    TrackerListStatus.PlanToWatch,
+                    TrackerListStatus.OnHold,
+                    TrackerListStatus.Completed,
+                    TrackerListStatus.Dropped,
+                };
+                for (int i = 0; i < statuses.Length; i++)
+                {
+                    var stVal = statuses[i];
+                    string key = "mylist:status:" + ((int)stVal).ToString(CultureInfo.InvariantCulture);
+                    if (!hits.TryGetValue(key, out var pr)) continue;
+                    int cnt = listCounts != null && listCounts.TryGetValue(stVal, out int c) ? c : 0;
+                    string lbl = TrackerListClient.StatusLabel(stVal) + " " + cnt.ToString(CultureInfo.InvariantCulture);
+                    bool active = listStatus == stVal;
+                    bool hover = hoverKey == key;
+                    if (active)
+                        Theme.FillAccent(g, pr, S(7), hover ? 1f : 0f, 0f, topHighlight: true);
+                    else
+                    {
+                        Theme.Fill(g, pr, hover ? Theme.CardHover : Theme.Card, S(7));
+                        Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1),
+                            Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(7), Math.Max(1, s));
+                    }
+                    TextRenderer.DrawText(g, lbl, fSmall, pr, active ? Theme.Ink : Theme.Sub, Ux.C);
+                }
+
+                // Optional MAL / AniList switcher
+                if (hits.TryGetValue("mylist:prov:mal", out var malR) && hits.TryGetValue("mylist:prov:anilist", out var alR))
+                {
+                    var swBg = Rectangle.Inflate(Rectangle.Union(malR, alR), S(2), S(2));
+                    Theme.Fill(g, swBg, Theme.CardSoft, S(8));
+                    DrawFilterPill(g, malR, "MAL", string.Equals(listProvider, "mal", StringComparison.OrdinalIgnoreCase), hoverKey == "mylist:prov:mal");
+                    DrawFilterPill(g, alR, "AniList", string.Equals(listProvider, "anilist", StringComparison.OrdinalIgnoreCase), hoverKey == "mylist:prov:anilist");
+                }
+
+                // Subtle icon-only Refresh button
+                if (hits.TryGetValue("mylist:refresh", out var refR))
+                {
+                    bool hot = hoverKey == "mylist:refresh";
+                    bool prs = pressedKey == "mylist:refresh";
+                    Theme.Fill(g, refR, prs ? Theme.CardPress : hot ? Theme.CardHover : Theme.Card, S(7));
+                    Theme.Stroke(g, new RectangleF(refR.X + 0.5f, refR.Y + 0.5f, refR.Width - 1, refR.Height - 1),
+                        Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(7), Math.Max(1, s));
+                    using (var fIcon = Theme.Icons(9.5f, s))
+                        Theme.Glyph(g, Theme.GRefresh, fIcon, refR, hot ? Theme.Text : Theme.Sub);
+                }
+
+                g.SetClip(listArea);
+                if (listLoading && listShown.Count == 0)
+                {
+                    TextRenderer.DrawText(g, "Loading your list...", fBody, listArea, Theme.Dim, Ux.C);
+                }
+                else if (!string.IsNullOrEmpty(listError))
+                {
+                    var msgR = new Rectangle(listArea.X, listArea.Y + listArea.Height / 2 - S(22), listArea.Width, S(24));
+                    TextRenderer.DrawText(g, listError, fBody, msgR, Theme.Sub, Ux.C);
+                    if (hits.TryGetValue("mylist:retry", out var retryR))
+                        DrawButton(g, retryR, "Retry", true, hoverKey == "mylist:retry", pressedKey == "mylist:retry", true);
+                }
+                else if (listShown.Count == 0)
+                {
+                    string q = (listSearchBox.Text ?? "").Trim();
+                    string emptyMsg = q.Length > 0 ? "No matches for \"" + q + "\"" : "No anime in " + TrackerListClient.StatusLabel(listStatus);
+                    TextRenderer.DrawText(g, emptyMsg, fBody, listArea, Theme.Dim, Ux.C);
+                }
+                else
+                {
+                    int firstVis = int.MaxValue, lastVis = -1;
+                    for (int i = 0; i < listShown.Count; i++)
+                    {
+                        var cr = PosterCardRect(i);
+                        if (cr.Bottom < listArea.Y || cr.Top > listArea.Bottom) continue;
+                        if (i < firstVis) firstVis = i;
+                        if (i > lastVis) lastVis = i;
+                        DrawPosterCard(g, listShown[i], cr, i == hoveredPoster, i == pressedPoster);
+                    }
+                    if (lastVis >= firstVis) RequestVisibleMyListPosters(firstVis, lastVis);
+                    if (contentHeight > listArea.Height) sc.DrawBar(g);
+                }
+                g.ResetClip();
+            }
+
+            void DrawPosterCard(Graphics g, TrackerListEntry entry, Rectangle r, bool hover, bool pressed)
+            {
+                int lift = hover && !pressed ? S(2) : 0;
+                var dr = new Rectangle(r.X, r.Y - lift, r.Width, r.Height);
+                Surface.DrawElevatedCard(g, dr, S(10), s, hover ? 1f : 0f, pressed ? 1f : 0f);
+
+                var pr = new Rectangle(dr.X + S(6), dr.Y + S(6), Math.Max(S(20), dr.Width - S(12)), posterImgH);
+                var bmp = f.trackerList?.GetCachedPoster(entry.PosterUrl);
+
+                var state = g.Save();
+                using (var clipPath = Theme.Round(pr, S(7)))
+                {
+                    g.SetClip(clipPath, CombineMode.Intersect);
+                    if (bmp != null)
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(bmp, pr);
+                    }
+                    else
+                    {
+                        g.FillRectangle(Theme.Brush(Theme.CardSoft), pr);
+                        string abbr = entry.DisplayTitle.Length >= 2 ? entry.DisplayTitle.Substring(0, 2).ToUpperInvariant() : "AN";
+                        TextRenderer.DrawText(g, abbr, fHeading, pr, Theme.Dim, Ux.C);
+                    }
+
+                    // Slim accent progress bar along bottom edge of poster
+                    if (entry.TotalEpisodes > 0 && entry.WatchedEpisodes > 0)
+                    {
+                        int barH = Math.Max(S(3), 3);
+                        var trackR = new Rectangle(pr.X, pr.Bottom - barH, pr.Width, barH);
+                        g.FillRectangle(Theme.Brush(Color.FromArgb(160, 0, 0, 0)), trackR);
+                        float frac = Math.Max(0f, Math.Min(1f, (float)entry.WatchedEpisodes / entry.TotalEpisodes));
+                        int fillW = Math.Max(barH, (int)Math.Round(pr.Width * frac));
+                        g.FillRectangle(Theme.Brush(Theme.Accent), new Rectangle(pr.X, pr.Bottom - barH, fillW, barH));
+                    }
+                }
+                g.Restore(state);
+
+                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1),
+                    hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Color.FromArgb(40, 255, 255, 255)), S(7), Math.Max(1, s));
+
+                // Top-right dark translucent progress badge
+                string prog = entry.ProgressLabel;
+                int pw = MeasureSingleWidth(prog, fBadge) + S(12);
+                int ph = S(20);
+                var progR = new Rectangle(pr.Right - S(6) - pw, pr.Y + S(6), pw, ph);
+                Theme.Fill(g, progR, Color.FromArgb(204, 14, 14, 18), S(5));
+                Theme.Stroke(g, new RectangleF(progR.X + 0.5f, progR.Y + 0.5f, progR.Width - 1, progR.Height - 1), Color.FromArgb(48, 255, 255, 255), S(5), 1f);
+                TextRenderer.DrawText(g, prog, fBadge, progR, Theme.Text, Ux.C);
+
+                // Top-left Rewatch pill when rewatching
+                if (entry.IsRewatching)
+                {
+                    int rw = MeasureSingleWidth("Rewatch", fBadge) + S(12);
+                    var rwR = new Rectangle(pr.X + S(6), pr.Y + S(6), rw, ph);
+                    if (rwR.Right + S(4) < progR.X)
+                    {
+                        Theme.Fill(g, rwR, Color.FromArgb(215, Theme.Mix(Theme.Accent, Color.Black, 0.55f)), S(5));
+                        Theme.Stroke(g, new RectangleF(rwR.X + 0.5f, rwR.Y + 0.5f, rwR.Width - 1, rwR.Height - 1), Theme.Accent, S(5), 1f);
+                        TextRenderer.DrawText(g, "Rewatch", fBadge, rwR, Theme.Text, Ux.C);
+                    }
+                }
+
+                // Clean 2-line wrapped title underneath (Lexend + Noto Sans Arabic safe)
+                var titleR = new Rectangle(dr.X + S(8), pr.Bottom + S(6), Math.Max(S(20), dr.Width - S(16)), titleLineH * 2 + S(2));
+                string title = entry.DisplayTitle;
+                Font titleFont = Bidi.HasArabic(title) ? Theme.UiSemiArabic(9.75f, s) : fTitle;
+                TextRenderer.DrawText(g, title, titleFont, titleR, Theme.Text, TitleWrapFlags);
+            }
+
+            // --- Downloads Tab Painting (UI Preview + Read-Only Scan) ---
+            int DownloadsGridTopOffset => dlActiveSectionH > 0 ? dlActiveSectionH + S(24) : 0;
+
+            Rectangle DownloadCardRect(int index)
+            {
+                int row = index / Math.Max(1, dlGridCols);
+                int col = index % Math.Max(1, dlGridCols);
+                return new Rectangle(
+                    listArea.X + col * (dlCardW + dlGap),
+                    listArea.Y + DownloadsGridTopOffset + row * (dlCardH + dlGap) - sc.Value,
+                    dlCardW,
+                    dlCardH);
+            }
+
+            int DownloadCardAt(Point p)
+            {
+                if (activeTab != StreamTab.Downloads || dlItems.Count == 0) return -1;
+                if (!listArea.Contains(p)) return -1;
+                if (contentHeight > listArea.Height && p.X >= listArea.Right - S(12)) return -1;
+                int relY = p.Y - listArea.Y + sc.Value - DownloadsGridTopOffset;
+                int relX = p.X - listArea.X;
+                if (relY < 0 || relX < 0) return -1;
+                int stepY = dlCardH + dlGap;
+                int stepX = dlCardW + dlGap;
+                int row = relY / Math.Max(1, stepY);
+                int col = relX / Math.Max(1, stepX);
+                if (col < 0 || col >= dlGridCols) return -1;
+                int idx = row * dlGridCols + col;
+                if (idx < 0 || idx >= dlItems.Count) return -1;
+                return DownloadCardRect(idx).Contains(p) ? idx : -1;
+            }
+
+            void DrawDownloadsTab(Graphics g)
+            {
+                // Header strip: Breadcrumb bar on left, Sample preview toggle + Open folder icon on right
+                if (hits.TryGetValue("dl:back", out var backR))
+                {
+                    bool hot = hoverKey == "dl:back";
+                    Theme.Fill(g, backR, hot ? Theme.CardHover : Theme.Card, S(7));
+                    Theme.Stroke(g, new RectangleF(backR.X + 0.5f, backR.Y + 0.5f, backR.Width - 1, backR.Height - 1),
+                        Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(7), Math.Max(1, s));
+                    using (var fIcon = Theme.Icons(8.5f, s))
+                        Theme.Glyph(g, Theme.GBack, fIcon, backR, hot ? Theme.Text : Theme.Sub);
+                }
+
+                var crumbs = dlNav.BreadcrumbLabels();
+                for (int i = 0; i < crumbs.Count; i++)
+                {
+                    string key = "dl:crumb:" + (i - 1).ToString(CultureInfo.InvariantCulture);
+                    if (!hits.TryGetValue(key, out var cr)) continue;
+                    bool isLast = i == crumbs.Count - 1;
+                    bool hot = hoverKey == key && !isLast;
+                    if (hot) Theme.Fill(g, cr, Theme.CardHi, S(6));
+                    TextRenderer.DrawText(g, crumbs[i], isLast ? fBold : fBody, cr, isLast ? Theme.Text : (hot ? Theme.Text : Theme.Sub), SingleClipL);
+                    if (!isLast)
+                        TextRenderer.DrawText(g, ">", fSmall, new Rectangle(cr.Right, cr.Y, S(14), cr.Height), Theme.Dim, Ux.C);
+                }
+
+                if (hits.TryGetValue("dl:sample", out var spR))
+                {
+                    bool hot = hoverKey == "dl:sample";
+                    string lbl = dlSampleMode ? "Sample preview: On" : "Sample preview";
+                    Theme.Fill(g, spR, dlSampleMode ? Theme.AccentSoft : (hot ? Theme.CardHover : Theme.Card), S(7));
+                    Theme.Stroke(g, new RectangleF(spR.X + 0.5f, spR.Y + 0.5f, spR.Width - 1, spR.Height - 1),
+                        dlSampleMode ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(7), Math.Max(1, s));
+                    TextRenderer.DrawText(g, lbl, fSmall, spR, dlSampleMode ? Theme.Accent : Theme.Sub, Ux.C);
+                }
+
+                if (hits.TryGetValue("dl:openfolder", out var ofR))
+                {
+                    bool hot = hoverKey == "dl:openfolder";
+                    bool prs = pressedKey == "dl:openfolder";
+                    Theme.Fill(g, ofR, prs ? Theme.CardPress : hot ? Theme.CardHover : Theme.Card, S(7));
+                    Theme.Stroke(g, new RectangleF(ofR.X + 0.5f, ofR.Y + 0.5f, ofR.Width - 1, ofR.Height - 1),
+                        Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(7), Math.Max(1, s));
+                    using (var fIcon = Theme.Icons(9.5f, s))
+                        Theme.Glyph(g, Theme.GOpen, fIcon, ofR, hot ? Theme.Text : Theme.Sub);
+                }
+
+                if (!dlSampleMode && dlItems.Count == 0 && !dlEmptyCardRect.IsEmpty)
+                {
+                    var c = dlEmptyCardRect;
+                    Surface.DrawElevatedCard(g, c, S(12), s);
+                    using (var fIcon = Theme.Icons(18f, s))
+                        Theme.Glyph(g, Theme.GOpen, fIcon, new Rectangle(c.X, c.Y + S(18), c.Width, S(28)), Theme.Dim);
+                    TextRenderer.DrawText(g, "No downloads yet", fHeading,
+                        new Rectangle(c.X + S(16), c.Y + S(52), c.Width - S(32), S(24)), Theme.Text, Ux.C);
+                    TextRenderer.DrawText(g, "Saved downloads from Blend will appear here.", fSmall,
+                        new Rectangle(c.X + S(16), c.Y + S(78), c.Width - S(32), S(20)), Theme.Sub, Ux.C);
+                    if (hits.TryGetValue("dl:emptypreview", out var btnR))
+                        DrawButton(g, btnR, "Preview layout", true, hoverKey == "dl:emptypreview", pressedKey == "dl:emptypreview", true);
+                    return;
+                }
+
+                g.SetClip(listArea);
+                int availW = Math.Max(S(240), listArea.Width - (contentHeight > listArea.Height ? S(12) : 0));
+
+                // Active downloads section (sample preview at root)
+                if (dlSampleMode && dlNav.IsRoot && dlActive.Count > 0)
+                {
+                    int y = listArea.Y - sc.Value;
+                    TextRenderer.DrawText(g, "Active downloads", fBold, new Rectangle(listArea.X + S(2), y, availW, S(20)), Theme.Sub, SingleClipL);
+                    y += S(22);
+                    int cardH = S(64);
+                    for (int i = 0; i < dlActive.Count; i++)
+                    {
+                        var cr = new Rectangle(listArea.X, y, availW, cardH);
+                        if (cr.Bottom >= listArea.Y && cr.Top <= listArea.Bottom)
+                        {
+                            var pauseR = i < dlActivePauseRects.Count ? dlActivePauseRects[i] : Rectangle.Empty;
+                            var cancelR = i < dlActiveCancelRects.Count ? dlActiveCancelRects[i] : Rectangle.Empty;
+                            DrawActiveDownloadCard(g, dlActive[i], cr, pauseR, cancelR, i == hoveredDlActPause, i == hoveredDlActCancel);
+                        }
+                        y += cardH + S(8);
+                    }
+                    y += S(8);
+                    TextRenderer.DrawText(g, "Library", fBold, new Rectangle(listArea.X + S(2), y, availW, S(20)), Theme.Sub, SingleClipL);
+                }
+
+                for (int i = 0; i < dlItems.Count; i++)
+                {
+                    var cr = DownloadCardRect(i);
+                    if (cr.Bottom >= listArea.Y && cr.Top <= listArea.Bottom)
+                        DrawDownloadLibraryCard(g, dlItems[i], cr, i == hoveredDlCard, i == pressedDlCard);
+                }
+
+                if (contentHeight > listArea.Height) sc.DrawBar(g);
+                g.ResetClip();
+            }
+
+            void DrawActiveDownloadCard(Graphics g, ActiveDownloadPreview act, Rectangle r, Rectangle pauseR, Rectangle cancelR, bool pauseHot, bool cancelHot)
+            {
+                Surface.DrawElevatedCard(g, r, S(9), s);
+                int rightLim = (!pauseR.IsEmpty ? pauseR.X : r.Right) - S(10);
+
+                // Top row: Title + mode badge
+                int badgeW = MeasureSingleWidth(act.ModeBadge, fBadge) + S(14);
+                var badgeR = new Rectangle(rightLim - badgeW, r.Y + S(10), badgeW, S(19));
+                Theme.Fill(g, badgeR, Theme.AccentSoft, S(5));
+                TextRenderer.DrawText(g, act.ModeBadge, fBadge, badgeR, Theme.Accent, Ux.C);
+
+                var titleR = new Rectangle(r.X + S(12), r.Y + S(9), Math.Max(S(60), badgeR.X - S(8) - (r.X + S(12))), S(20));
+                TextRenderer.DrawText(g, act.Title, fTitle, titleR, Theme.Text, SingleClipL);
+
+                // Middle: Accent progress bar
+                int barY = r.Y + S(35);
+                int barH = S(4);
+                var trackR = new RectangleF(r.X + S(12), barY, Math.Max(S(40), rightLim - (r.X + S(12))), barH);
+                Theme.Fill(g, trackR, Theme.Track, barH / 2f);
+                float frac = Math.Max(0f, Math.Min(1f, act.ProgressPercent / 100f));
+                if (frac > 0.01f)
+                    Theme.Fill(g, new RectangleF(trackR.X, trackR.Y, Math.Max(barH, trackR.Width * frac), barH), Theme.Accent, barH / 2f);
+
+                // Bottom: percentage + speed/ETA
+                string sub = act.ProgressPercent.ToString(CultureInfo.InvariantCulture) + "% · " + act.SpeedEta;
+                TextRenderer.DrawText(g, sub, fSmall, new Rectangle(r.X + S(12), barY + S(7), (int)trackR.Width, S(16)), Theme.Dim, SingleClipL);
+
+                // Pause & Cancel icon buttons
+                if (!pauseR.IsEmpty)
+                {
+                    if (pauseHot) Theme.Fill(g, pauseR, Theme.CardHi, S(6));
+                    using (var fIcon = Theme.Icons(8.5f, s))
+                        Theme.Glyph(g, act.Paused ? Theme.GPlay : Theme.GPause, fIcon, pauseR, pauseHot ? Theme.Text : Theme.Sub);
+                }
+                if (!cancelR.IsEmpty)
+                {
+                    if (cancelHot) Theme.Fill(g, cancelR, Color.FromArgb(55, Theme.Red), S(6));
+                    using (var fIcon = Theme.Icons(8.5f, s))
+                        Theme.Glyph(g, Theme.GClose, fIcon, cancelR, cancelHot ? Theme.Red : Theme.Sub);
+                }
+            }
+
+            void DrawDownloadLibraryCard(Graphics g, DownloadLibraryItem item, Rectangle r, bool hover, bool pressed)
+            {
+                int lift = hover && !pressed ? S(2) : 0;
+                var dr = new Rectangle(r.X, r.Y - lift, r.Width, r.Height);
+                Surface.DrawElevatedCard(g, dr, S(10), s, hover ? 1f : 0f, pressed ? 1f : 0f);
+
+                var thumbR = new Rectangle(dr.X + S(6), dr.Y + S(6), Math.Max(S(20), dr.Width - S(12)), dlThumbH);
+
+                if (item.IsFolder)
+                {
+                    // Subtle stacked folder tab behind thumbnail
+                    var backTab = new Rectangle(thumbR.X + S(10), thumbR.Y, thumbR.Width - S(20), S(10));
+                    Theme.Fill(g, backTab, Theme.CardHi, S(5));
+                    var mainThumb = new Rectangle(thumbR.X, thumbR.Y + S(4), thumbR.Width, Math.Max(S(16), thumbR.Height - S(4)));
+                    Theme.FillGradient(g, mainThumb, Theme.CardSoft, Theme.FieldTop, S(7));
+                    Theme.Stroke(g, new RectangleF(mainThumb.X + 0.5f, mainThumb.Y + 0.5f, mainThumb.Width - 1, mainThumb.Height - 1),
+                        hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(7), Math.Max(1, s));
+
+                    using (var fIcon = Theme.Icons(18f, s))
+                        Theme.Glyph(g, Theme.GOpen, fIcon, mainThumb, hover ? Theme.Accent : Theme.Sub);
+
+                    string epBadge = item.EpisodeCount == 1 ? "1 ep" : item.EpisodeCount.ToString(CultureInfo.InvariantCulture) + " eps";
+                    int bw = MeasureSingleWidth(epBadge, fBadge) + S(12);
+                    var bR = new Rectangle(mainThumb.Right - S(6) - bw, mainThumb.Bottom - S(6) - S(19), bw, S(19));
+                    Theme.Fill(g, bR, Color.FromArgb(204, 14, 14, 18), S(5));
+                    TextRenderer.DrawText(g, epBadge, fBadge, bR, Theme.Text, Ux.C);
+                }
+                else
+                {
+                    Theme.FillGradient(g, thumbR, Theme.CardSoft, Theme.FieldTop, S(7));
+                    Theme.Stroke(g, new RectangleF(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1, thumbR.Height - 1),
+                        hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(7), Math.Max(1, s));
+
+                    int playSz = S(32);
+                    var playR = new Rectangle(thumbR.X + (thumbR.Width - playSz) / 2, thumbR.Y + (thumbR.Height - playSz) / 2, playSz, playSz);
+                    Theme.Fill(g, playR, hover ? Theme.Accent : Color.FromArgb(140, 14, 14, 18), playSz / 2f);
+                    using (var fIcon = Theme.Icons(10f, s))
+                        Theme.Glyph(g, Theme.GPlay, fIcon, playR, hover ? Theme.Ink : Theme.Text);
+                }
+
+                var titleR = new Rectangle(dr.X + S(8), thumbR.Bottom + S(6), Math.Max(S(20), dr.Width - S(16)), titleLineH);
+                MixedText.Draw(g, item.Name ?? "", fTitle, titleR, Theme.Text);
+                var subR = new Rectangle(dr.X + S(8), titleR.Bottom + S(2), Math.Max(S(20), dr.Width - S(16)), S(16));
+                TextRenderer.DrawText(g, item.Subtitle ?? "", fSmall, subR, Theme.Dim, SingleClipL);
             }
 
             // --- Movies & Series Tab Painting ---
@@ -2444,7 +3695,10 @@ namespace Blend
             }
 
             // ---------------------------------------------------------------- Hit testing & mouse
-            bool ListActive => !listArea.IsEmpty && ActiveRowCount() > 0;
+            bool ListActive => !listArea.IsEmpty && (
+                ActiveRowCount() > 0 ||
+                (activeTab == StreamTab.MyList && listShown.Count > 0 && string.IsNullOrEmpty(listError)) ||
+                (activeTab == StreamTab.Downloads && (dlItems.Count > 0 || (dlSampleMode && dlNav.IsRoot && dlActive.Count > 0))));
 
             int RowAt(Point p)
             {
@@ -2481,6 +3735,17 @@ namespace Blend
                 if (ListActive && sc.MouseMove(e)) { Cursor = Cursors.Default; return; }
                 string hk = HitAt(e.Location);
                 int row = RowAt(e.Location);
+                int poster = PosterAt(e.Location);
+                int dlCard = DownloadCardAt(e.Location);
+                int dlActPause = -1, dlActCancel = -1;
+                if (activeTab == StreamTab.Downloads && dlSampleMode && dlNav.IsRoot)
+                {
+                    for (int i = 0; i < dlActivePauseRects.Count; i++)
+                        if (dlActivePauseRects[i].Contains(e.Location)) { dlActPause = i; break; }
+                    for (int i = 0; i < dlActiveCancelRects.Count; i++)
+                        if (dlActiveCancelRects[i].Contains(e.Location)) { dlActCancel = i; break; }
+                }
+
                 int dlRow = -1;
                 Rectangle dlAnchor = Rectangle.Empty;
                 if (row >= 0 && IsDownloadableList)
@@ -2492,20 +3757,46 @@ namespace Blend
                         dlAnchor = dlRect;
                     }
                 }
-                Cursor = hk != null || row >= 0 ? Cursors.Hand : Cursors.Default;
+                Cursor = hk != null || row >= 0 || poster >= 0 || dlCard >= 0 || dlActPause >= 0 || dlActCancel >= 0 ? Cursors.Hand : Cursors.Default;
                 bool onRemove = showingRecent && row >= 0 && RowRemoveRect(RowRectAt(row)).Contains(e.Location);
-                if (hk != hoverKey || row != hoveredRow || dlRow != hoveredDlRow || onRemove != hoveredRemove)
+                if (hk != hoverKey || row != hoveredRow || dlRow != hoveredDlRow || onRemove != hoveredRemove ||
+                    poster != hoveredPoster || dlCard != hoveredDlCard || dlActPause != hoveredDlActPause || dlActCancel != hoveredDlActCancel)
                 {
                     hoveredRemove = onRemove;
                     hoverKey = hk;
                     hoveredRow = row;
                     hoveredDlRow = dlRow;
+                    hoveredPoster = poster;
+                    hoveredDlCard = dlCard;
+                    hoveredDlActPause = dlActPause;
+                    hoveredDlActCancel = dlActCancel;
                     Invalidate();
                 }
 
                 string wantTip = null;
                 Rectangle tipAnchor = Rectangle.Empty;
-                if (onRemove)
+                if (hk == "mylist:refresh" && hits.TryGetValue(hk, out var refTipR))
+                {
+                    wantTip = "Refresh list";
+                    tipAnchor = refTipR;
+                }
+                else if (hk == "dl:openfolder" && hits.TryGetValue(hk, out var ofTipR))
+                {
+                    wantTip = "Open downloads folder";
+                    tipAnchor = ofTipR;
+                }
+                else if (poster >= 0 && poster < listShown.Count)
+                {
+                    var pr = PosterCardRect(poster);
+                    string t = listShown[poster].DisplayTitle;
+                    int measured = TextRenderer.MeasureText(t, fTitle, new Size(Math.Max(S(20), pr.Width - S(16)), int.MaxValue), TitleMeasureFlags).Height;
+                    if (measured > titleLineH * 2 + S(3))
+                    {
+                        wantTip = t;
+                        tipAnchor = pr;
+                    }
+                }
+                else if (onRemove)
                 {
                     wantTip = "Remove from history";
                     tipAnchor = RowRemoveRect(RowRectAt(row));
@@ -2516,7 +3807,7 @@ namespace Blend
                 }
                 else if (dlRow >= 0)
                 {
-                    wantTip = "Download & stream to folder";
+                    wantTip = activeTab == StreamTab.Nyaa ? "Download options" : "Download & stream to folder";
                     tipAnchor = dlAnchor;
                 }
                 else if (row >= 0 && row < rowTruncated.Count && rowTruncated[row])
@@ -2525,7 +3816,7 @@ namespace Blend
                     else if (activeTab == StreamTab.MoviesSeries && mediaScreen == MediaScreen.Streams && row < streamItems.Count) wantTip = streamItems[row].CleanTitle;
                     tipAnchor = RowRectAt(row);
                 }
-                string tipKey = (dlRow >= 0 ? "dl:" + dlRow : "row:" + row) + ":" + (wantTip ?? "");
+                string tipKey = (dlRow >= 0 ? "dl:" + dlRow : poster >= 0 ? "p:" + poster : hk != null ? "h:" + hk : "row:" + row) + ":" + (wantTip ?? "");
                 if (tipKey != lastTipKey)
                 {
                     lastTipKey = tipKey;
@@ -2540,11 +3831,15 @@ namespace Blend
                 sc.Leave();
                 hint.Cancel();
                 lastTipKey = null;
-                if (hoverKey != null || hoveredRow >= 0 || hoveredDlRow >= 0)
+                if (hoverKey != null || hoveredRow >= 0 || hoveredDlRow >= 0 || hoveredPoster >= 0 || hoveredDlCard >= 0 || hoveredDlActPause >= 0 || hoveredDlActCancel >= 0)
                 {
                     hoverKey = null;
                     hoveredRow = -1;
                     hoveredDlRow = -1;
+                    hoveredPoster = -1;
+                    hoveredDlCard = -1;
+                    hoveredDlActPause = -1;
+                    hoveredDlActCancel = -1;
                     Invalidate();
                 }
             }
@@ -2561,7 +3856,17 @@ namespace Blend
                 hint.Cancel();
                 if (e.Button == MouseButtons.Right)
                 {
-                    if (IsDownloadableList)
+                    if (activeTab == StreamTab.MyList)
+                    {
+                        int pIdx = PosterAt(e.Location);
+                        if (pIdx >= 0 && pIdx < listShown.Count) OpenPosterContextMenu(listShown[pIdx], e.Location);
+                    }
+                    else if (activeTab == StreamTab.Downloads)
+                    {
+                        int dIdx = DownloadCardAt(e.Location);
+                        if (dIdx >= 0 && dIdx < dlItems.Count) OpenDownloadCardContextMenu(dlItems[dIdx], e.Location);
+                    }
+                    else if (IsDownloadableList)
                     {
                         int rRow = RowAt(e.Location);
                         if (rRow >= 0) OpenRowContextMenu(rRow, e.Location);
@@ -2572,6 +3877,31 @@ namespace Blend
                 if (ListActive && sc.MouseDown(e)) return;
                 pressedKey = HitAt(e.Location);
                 if (pressedKey != null) { Invalidate(); return; }
+
+                if (activeTab == StreamTab.MyList && searchRect.Contains(e.Location)) { listSearchBox.Focus(); return; }
+                if (activeTab == StreamTab.MyList)
+                {
+                    int pIdx = PosterAt(e.Location);
+                    if (pIdx >= 0) { pressedPoster = pIdx; Invalidate(); }
+                    return;
+                }
+                if (activeTab == StreamTab.Downloads)
+                {
+                    if (dlSampleMode && dlNav.IsRoot)
+                    {
+                        for (int i = 0; i < dlActivePauseRects.Count; i++)
+                        {
+                            if (dlActivePauseRects[i].Contains(e.Location) || (i < dlActiveCancelRects.Count && dlActiveCancelRects[i].Contains(e.Location)))
+                            {
+                                ShowInlineToast("Download engine coming in Stage 3C");
+                                return;
+                            }
+                        }
+                    }
+                    int dIdx = DownloadCardAt(e.Location);
+                    if (dIdx >= 0) { pressedDlCard = dIdx; Invalidate(); }
+                    return;
+                }
 
                 if (activeTab == StreamTab.Nyaa && searchRect.Contains(e.Location)) { searchBox.Focus(); return; }
                 if (activeTab == StreamTab.Nyaa && !HasFeed && addonInputRect.Contains(e.Location))
@@ -2645,13 +3975,38 @@ namespace Blend
                         RemoveRecent(idx);
                     return;
                 }
+                if (pressedPoster >= 0)
+                {
+                    int pIdx = pressedPoster;
+                    pressedPoster = -1;
+                    Invalidate();
+                    if (e.Button == MouseButtons.Left && activeTab == StreamTab.MyList && pIdx < listShown.Count && PosterAt(e.Location) == pIdx)
+                        SearchFromTrackerEntry(listShown[pIdx], useEnglish: false, activateNextEp: false);
+                    return;
+                }
+                if (pressedDlCard >= 0)
+                {
+                    int dIdx = pressedDlCard;
+                    pressedDlCard = -1;
+                    Invalidate();
+                    if (e.Button == MouseButtons.Left && activeTab == StreamTab.Downloads && dIdx < dlItems.Count && DownloadCardAt(e.Location) == dIdx)
+                        OpenDownloadItem(dlItems[dIdx]);
+                    return;
+                }
                 if (pressedDlRow >= 0)
                 {
                     int dlIdx = pressedDlRow;
                     pressedDlRow = -1;
                     Invalidate();
-                    if (e.Button == MouseButtons.Left && IsDownloadableList && dlIdx < rowTops.Count && RowDownloadRect(RowRectAt(dlIdx)).Contains(e.Location))
-                        PickDownloadableRow(dlIdx, downloadAndSave: true);
+                    if (e.Button == MouseButtons.Left && IsDownloadableList && dlIdx < rowTops.Count)
+                    {
+                        var dlRect = RowDownloadRect(RowRectAt(dlIdx));
+                        if (dlRect.Contains(e.Location))
+                        {
+                            if (activeTab == StreamTab.Nyaa) OpenRowContextMenu(dlIdx, e.Location, dlRect);
+                            else PickDownloadableRow(dlIdx, downloadAndSave: true);
+                        }
+                    }
                     return;
                 }
                 string pk = pressedKey;
@@ -2673,12 +4028,94 @@ namespace Blend
                     return;
                 }
 
+                if (pk.StartsWith("mylist:status:", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(pk.Substring(14), out int stInt) && Enum.IsDefined(typeof(TrackerListStatus), stInt))
+                    {
+                        listStatus = (TrackerListStatus)stInt;
+                        ApplyMyListFilter();
+                        hoveredPoster = -1;
+                        sc.JumpTo(0);
+                        DoLayout();
+                        Invalidate();
+                    }
+                    return;
+                }
+                if (pk.StartsWith("dl:crumb:", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(pk.Substring(9), out int segIdx))
+                    {
+                        dlNav.NavigateTo(segIdx);
+                        RefreshDownloadsView();
+                    }
+                    return;
+                }
+
                 switch (pk)
                 {
                     case "tab:nyaa": SetTab(StreamTab.Nyaa); break;
+                    case "tab:mylist": SetTab(StreamTab.MyList); break;
                     case "tab:media": SetTab(StreamTab.MoviesSeries); break;
                     case "tab:magnet": SetTab(StreamTab.Magnet); break;
+                    case "tab:downloads": SetTab(StreamTab.Downloads); break;
                     case "search:clear": searchBox.Text = ""; searchBox.Focus(); break;
+                    case "mylist:clear": listSearchBox.Text = ""; listSearchBox.Focus(); break;
+                    case "mylist:refresh": _ = LoadTrackerListAsync(forceRefresh: true); break;
+                    case "mylist:retry": _ = LoadTrackerListAsync(forceRefresh: true); break;
+                    case "mylist:prov:mal":
+                        if (!string.Equals(listProvider, "mal", StringComparison.OrdinalIgnoreCase))
+                        {
+                            listProvider = "mal";
+                            _ = LoadTrackerListAsync(forceRefresh: false);
+                        }
+                        break;
+                    case "mylist:prov:anilist":
+                        if (!string.Equals(listProvider, "anilist", StringComparison.OrdinalIgnoreCase))
+                        {
+                            listProvider = "anilist";
+                            _ = LoadTrackerListAsync(forceRefresh: false);
+                        }
+                        break;
+                    case "ctx:nextep":
+                        rssNextEpFilterActive = !rssNextEpFilterActive;
+                        ApplyFilterAndSort();
+                        if (!loading && rawItems.Count > 0)
+                            statusMessage = shownItems.Count == 0 ? "No releases matched Ep " + (rssContextEntry?.NextEpisode ?? 0).ToString("00", CultureInfo.InvariantCulture) : null;
+                        DoLayout();
+                        Invalidate();
+                        break;
+                    case "ctx:lang":
+                        if (rssContextEntry != null && rssContextEntry.HasDistinctEnglishTitle)
+                        {
+                            rssContextUsingEnglish = !rssContextUsingEnglish;
+                            string nextQ = rssContextUsingEnglish ? rssContextEntry.TitleEnglish.Trim() : rssContextEntry.DisplayTitle;
+                            suppressContextClear = true;
+                            try { searchBox.Text = nextQ; }
+                            finally { suppressContextClear = false; }
+                            debounce.Stop();
+                            _ = RunSearchAsync();
+                        }
+                        break;
+                    case "ctx:close":
+                        rssContextEntry = null;
+                        rssNextEpFilterActive = false;
+                        rssContextUsingEnglish = false;
+                        ApplyFilterAndSort();
+                        DoLayout();
+                        Invalidate();
+                        break;
+                    case "dl:sample":
+                    case "dl:emptypreview":
+                        dlSampleMode = pk == "dl:emptypreview" || !dlSampleMode;
+                        dlNav.Reset();
+                        RefreshDownloadsView();
+                        break;
+                    case "dl:back":
+                        if (dlNav.GoBack()) RefreshDownloadsView();
+                        break;
+                    case "dl:openfolder":
+                        OpenDownloadsFolderInExplorer();
+                        break;
                     case "media:clear": mediaSearchBox.Text = ""; mediaSearchBox.Focus(); break;
                     case "cat:anime": if (category != NyaaCategory.AnimeEnglish) { category = NyaaCategory.AnimeEnglish; _ = RunSearchAsync(); } break;
                     case "cat:all": if (category != NyaaCategory.All) { category = NyaaCategory.All; _ = RunSearchAsync(); } break;
@@ -2706,6 +4143,7 @@ namespace Blend
                     CancelPending();
                     debounce.Dispose();
                     mediaDebounce.Dispose();
+                    toastTimer.Dispose();
                     hint.Dispose();
                     sc.Dispose();
                     fHeading?.Dispose(); fTitle?.Dispose(); fBody?.Dispose(); fBold?.Dispose(); fSmall?.Dispose(); fBadge?.Dispose();

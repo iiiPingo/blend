@@ -92,6 +92,7 @@ namespace Blend
 
     sealed class TrackerOffline : Exception { public TrackerOffline(string m) : base(m) { } }
     sealed class TrackerAuthExpired : InvalidOperationException { public TrackerAuthExpired(string m) : base(m) { } }
+    sealed class TrackerRateLimited : InvalidOperationException { public TrackerRateLimited(string m) : base(m) { } }
 
     sealed class TrackerToken { public string Access, Refresh; public long ExpiresUtc; }
 
@@ -152,6 +153,9 @@ namespace Blend
         public abstract Task<ListEntry> SetAsync(int mediaId, int progress, string status, CancellationToken ct);
         public abstract Task RemoveAsync(int mediaId, ListEntry added, CancellationToken ct);
 
+        internal string SendApi(string method, string url, string body = null, string contentType = null, bool auth = true, string token = null) =>
+            Send(method, url, body, contentType, auth, token);
+
         protected string Send(string method, string url, string body, string contentType, bool auth = true, string token = null)
         {
             string bearer = token ?? (auth ? Vault?.Get(Site)?.Access : null);
@@ -186,6 +190,8 @@ namespace Blend
                     // the sign-in stopped working (AniList tokens last a year and can't be renewed): connect again
                     if (auth && (hr.StatusCode == HttpStatusCode.Unauthorized || said.IndexOf("Invalid token", StringComparison.OrdinalIgnoreCase) >= 0))
                         throw new TrackerAuthExpired(Name + " sign-in expired (" + (int)hr.StatusCode + ")");
+                    if ((int)hr.StatusCode == 429)
+                        throw new TrackerRateLimited(Name + " is rate-limiting requests (429)");
                     throw new InvalidOperationException(Name + " refused the update (" + (int)hr.StatusCode + ")");
                 }
             }
@@ -255,7 +261,9 @@ namespace Blend
         }
 
         string Gql(string query, string vars) =>
-            Send("POST", AniSkipService.AniListUrl, "{\"query\":\"" + query.Replace("\"", "\\\"") + "\",\"variables\":" + vars + "}", "application/json");
+            Send("POST", AniSkipService.AniListUrl, "{\"query\":\"" + query.Replace("\"", "\\\"") + "\",\"variables\":" + (vars ?? "{}") + "}", "application/json");
+
+        internal string SendGql(string query, string vars = null) => Gql(query, vars);
 
         static ListEntry Read(Dictionary<string, object> o) => o == null ? null : new ListEntry
         {
@@ -331,6 +339,8 @@ namespace Blend
             if (string.IsNullOrEmpty(access)) throw new InvalidOperationException("MAL didn't give a sign-in token");
             return new TrackerToken { Access = access, Refresh = MiniJson.Str(o, "refresh_token"), ExpiresUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + (long)MiniJson.Num(o, "expires_in") };
         }
+
+        internal void EnsureFreshToken() => Fresh();
 
         // MAL tokens last about a month: refresh a day before they run out
         void Fresh()

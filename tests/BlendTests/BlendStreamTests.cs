@@ -115,6 +115,7 @@ namespace Blend
         static void BlendStream_()
         {
             StreamHistory_();
+            TrackerListAndDownloads_();
             // 1. Settings defaults: Streaming is OFF by default, cache defaults to 256 MB
             var defSt = new Settings();
             Ok(!defSt.Streaming, "streaming is OFF by default");
@@ -1228,6 +1229,241 @@ namespace Blend
                 finally { BlendDialog.TestHandler = prevDlg; }
             }
             rpc.Dispose();
+        }
+
+        static void TrackerListAndDownloads_()
+        {
+            // 1. MAL /users/@me/animelist JSON parsing (all 5 statuses, is_rewatching, missing English title, num_episodes=0, main_picture, malformed JSON)
+            string malJson = @"{
+                ""data"": [
+                    {
+                        ""node"": {
+                            ""id"": 101,
+                            ""title"": ""Sousou no Frieren"",
+                            ""main_picture"": { ""medium"": ""https://cdn.example/m1.jpg"", ""large"": ""https://cdn.example/l1.jpg"" },
+                            ""num_episodes"": 28,
+                            ""alternative_titles"": { ""en"": ""Frieren: Beyond Journey's End"" },
+                            ""media_type"": ""tv""
+                        },
+                        ""list_status"": {
+                            ""status"": ""watching"",
+                            ""num_episodes_watched"": 7,
+                            ""is_rewatching"": false,
+                            ""updated_at"": ""2026-12-05T10:00:00+00:00""
+                        }
+                    },
+                    {
+                        ""node"": {
+                            ""id"": 102,
+                            ""title"": ""Ongoing Show"",
+                            ""main_picture"": { ""medium"": ""https://cdn.example/m2.jpg"" },
+                            ""num_episodes"": 0,
+                            ""alternative_titles"": {},
+                            ""media_type"": ""tv""
+                        },
+                        ""list_status"": {
+                            ""status"": ""completed"",
+                            ""num_episodes_watched"": 12,
+                            ""is_rewatching"": true,
+                            ""updated_at"": ""2026-12-06T08:00:00+00:00""
+                        }
+                    },
+                    {
+                        ""node"": { ""id"": 103, ""title"": ""Planned Anime"", ""num_episodes"": 12, ""media_type"": ""tv"" },
+                        ""list_status"": { ""status"": ""plan_to_watch"", ""num_episodes_watched"": 0, ""is_rewatching"": false, ""updated_at"": ""2026-12-01T10:00:00+00:00"" }
+                    },
+                    {
+                        ""node"": { ""id"": 104, ""title"": ""Paused Anime"", ""num_episodes"": 24, ""media_type"": ""tv"" },
+                        ""list_status"": { ""status"": ""on_hold"", ""num_episodes_watched"": 5, ""is_rewatching"": false, ""updated_at"": ""2026-11-20T10:00:00+00:00"" }
+                    },
+                    {
+                        ""node"": { ""id"": 105, ""title"": ""Finished Anime"", ""num_episodes"": 12, ""media_type"": ""movie"" },
+                        ""list_status"": { ""status"": ""completed"", ""num_episodes_watched"": 12, ""is_rewatching"": false, ""updated_at"": ""2026-11-10T10:00:00+00:00"" }
+                    },
+                    {
+                        ""node"": { ""id"": 106, ""title"": ""Dropped Anime"", ""num_episodes"": 12, ""media_type"": ""tv"" },
+                        ""list_status"": { ""status"": ""dropped"", ""num_episodes_watched"": 2, ""is_rewatching"": false, ""updated_at"": ""2026-10-01T10:00:00+00:00"" }
+                    }
+                ],
+                ""paging"": { ""next"": ""https://api.myanimelist.net/v2/users/@me/animelist?offset=100"" }
+            }";
+
+            var malItems = TrackerListClient.ParseMalListPage(malJson, out string malNext);
+            Eq(6, malItems.Count, "parses all 6 MAL list entries");
+            Eq("https://api.myanimelist.net/v2/users/@me/animelist?offset=100", malNext, "extracts paging.next");
+            Eq("https://cdn.example/l1.jpg", malItems[0].PosterUrl, "prefers main_picture.large");
+            Eq("Frieren: Beyond Journey's End", malItems[0].TitleEnglish, "reads MAL English title");
+            Eq(TrackerListStatus.Watching, malItems[0].Status, "maps MAL watching");
+            Eq(8, malItems[0].NextEpisode, "NextEpisode is watched + 1 when watched < total");
+            Eq("7 / 28", malItems[0].ProgressLabel, "ProgressLabel formats watched / total");
+
+            Eq(TrackerListStatus.Watching, malItems[1].Status, "MAL is_rewatching maps into Watching");
+            Ok(malItems[1].IsRewatching, "preserves IsRewatching flag");
+            Eq("https://cdn.example/m2.jpg", malItems[1].PosterUrl, "falls back to main_picture.medium");
+            Ok(malItems[1].TitleEnglish == null, "missing MAL English title stays null");
+            Eq(13, malItems[1].NextEpisode, "NextEpisode is watched + 1 when num_episodes is 0 (ongoing)");
+            Eq("12 / ?", malItems[1].ProgressLabel, "ProgressLabel formats unknown total as ?");
+
+            Eq(TrackerListStatus.PlanToWatch, malItems[2].Status, "maps MAL plan_to_watch");
+            Eq(TrackerListStatus.OnHold, malItems[3].Status, "maps MAL on_hold");
+            Eq(TrackerListStatus.Completed, malItems[4].Status, "maps MAL completed");
+            Eq(0, malItems[4].NextEpisode, "NextEpisode is 0 when watched == total");
+            Eq(TrackerListStatus.Dropped, malItems[5].Status, "maps MAL dropped");
+
+            // Malformed JSON safety
+            var malBad = TrackerListClient.ParseMalListPage("{broken json", out string badNext);
+            Ok(malBad.Count == 0 && badNext == null, "malformed MAL JSON returns empty safely");
+            Eq(0, TrackerListClient.ParseMalListPage("", out _).Count, "empty MAL JSON returns empty safely");
+
+            // 2. AniList MediaListCollection JSON parsing (REPEATING -> Watching, coverImage fallback, Romaji/English titles)
+            string alJson = @"{
+                ""data"": {
+                    ""MediaListCollection"": {
+                        ""lists"": [
+                            {
+                                ""entries"": [
+                                    {
+                                        ""status"": ""REPEATING"",
+                                        ""progress"": 4,
+                                        ""updatedAt"": 1764900000,
+                                        ""media"": {
+                                            ""id"": 201,
+                                            ""idMal"": 5114,
+                                            ""episodes"": 64,
+                                            ""format"": ""TV"",
+                                            ""title"": { ""romaji"": ""Hagane no Renkinjutsushi"", ""english"": ""Fullmetal Alchemist: Brotherhood"" },
+                                            ""coverImage"": { ""large"": """", ""medium"": ""https://cdn.example/al-med.jpg"" }
+                                        }
+                                    },
+                                    {
+                                        ""status"": ""PLANNING"",
+                                        ""progress"": 0,
+                                        ""updatedAt"": 1764800000,
+                                        ""media"": {
+                                            ""id"": 202,
+                                            ""idMal"": 0,
+                                            ""episodes"": null,
+                                            ""format"": ""TV"",
+                                            ""title"": { ""romaji"": ""Vinland Saga"", ""english"": null },
+                                            ""coverImage"": { ""large"": ""https://cdn.example/al-lg.jpg"", ""medium"": ""https://cdn.example/al-m2.jpg"" }
+                                        }
+                                    },
+                                    {
+                                        ""status"": ""PAUSED"",
+                                        ""progress"": 3,
+                                        ""updatedAt"": 1764700000,
+                                        ""media"": {
+                                            ""id"": 203,
+                                            ""episodes"": 12,
+                                            ""format"": ""TV"",
+                                            ""title"": { ""romaji"": ""Paused Show"" },
+                                            ""coverImage"": { ""large"": ""https://cdn.example/al-3.jpg"" }
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }";
+
+            var alItems = TrackerListClient.ParseAniListCollection(alJson);
+            Eq(3, alItems.Count, "parses all AniList entries");
+            var alRep = alItems.Single(x => x.Id == 201);
+            Eq(TrackerListStatus.Watching, alRep.Status, "AniList REPEATING maps to Watching");
+            Ok(alRep.IsRewatching, "AniList REPEATING sets IsRewatching");
+            Eq(5114, alRep.MalId.Value, "preserves AniList idMal");
+            Eq("https://cdn.example/al-med.jpg", alRep.PosterUrl, "AniList falls back to coverImage.medium when large is empty");
+            Eq("Fullmetal Alchemist: Brotherhood", alRep.TitleEnglish, "reads AniList English title");
+            Eq(5, alRep.NextEpisode, "AniList NextEpisode computes watched + 1");
+
+            var alPlan = alItems.Single(x => x.Id == 202);
+            Eq(TrackerListStatus.PlanToWatch, alPlan.Status, "AniList PLANNING maps to PlanToWatch");
+            Eq("0 / ?", alPlan.ProgressLabel, "AniList null episodes formats as 0 / ?");
+            Eq("https://cdn.example/al-lg.jpg", alPlan.PosterUrl, "AniList prefers coverImage.large");
+            Eq(0, TrackerListClient.ParseAniListCollection("{broken").Count, "malformed AniList JSON returns empty safely");
+
+            // 3. Status filtering, UpdatedUtc descending sort, and live Romaji/English search filtering
+            var watchingSorted = TrackerListClient.FilterAndSort(malItems, TrackerListStatus.Watching);
+            Eq(2, watchingSorted.Count, "Watching includes both watching and rewatching entries");
+            Eq(102, watchingSorted[0].Id, "FilterAndSort orders by UpdatedUtc descending");
+            Eq(101, watchingSorted[1].Id, "older UpdatedUtc comes second");
+
+            var searchEn = TrackerListClient.FilterAndSort(malItems, TrackerListStatus.Watching, "beyond journey");
+            Ok(searchEn.Count == 1 && searchEn[0].Id == 101, "live search matches English title case-insensitively");
+            var searchRo = TrackerListClient.FilterAndSort(malItems, TrackerListStatus.Watching, "sousou");
+            Ok(searchRo.Count == 1 && searchRo[0].Id == 101, "live search matches Romaji title case-insensitively");
+            var counts = TrackerListClient.CountByStatus(malItems);
+            Eq(2, counts[TrackerListStatus.Watching], "CountByStatus counts Watching + Rewatching together");
+            Eq(1, counts[TrackerListStatus.Completed], "CountByStatus counts non-rewatching Completed");
+
+            // 4. Next-episode release matcher helper
+            Ok(TrackerListClient.MatchesNextEpisode("[Group] Frieren - 08 (1080p).mkv", 8), "matches '- 08'");
+            Ok(TrackerListClient.MatchesNextEpisode("[Group] Frieren S02E08 (1080p).mkv", 8), "matches 'S02E08'");
+            Ok(TrackerListClient.MatchesNextEpisode("[Group] Frieren Ep 08 [1080p].mkv", 8), "matches 'Ep 08'");
+            Ok(TrackerListClient.MatchesNextEpisode("[Group] Frieren - 08v2 (1080p).mkv", 8), "matches '08v2'");
+            Ok(TrackerListClient.MatchesNextEpisode("[Group] Frieren 01-25 Batch (1080p)", 8), "keeps season pack containing ep 8");
+            Ok(!TrackerListClient.MatchesNextEpisode("[Group] Frieren (1080p).mkv", 8), "does not false-match 1080p");
+            Ok(!TrackerListClient.MatchesNextEpisode("[Group] Frieren - 080 (1080p).mkv", 8), "does not false-match 080");
+            Ok(!TrackerListClient.MatchesNextEpisode("[Group] Frieren - 09 (1080p).mkv", 8), "does not match wrong episode");
+
+            // 5. TrackerListClient 5-minute in-memory cache + forceRefresh (using sandbox TokenVault + Http seam)
+            var vault = new TokenVault(Path.Combine(sandbox, "tracker-list-vault.dat"));
+            vault.Set("mal", new TrackerToken { Access = "test-token", ExpiresUtc = DateTimeOffset.UtcNow.AddDays(10).ToUnixTimeSeconds() });
+            int malCalls = 0;
+            var malT = new MalTracker
+            {
+                Vault = vault,
+                Http = (method, url, body, auth) =>
+                {
+                    malCalls++;
+                    return @"{""data"":[{""node"":{""id"":1,""title"":""Cached Show"",""num_episodes"":12},""list_status"":{""status"":""watching"",""num_episodes_watched"":3,""is_rewatching"":false}}]}";
+                },
+            };
+            var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+            using (var tlc = new TrackerListClient(malT, new AniListTracker { Vault = vault }) { UseSharedCache = false, UtcNow = () => now })
+            {
+                var r1 = tlc.FetchListAsync("mal", false, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(r1.ErrorMessage == null && r1.Entries.Count == 1 && !r1.FromCache, "first fetch hits tracker API");
+                var r2 = tlc.FetchListAsync("mal", false, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(r2.FromCache && malCalls == 1, "second fetch within 5 min returns cached list without API call");
+                var r3 = tlc.FetchListAsync("mal", true, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(!r3.FromCache && malCalls == 2, "forceRefresh bypasses cache");
+                now = now.AddMinutes(6);
+                var r4 = tlc.FetchListAsync("mal", false, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(!r4.FromCache && malCalls == 3, "expired 5-minute cache refetches");
+            }
+
+            // 6. Tab bar layout/index helper across 4-tab (no tracker) and 5-tab (tracker connected) modes
+            var tabs4 = StreamForm.VisibleTabs(false);
+            Eq(4, tabs4.Count, "4 tabs when no tracker is connected");
+            Ok(!tabs4.Contains(StreamTab.MyList) && tabs4.Contains(StreamTab.Downloads), "4-tab mode hides My List and includes Downloads");
+            Eq(StreamTab.Nyaa, tabs4[0], "RSS is first tab");
+            Eq(StreamTab.Downloads, tabs4[3], "Downloads is last tab in 4-tab mode");
+            Eq(0, StreamForm.ActiveTabIndex(tabs4, StreamTab.MyList), "ActiveTabIndex falls back to 0 when MyList is hidden");
+
+            var tabs5 = StreamForm.VisibleTabs(true);
+            Eq(5, tabs5.Count, "5 tabs when a tracker is connected");
+            Eq(StreamTab.Nyaa, tabs5[0], "5-tab order: RSS first");
+            Eq(StreamTab.MyList, tabs5[1], "5-tab order: My List second");
+            Eq(StreamTab.MoviesSeries, tabs5[2], "5-tab order: Movies & Series third");
+            Eq(StreamTab.Magnet, tabs5[3], "5-tab order: Magnet / File fourth");
+            Eq(StreamTab.Downloads, tabs5[4], "5-tab order: Downloads fifth");
+            Eq(1, StreamForm.ActiveTabIndex(tabs5, StreamTab.MyList), "ActiveTabIndex finds MyList at index 1");
+            Eq(4, StreamForm.ActiveTabIndex(tabs5, StreamTab.Downloads), "ActiveTabIndex finds Downloads at index 4");
+
+            // 7. Downloads breadcrumb path navigation helper
+            var nav = new DownloadsNav();
+            Ok(nav.IsRoot && nav.BreadcrumbLabels().Count == 1 && nav.BreadcrumbLabels()[0] == "Downloads", "DownloadsNav starts at root");
+            nav.Push("Starlight Chronicles");
+            nav.Push("Season 1");
+            Eq(3, nav.BreadcrumbLabels().Count, "Push adds folder segments");
+            Eq("Season 1", nav.BreadcrumbLabels()[2], "deepest breadcrumb label matches pushed folder");
+            Ok(nav.GoBack() && nav.BreadcrumbLabels().Count == 2, "GoBack pops one level");
+            nav.NavigateTo(-1);
+            Ok(nav.IsRoot && nav.BreadcrumbLabels().Count == 1, "NavigateTo(-1) returns to Downloads root");
+            nav.Push("..");
+            Ok(nav.IsRoot, "DownloadsNav ignores traversal segments");
         }
 
         sealed class FakeStreamHttpHandler : HttpMessageHandler
