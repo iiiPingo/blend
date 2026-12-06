@@ -2,6 +2,14 @@
 
 All notable changes to Blend. Newest entries go at the top.
 
+## 1.4.2 BETA (1.4.2-beta) - 2026-12-06
+
+**BETA:** This is a test version and may have bugs.
+
+### New
+
+- Extra trackers box in Settings > Streaming: add your own tracker addresses to search result magnets (blank by default)
+
 ## 1.4.1 BETA (1.4.1-beta) - 2026-12-06
 
 **BETA:** This is a test version and may have bugs.

@@ -282,7 +282,9 @@ namespace Blend
 
                     yield return Card("Search source",
                         Input("nyaaurl", "RSS search URL", () => st.EffectiveNyaaUrl, v => { st.NyaaUrl = (v ?? "").Trim(); Applied(); },
-                            "Paste an RSS feed URL using {query} for the search term."));
+                            "Paste an RSS feed URL using {query} for the search term."),
+                        Input("streamtrackers", "Extra trackers", () => st.StreamTrackers, v => { st.StreamTrackers = (v ?? "").Trim(); Applied(); },
+                            "Optional tracker addresses added to search result magnets, separated by spaces."));
 
                     var addonsCard = Card("Stremio addons",
                         Input("stremio:url", "Addon manifest URL", () => stremioDraftUrl, v => { stremioDraftUrl = (v ?? "").Trim(); },
@@ -484,6 +486,7 @@ namespace Blend
             ["streamdownloaddir"] = "download save folder directory path stream streaming torrent",
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
             ["nyaaurl"] = "torrent stream streaming rss feed url search stremio magnet",
+            ["streamtrackers"] = "torrent stream streaming tracker trackers magnet announce peers",
             ["stremio:url"] = "stremio addon torrentio movies series debrid manifest url stream streaming",
             ["stremio:add"] = "stremio addon torrentio movies series debrid add stream streaming",
             ["stremio:empty"] = "stremio addon torrentio movies series debrid",

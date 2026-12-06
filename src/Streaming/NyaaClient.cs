@@ -127,12 +127,14 @@ namespace Blend
             return url + (url.Contains("?") ? "&" : "?") + key + "=" + val;
         }
 
+        public static string ExtraTrackers = "";   // from Settings; none built in
+
         public static string BuildMagnet(string infoHash, string title)
         {
             string h = (infoHash ?? "").Trim().ToLowerInvariant();
             if (h.Length < 16) return "";
             string dn = string.IsNullOrWhiteSpace(title) ? "" : "&dn=" + Uri.EscapeDataString(title.Trim());
-            string tr = string.Join("", DefaultTrackers.Select(t => "&tr=" + Uri.EscapeDataString(t)));
+            string tr = string.Join("", DefaultTrackers.Concat((ExtraTrackers ?? "").Split(new[] { ' ', ',', '|' }, StringSplitOptions.RemoveEmptyEntries)).Distinct().Select(t => "&tr=" + Uri.EscapeDataString(t)));
             return "magnet:?xt=urn:btih:" + h + dn + tr;
         }
 

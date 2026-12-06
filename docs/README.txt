@@ -1,4 +1,4 @@
-Blend 1.4.1 BETA
+Blend 1.4.2 BETA
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
@@ -7,6 +7,9 @@ ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Bl
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
 
 This is a beta. Things may still break.
+
+NEW IN 1.4.2:
+- Extra trackers box in Settings > Streaming: add your own tracker addresses to search result magnets (blank by default).
 
 NEW IN 1.4.1:
 - Recently opened list in each tab of the stream window.

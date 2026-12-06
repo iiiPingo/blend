@@ -89,6 +89,7 @@ namespace Blend
         public int ClipSizeMb = ClipMath.DefaultPreset;  // clipsize=10|25|50|100|500|original: size limit for Copy clip
         public bool Streaming;                           // streaming=1: experimental torrent streaming (off by default)
         public string NyaaUrl = "";                      // nyaaurl: the user's own RSS search template; blank until they paste one
+        public string StreamTrackers = "";               // streamtrackers: the user's extra magnet trackers, space separated
         public string EffectiveNyaaUrl => (NyaaUrl ?? "").Trim();
         public List<string> StremioAddons = new List<string>(); // stremioaddons=url1|url2 (normalized base URLs)
         public const int MinStreamCacheMb = 64, MaxStreamCacheMb = 5120, DefaultStreamCacheMb = 256;
@@ -237,6 +238,7 @@ namespace Blend
                         case "clipsize": s.ClipSizeMb = ClipMath.Parse(v); break;
                         case "streaming": s.Streaming = v == "1"; break;
                         case "nyaaurl": s.NyaaUrl = v; break;
+                        case "streamtrackers": s.StreamTrackers = v; break;
                         case "stremioaddons": s.StremioAddons = ParseStremioAddons(v); break;
                         case "streamcache": if (int.TryParse(v, out int sc)) s.StreamCacheMb = sc; break;
                         case "streamdownloaddir": s.StreamDownloadDir = v; break;
@@ -399,6 +401,7 @@ namespace Blend
             if (!MiniWindow.IsEmpty) m["miniwindow"] = Rect(MiniWindow);
             if (!StreamWindow.IsEmpty) m["streamwindow"] = Rect(StreamWindow);
             if (!string.IsNullOrWhiteSpace(NyaaUrl)) m["nyaaurl"] = NyaaUrl.Trim();
+            if (!string.IsNullOrWhiteSpace(StreamTrackers)) m["streamtrackers"] = StreamTrackers.Trim();
             if (!string.IsNullOrWhiteSpace(StreamDownloadDir)) m["streamdownloaddir"] = StreamDownloadDir.Trim();
             string addonsJoined = SerializeStremioAddons(StremioAddons);
             if (!string.IsNullOrEmpty(addonsJoined)) m["stremioaddons"] = addonsJoined;
@@ -422,7 +425,7 @@ namespace Blend
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "streamtrackers", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

@@ -42,6 +42,7 @@ namespace Blend
         {
             s = scale;
             st = settings;
+            NyaaClient.ExtraTrackers = st.StreamTrackers;
             history = streamHistory ?? new StreamHistory(Paths.StreamHistory);
             Text = "Open stream";
             FormBorderStyle = FormBorderStyle.Sizable;

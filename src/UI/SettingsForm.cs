@@ -373,7 +373,7 @@ namespace Blend
                     view.Invalidate();
                 }
             }
-            else if (key == "nyaaurl" || key == "stremio:url") view.FocusInput(key);
+            else if (key == "nyaaurl" || key == "streamtrackers" || key == "stremio:url") view.FocusInput(key);
             else if (key == "stremio:add") { view.CommitInputIfActive(); _ = AddStremioAddonAsync(); }
             else if (key.StartsWith("stremio:remove:", StringComparison.Ordinal))
             {
