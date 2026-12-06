@@ -122,8 +122,11 @@ namespace Blend
         public int? PreferredFileId;
         public string DisplayTitle;
         public bool DownloadAndSave;
+        public DownloadMode Mode = DownloadMode.StreamOnly;
+        public string PackFolderName;
         public long KnownSizeBytes;
         public string SuggestedFileName;
+        public bool ForceP2P;
     }
 
     // Zero-dependency Stremio Addon + Cinemeta client.

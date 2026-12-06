@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace Blend
 {
@@ -53,15 +54,6 @@ namespace Blend
         }
     }
 
-    sealed class ActiveDownloadPreview
-    {
-        public string Title;
-        public int ProgressPercent;
-        public string SpeedEta;
-        public string ModeBadge;
-        public bool Paused { get; set; }
-    }
-
     sealed class DownloadLibraryItem
     {
         public string Name;
@@ -70,12 +62,10 @@ namespace Blend
         public int EpisodeCount;
         public long SizeBytes;
         public string Subtitle;
-        public bool IsSample;
-        public List<DownloadLibraryItem> Children = new List<DownloadLibraryItem>();
+        public string FirstVideoPath;
     }
 
-    // Read-only folder scanner + in-memory sample preview items for the Downloads tab UI preview.
-    // Never writes or creates files on disk.
+    // Read-only Downloads folder scanner + safe Windows Recycle Bin delete helper.
     static class DownloadsLibrary
     {
         public static string FormatSize(long bytes)
@@ -89,103 +79,11 @@ namespace Blend
             return Math.Max(1, (int)Math.Round(bytes / kb)).ToString(CultureInfo.InvariantCulture) + " KB";
         }
 
-        public static List<ActiveDownloadPreview> CreateSampleActive() => new List<ActiveDownloadPreview>
+        public static bool IsCompletedVideoFile(string path)
         {
-            new ActiveDownloadPreview
-            {
-                Title = "Starlight Chronicles - Episode 08 (1080p)",
-                ProgressPercent = 64,
-                SpeedEta = "4.8 MB/s · 2m left",
-                ModeBadge = "Stream & download",
-            },
-            new ActiveDownloadPreview
-            {
-                Title = "Autumn Skies - Episode 04 (1080p)",
-                ProgressPercent = 28,
-                SpeedEta = "3.1 MB/s · 5m left",
-                ModeBadge = "Download",
-            },
-        };
-
-        public static List<DownloadLibraryItem> CreateSampleRoot()
-        {
-            var starlight = new DownloadLibraryItem
-            {
-                Name = "Starlight Chronicles - Season 1",
-                IsFolder = true,
-                EpisodeCount = 6,
-                SizeBytes = 8589934592L,
-                Subtitle = "6 episodes · 8.0 GB",
-                IsSample = true,
-                Children = new List<DownloadLibraryItem>
-                {
-                    MakeSampleEpisode("Episode 01 - First Light", "24m · 1.4 GB", 1503238553L),
-                    MakeSampleEpisode("Episode 02 - Distant Signal", "24m · 1.3 GB", 1395864371L),
-                    MakeSampleEpisode("Episode 03 - Quiet Orbit", "24m · 1.4 GB", 1503238553L),
-                    MakeSampleEpisode("Episode 04 - Paper Lanterns", "23m · 1.2 GB", 1288490188L),
-                    MakeSampleEpisode("Episode 05 - Crossing Paths", "24m · 1.3 GB", 1395864371L),
-                    MakeSampleEpisode("Episode 06 - Night Train", "25m · 1.4 GB", 1503238553L),
-                },
-            };
-
-            var autumn = new DownloadLibraryItem
-            {
-                Name = "Autumn Skies",
-                IsFolder = true,
-                EpisodeCount = 4,
-                SizeBytes = 5583457484L,
-                Subtitle = "4 episodes · 5.2 GB",
-                IsSample = true,
-                Children = new List<DownloadLibraryItem>
-                {
-                    MakeSampleEpisode("Episode 01 - Golden Hour", "24m · 1.3 GB", 1395864371L),
-                    MakeSampleEpisode("Episode 02 - Rainy Station", "24m · 1.3 GB", 1395864371L),
-                    MakeSampleEpisode("Episode 03 - After School", "23m · 1.2 GB", 1288490188L),
-                    MakeSampleEpisode("Episode 04 - Clear Horizon", "24m · 1.4 GB", 1503238553L),
-                },
-            };
-
-            var harbor = new DownloadLibraryItem
-            {
-                Name = "Harbor Breeze",
-                IsFolder = true,
-                EpisodeCount = 3,
-                SizeBytes = 4187593113L,
-                Subtitle = "3 episodes · 3.9 GB",
-                IsSample = true,
-                Children = new List<DownloadLibraryItem>
-                {
-                    MakeSampleEpisode("Episode 01 - Low Tide", "24m · 1.3 GB", 1395864371L),
-                    MakeSampleEpisode("Episode 02 - Paper Boat", "24m · 1.3 GB", 1395864371L),
-                    MakeSampleEpisode("Episode 03 - Lantern Pier", "24m · 1.3 GB", 1395864371L),
-                },
-            };
-
-            var movie = MakeSampleEpisode("Glass Garden (Movie)", "1h 48m · 4.2 GB", 4509715660L);
-
-            return new List<DownloadLibraryItem> { starlight, autumn, harbor, movie };
-        }
-
-        static DownloadLibraryItem MakeSampleEpisode(string name, string subtitle, long sizeBytes) => new DownloadLibraryItem
-        {
-            Name = name,
-            IsFolder = false,
-            SizeBytes = sizeBytes,
-            Subtitle = subtitle,
-            IsSample = true,
-        };
-
-        public static List<DownloadLibraryItem> ResolveSampleItems(List<DownloadLibraryItem> sampleRoot, IReadOnlyList<string> segments)
-        {
-            var current = sampleRoot ?? new List<DownloadLibraryItem>();
-            if (segments == null || segments.Count == 0) return current;
-            for (int i = 0; i < segments.Count; i++)
-            {
-                var next = current.FirstOrDefault(x => x.IsFolder && string.Equals(x.Name, segments[i], StringComparison.OrdinalIgnoreCase));
-                if (next == null) return new List<DownloadLibraryItem>();
-                current = next.Children;
-            }
-            return current;
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            if (path.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) return false;
+            return FolderList.IsVideo(path);
         }
 
         public static (bool Exists, List<DownloadLibraryItem> Items) ScanFolderReadOnly(string rootDir, IReadOnlyList<string> segments)
@@ -219,16 +117,24 @@ namespace Blend
                 {
                     int vidCount = 0;
                     long totalBytes = 0;
+                    string firstVideo = null;
                     try
                     {
-                        foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                        var vids = Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
+                            .Where(IsCompletedVideoFile)
+                            .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                        vidCount = vids.Count;
+                        if (vidCount > 0) firstVideo = vids[0];
+                        for (int i = 0; i < vids.Count; i++)
                         {
-                            if (!FolderList.IsVideo(f)) continue;
-                            vidCount++;
-                            try { totalBytes += new FileInfo(f).Length; } catch { }
+                            try { totalBytes += new FileInfo(vids[i]).Length; } catch { }
                         }
                     }
                     catch { }
+
+                    // Skip empty subfolders that only contain in-progress .part files
+                    if (vidCount == 0) continue;
 
                     string countStr = vidCount == 1 ? "1 episode" : vidCount.ToString(CultureInfo.InvariantCulture) + " episodes";
                     string sizeStr = FormatSize(totalBytes);
@@ -239,11 +145,14 @@ namespace Blend
                         IsFolder = true,
                         EpisodeCount = vidCount,
                         SizeBytes = totalBytes,
+                        FirstVideoPath = firstVideo,
                         Subtitle = sizeStr.Length > 0 ? countStr + " · " + sizeStr : countStr,
                     });
                 }
 
-                foreach (string file in Directory.GetFiles(fullTarget).Where(FolderList.IsVideo).OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase))
+                foreach (string file in Directory.GetFiles(fullTarget)
+                    .Where(IsCompletedVideoFile)
+                    .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase))
                 {
                     long len = 0;
                     try { len = new FileInfo(file).Length; } catch { }
@@ -253,6 +162,7 @@ namespace Blend
                         FullPath = file,
                         IsFolder = false,
                         SizeBytes = len,
+                        FirstVideoPath = file,
                         Subtitle = FormatSize(len),
                     });
                 }
@@ -264,5 +174,48 @@ namespace Blend
                 return (false, items);
             }
         }
+
+        // Sends a file or folder safely to the Windows Recycle Bin (never permanent delete).
+        public static bool MoveToRecycleBin(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            if (!File.Exists(path) && !Directory.Exists(path)) return false;
+            try
+            {
+                var op = new SHFILEOPSTRUCT
+                {
+                    wFunc = FO_DELETE,
+                    pFrom = path + "\0\0",
+                    fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+                };
+                return SHFileOperation(ref op) == 0 && !op.fAnyOperationsAborted;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        const uint FO_DELETE = 0x0003;
+        const ushort FOF_SILENT = 0x0004;
+        const ushort FOF_NOCONFIRMATION = 0x0010;
+        const ushort FOF_ALLOWUNDO = 0x0040;
+        const ushort FOF_NOERRORUI = 0x0400;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SHFILEOPSTRUCT
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            [MarshalAs(UnmanagedType.LPWStr)] public string pFrom;
+            [MarshalAs(UnmanagedType.LPWStr)] public string pTo;
+            public ushort fFlags;
+            [MarshalAs(UnmanagedType.Bool)] public bool fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            [MarshalAs(UnmanagedType.LPWStr)] public string lpszProgressTitle;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHFileOperation(ref SHFILEOPSTRUCT FileOp);
     }
 }

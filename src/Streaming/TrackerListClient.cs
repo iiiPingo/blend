@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -32,6 +33,7 @@ namespace Blend
         public string TitleRomaji;
         public string TitleEnglish;
         public string PosterUrl;
+        public string PosterFallbackUrl;
         public TrackerListStatus Status;
         public int WatchedEpisodes;
         public int TotalEpisodes;
@@ -121,6 +123,8 @@ namespace Blend
         readonly object posterGate = new object();
         readonly Dictionary<string, Bitmap> posterCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
         readonly LinkedList<string> posterLru = new LinkedList<string>();
+        readonly HashSet<string> failedPosters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly SemaphoreSlim posterSem = new SemaphoreSlim(4, 4);
 
         readonly HttpClient http;
         readonly MalTracker mal;
@@ -130,6 +134,7 @@ namespace Blend
 
         public Func<DateTime> UtcNow = () => DateTime.UtcNow;
         public Func<string, CancellationToken, Task<byte[]>> FetchBytesOverride { get; set; }
+        public int PosterRetryDelayMs = 250;
         public bool UseSharedCache = true;
 
         public TrackerListClient(TokenVault vault, string malClientId = "")
@@ -143,9 +148,12 @@ namespace Blend
         {
             mal = malTracker;
             aniList = aniListTracker;
+            try { if (ServicePointManager.DefaultConnectionLimit < 12) ServicePointManager.DefaultConnectionLimit = 12; } catch { }
             try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
-            http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288; } catch { }
+            http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
             http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", AniSkipService.UserAgent);
+            http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "image/jpeg, image/png, image/*;q=0.8");
         }
 
         public MalTracker Mal => mal;
@@ -360,8 +368,11 @@ namespace Blend
                     if (english.Length == 0) english = null;
 
                     var pic = MiniJson.Obj(node, "main_picture");
-                    string poster = MiniJson.Str(pic, "large");
-                    if (string.IsNullOrWhiteSpace(poster)) poster = MiniJson.Str(pic, "medium");
+                    string large = MiniJson.Str(pic, "large");
+                    string medium = MiniJson.Str(pic, "medium");
+                    string poster = !string.IsNullOrWhiteSpace(large) ? large : medium;
+                    string fallback = (!string.IsNullOrWhiteSpace(large) && !string.IsNullOrWhiteSpace(medium) &&
+                        !string.Equals(large, medium, StringComparison.OrdinalIgnoreCase)) ? medium : null;
 
                     bool isRewatching = ReadBool(listStatus, "is_rewatching");
                     string rawStatus = MiniJson.Str(listStatus, "status");
@@ -385,6 +396,7 @@ namespace Blend
                         TitleRomaji = romaji,
                         TitleEnglish = english,
                         PosterUrl = poster,
+                        PosterFallbackUrl = fallback,
                         Status = MapMalStatus(rawStatus, isRewatching),
                         WatchedEpisodes = watched,
                         TotalEpisodes = total,
@@ -441,8 +453,11 @@ namespace Blend
                         if (romaji.Length == 0 && english != null) romaji = english;
 
                         var cover = MiniJson.Obj(media, "coverImage");
-                        string poster = MiniJson.Str(cover, "large");
-                        if (string.IsNullOrWhiteSpace(poster)) poster = MiniJson.Str(cover, "medium");
+                        string large = MiniJson.Str(cover, "large");
+                        string medium = MiniJson.Str(cover, "medium");
+                        string poster = !string.IsNullOrWhiteSpace(large) ? large : medium;
+                        string fallback = (!string.IsNullOrWhiteSpace(large) && !string.IsNullOrWhiteSpace(medium) &&
+                            !string.Equals(large, medium, StringComparison.OrdinalIgnoreCase)) ? medium : null;
 
                         var status = MapAniListStatus(MiniJson.Str(e, "status"), out bool rewatching);
                         int watched = Math.Max(0, (int)MiniJson.Num(e, "progress"));
@@ -462,6 +477,7 @@ namespace Blend
                             TitleRomaji = romaji,
                             TitleEnglish = english,
                             PosterUrl = poster,
+                            PosterFallbackUrl = fallback,
                             Status = status,
                             WatchedEpisodes = watched,
                             TotalEpisodes = total,
@@ -571,44 +587,189 @@ namespace Blend
                 return posterCache.TryGetValue(url, out var bmp) ? bmp : null;
         }
 
-        public async Task<Bitmap> FetchPosterAsync(string url, CancellationToken ct)
+        public bool IsPosterFailed(string url)
         {
-            if (string.IsNullOrWhiteSpace(url)) return null;
-            var cached = GetCachedPoster(url);
-            if (cached != null) return cached;
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            lock (posterGate)
+                return failedPosters.Contains(url);
+        }
 
-            byte[] data;
+        public void ClearFailedPosters()
+        {
+            lock (posterGate)
+                failedPosters.Clear();
+        }
+
+        public Task<Bitmap> FetchPosterAsync(TrackerListEntry entry, CancellationToken ct) =>
+            entry == null ? Task.FromResult<Bitmap>(null) : FetchPosterAsync(entry.PosterUrl, entry.PosterFallbackUrl, ct);
+
+        public Task<Bitmap> FetchPosterAsync(string url, CancellationToken ct) =>
+            FetchPosterAsync(url, null, ct);
+
+        public async Task<Bitmap> FetchPosterAsync(string url, string fallbackUrl, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(url) && string.IsNullOrWhiteSpace(fallbackUrl)) return null;
+            string primary = !string.IsNullOrWhiteSpace(url) ? url.Trim() : fallbackUrl.Trim();
+            string fallback = (!string.IsNullOrWhiteSpace(fallbackUrl) &&
+                !string.Equals(primary, fallbackUrl.Trim(), StringComparison.OrdinalIgnoreCase))
+                ? fallbackUrl.Trim() : null;
+
+            var cached = GetCachedPoster(primary);
+            if (cached != null) return cached;
+            if (IsPosterFailed(primary)) return null;
+
+            bool entered = false;
             try
             {
-                if (FetchBytesOverride != null)
-                {
-                    data = await FetchBytesOverride(url, ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    using (var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-                    {
-                        reqCts.CancelAfter(6000);
-                        using (var resp = await http.GetAsync(url, reqCts.Token).ConfigureAwait(false))
-                        {
-                            if (!resp.IsSuccessStatusCode) return null;
-                            data = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                        }
-                    }
-                }
+                await posterSem.WaitAsync(ct).ConfigureAwait(false);
+                entered = true;
             }
             catch { return null; }
 
-            if (data == null || data.Length == 0 || ct.IsCancellationRequested) return null;
+            try
+            {
+                cached = GetCachedPoster(primary);
+                if (cached != null) return cached;
+                if (ct.IsCancellationRequested) return null;
 
+                Bitmap thumb = await DownloadAndDecodePosterAsync(primary, ct).ConfigureAwait(false);
+                if (thumb == null && !ct.IsCancellationRequested && !string.IsNullOrEmpty(fallback))
+                    thumb = await DownloadAndDecodePosterAsync(fallback, ct).ConfigureAwait(false);
+
+                if (thumb == null)
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        lock (posterGate) failedPosters.Add(primary);
+                    }
+                    return null;
+                }
+
+                lock (posterGate)
+                {
+                    failedPosters.Remove(primary);
+                    if (posterCache.TryGetValue(primary, out var existing))
+                    {
+                        thumb.Dispose();
+                        return existing;
+                    }
+                    posterCache[primary] = thumb;
+                    posterLru.AddLast(primary);
+                    while (posterLru.Count > MaxPosterCache)
+                    {
+                        string oldest = posterLru.First.Value;
+                        posterLru.RemoveFirst();
+                        if (posterCache.TryGetValue(oldest, out var oldBmp))
+                        {
+                            posterCache.Remove(oldest);
+                            try { oldBmp.Dispose(); } catch { }
+                        }
+                    }
+                }
+                return thumb;
+            }
+            finally
+            {
+                if (entered)
+                {
+                    try { posterSem.Release(); } catch { }
+                }
+            }
+        }
+
+        async Task<Bitmap> DownloadAndDecodePosterAsync(string url, CancellationToken ct)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (ct.IsCancellationRequested) return null;
+                byte[] data = null;
+                bool transient = false;
+                try
+                {
+                    if (FetchBytesOverride != null)
+                    {
+                        data = await FetchBytesOverride(url, ct).ConfigureAwait(false);
+                        if (data == null || data.Length == 0) transient = true;
+                    }
+                    else
+                    {
+                        using (var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                        {
+                            reqCts.CancelAfter(8000);
+                            using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                            {
+                                req.Headers.TryAddWithoutValidation("Accept", "image/jpeg, image/png, image/*;q=0.8");
+                                using (var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token).ConfigureAwait(false))
+                                {
+                                    int code = (int)resp.StatusCode;
+                                    if (code == 429 || code >= 500)
+                                    {
+                                        transient = true;
+                                    }
+                                    else if (resp.IsSuccessStatusCode)
+                                    {
+                                        using (var net = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                                        using (var ms = new MemoryStream())
+                                        {
+                                            await net.CopyToAsync(ms, 16384, reqCts.Token).ConfigureAwait(false);
+                                            data = ms.ToArray();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return null;
+                }
+                catch (OperationCanceledException)
+                {
+                    transient = true;
+                }
+                catch (TimeoutException)
+                {
+                    transient = true;
+                }
+                catch (HttpRequestException)
+                {
+                    transient = true;
+                }
+                catch
+                {
+                    return null;
+                }
+
+                if (data != null && data.Length > 0 && !ct.IsCancellationRequested)
+                {
+                    var bmp = DecodePosterThumb(data);
+                    if (bmp != null) return bmp;
+                    return null; // Undecodable format (e.g. WebP) won't succeed on retry; let caller try fallback URL
+                }
+
+                if (!transient || attempt == 1 || ct.IsCancellationRequested) return null;
+                try
+                {
+                    if (PosterRetryDelayMs > 0)
+                        await Task.Delay(PosterRetryDelayMs, ct).ConfigureAwait(false);
+                }
+                catch { return null; }
+            }
+            return null;
+        }
+
+        static Bitmap DecodePosterThumb(byte[] data)
+        {
             Bitmap thumb = null;
             try
             {
-                using (var ms = new MemoryStream(data))
+                using (var ms = new MemoryStream(data, writable: false))
                 using (var raw = new Bitmap(ms))
                 {
+                    if (raw.Width <= 0 || raw.Height <= 0) return null;
                     int tw = 160, th = 240;
-                    thumb = new Bitmap(tw, th);
+                    thumb = new Bitmap(tw, th, PixelFormat.Format32bppPArgb);
                     using (var g = Graphics.FromImage(thumb))
                     {
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -630,6 +791,7 @@ namespace Blend
                         }
                         g.DrawImage(raw, new RectangleF(0, 0, tw, th), srcRect, GraphicsUnit.Pixel);
                     }
+                    return thumb;
                 }
             }
             catch
@@ -637,28 +799,6 @@ namespace Blend
                 thumb?.Dispose();
                 return null;
             }
-
-            lock (posterGate)
-            {
-                if (posterCache.TryGetValue(url, out var existing))
-                {
-                    thumb.Dispose();
-                    return existing;
-                }
-                posterCache[url] = thumb;
-                posterLru.AddLast(url);
-                while (posterLru.Count > MaxPosterCache)
-                {
-                    string oldest = posterLru.First.Value;
-                    posterLru.RemoveFirst();
-                    if (posterCache.TryGetValue(oldest, out var oldBmp))
-                    {
-                        posterCache.Remove(oldest);
-                        try { oldBmp.Dispose(); } catch { }
-                    }
-                }
-            }
-            return thumb;
         }
 
         // ---------------------------------------------------------------- Cache & helpers
@@ -714,12 +854,14 @@ namespace Blend
         public void Dispose()
         {
             try { http.Dispose(); } catch { }
+            try { posterSem.Dispose(); } catch { }
             lock (posterGate)
             {
                 foreach (var bmp in posterCache.Values)
                     try { bmp.Dispose(); } catch { }
                 posterCache.Clear();
                 posterLru.Clear();
+                failedPosters.Clear();
             }
         }
     }

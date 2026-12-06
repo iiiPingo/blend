@@ -35,9 +35,12 @@ namespace Blend
         public double DownloadPercent;
         public double DownloadBytesPerSec;
         public string DownloadSavedPath;
+        public string DownloadActiveTitle;
+        public double DownloadEtaSeconds = -1;
+        public int DownloadActiveCount;
 
         public event Action PinToggle, CastScreen, EditVideo, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
-        public event Action DownloadCancel, DownloadOpenFolder;
+        public event Action DownloadCancel, DownloadOpenFolder, DownloadOpenTab;
         public event Action<Rectangle> PinMenu;
         public event Action<int> SizeMove;          // a WM_NCHITTEST code: caption drag or a top resize edge
         public event Action<Point> SystemMenu;      // right-click on empty space: screen coords
@@ -67,24 +70,31 @@ namespace Blend
             fPill = Theme.UiSemi(8.25f, s);
         }
 
-        public void SetDownloadState(StreamDownloadStatus status, double percent, double bytesPerSec, string savedPath = null)
+        public void SetDownloadState(StreamDownloadStatus status, double percent, double bytesPerSec, string savedPath = null,
+            string activeTitle = null, double etaSeconds = -1, int activeCount = 1)
         {
             DownloadStatus = status;
             DownloadPercent = Math.Max(0, Math.Min(100, percent));
             DownloadBytesPerSec = Math.Max(0, bytesPerSec);
             DownloadSavedPath = savedPath;
+            DownloadActiveTitle = activeTitle;
+            DownloadEtaSeconds = etaSeconds;
+            DownloadActiveCount = status == StreamDownloadStatus.Downloading ? Math.Max(1, activeCount) : 0;
             Invalidate();
         }
 
         public void ClearDownloadState()
         {
-            if (DownloadStatus == StreamDownloadStatus.Idle && DownloadSavedPath == null) return;
+            if (DownloadStatus == StreamDownloadStatus.Idle && DownloadSavedPath == null && DownloadActiveTitle == null) return;
             DownloadStatus = StreamDownloadStatus.Idle;
             DownloadPercent = 0;
             DownloadBytesPerSec = 0;
             DownloadSavedPath = null;
-            if (hover == "dl:cancel" || hover == "dl:open") { SetHoverKey(null); hint.Cancel(); }
-            if (pressed == "dl:cancel" || pressed == "dl:open") pressed = null;
+            DownloadActiveTitle = null;
+            DownloadEtaSeconds = -1;
+            DownloadActiveCount = 0;
+            if (hover == "dl:cancel" || hover == "dl:open" || hover == "dl:pill") { SetHoverKey(null); hint.Cancel(); }
+            if (pressed == "dl:cancel" || pressed == "dl:open" || pressed == "dl:pill") pressed = null;
             Invalidate();
         }
 
@@ -139,7 +149,9 @@ namespace Blend
                 if (pillW <= availW)
                 {
                     downloadPillRect = new Rectangle(pillRightLimit - pillW, pillY, pillW, pillH);
-                    hits["dl:cancel"] = new Rectangle(downloadPillRect.Right - S(4) - cancelSz, pillY + (pillH - cancelSz) / 2, cancelSz, cancelSz);
+                    var cancelR = new Rectangle(downloadPillRect.Right - S(4) - cancelSz, pillY + (pillH - cancelSz) / 2, cancelSz, cancelSz);
+                    hits["dl:cancel"] = cancelR;
+                    hits["dl:pill"] = new Rectangle(downloadPillRect.X, downloadPillRect.Y, Math.Max(1, cancelR.X - downloadPillRect.X), downloadPillRect.Height);
                 }
             }
             else if (DownloadStatus == StreamDownloadStatus.Completed && availW >= S(84))
@@ -299,7 +311,27 @@ namespace Blend
 
             if (DownloadStatus == StreamDownloadStatus.Downloading)
             {
-                Surface.DrawSmokedGlass(g, pf, rad, 226, s);
+                float pillHover = HoverVal("dl:pill"), pillPress = PressVal("dl:pill");
+                Surface.DrawSmokedGlass(g, pf, rad, (byte)Math.Round(Motion.Lerp(224f, 240f, pillHover)), s);
+                if (pillHover > 0.01f || pillPress > 0.01f)
+                    Theme.Fill(g, pf, Color.FromArgb((int)Math.Round(24 * pillHover + 18 * pillPress), 255, 255, 255), rad);
+
+                // Slim accent progress bar along the bottom edge of the frosted pill
+                var clipState = g.Save();
+                using (var clipPath = Theme.Round(pf, rad))
+                {
+                    g.SetClip(clipPath, CombineMode.Intersect);
+                    int barH = Math.Max(2, S(2.5f));
+                    float barY = pf.Bottom - barH;
+                    g.FillRectangle(Theme.Brush(Color.FromArgb(46, Theme.Accent)), pf.X, barY, pf.Width, barH);
+                    double frac = Math.Max(0, Math.Min(100, DownloadPercent)) / 100.0;
+                    if (frac > 0.005)
+                    {
+                        float fillW = Math.Max(barH, (float)(pf.Width * frac));
+                        g.FillRectangle(Theme.Brush(Theme.Accent), pf.X, barY, Math.Min(pf.Width, fillW), barH);
+                    }
+                }
+                g.Restore(clipState);
 
                 int iconSz = S(12);
                 var iconBox = new Rectangle(pill.X + S(9), pill.Y + (pill.Height - iconSz) / 2, iconSz, iconSz);
@@ -519,6 +551,15 @@ namespace Blend
             switch (key)
             {
                 case "pin": return Pinned ? (Mini ? "Leave the mini-player" : "Stop keeping on top") : "Mini-player, stays on top (right-click for more)";
+                case "dl:pill":
+                {
+                    int pct = (int)Math.Round(Math.Max(0, Math.Min(100, DownloadPercent)));
+                    string spd = DownloadManager.FormatSpeedEta(DownloadBytesPerSec, DownloadEtaSeconds, false);
+                    string stats = pct.ToString(System.Globalization.CultureInfo.InvariantCulture) + "% · " + spd + " · Click to open Downloads";
+                    return !string.IsNullOrWhiteSpace(DownloadActiveTitle)
+                        ? DownloadActiveTitle + "\n" + stats
+                        : stats;
+                }
                 case "dl:cancel": return "Cancel download (keeps playing)";
                 case "dl:open": return "Show saved file in Explorer";
                 case "cast": return "Cast screen (Win+K)";
@@ -614,6 +655,7 @@ namespace Blend
             switch (was)
             {
                 case "pin": PinToggle?.Invoke(); break;
+                case "dl:pill": DownloadOpenTab?.Invoke(); break;
                 case "dl:cancel": DownloadCancel?.Invoke(); break;
                 case "dl:open": DownloadOpenFolder?.Invoke(); break;
                 case "cast": CastScreen?.Invoke(); break;
@@ -647,6 +689,7 @@ namespace Blend
             switch (key)
             {
                 case "pin": PinToggle?.Invoke(); break;
+                case "dl:pill": DownloadOpenTab?.Invoke(); break;
                 case "dl:cancel": DownloadCancel?.Invoke(); break;
                 case "dl:open": DownloadOpenFolder?.Invoke(); break;
                 case "cast": CastScreen?.Invoke(); break;

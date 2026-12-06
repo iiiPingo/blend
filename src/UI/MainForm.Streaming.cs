@@ -16,9 +16,11 @@ namespace Blend
     {
         TorrEngine torrEngine;
         CancellationTokenSource streamCts;
+        CancellationTokenSource bgDownloadCts;
         Toast streamToast;
         TorrInfo activeTorrent;
         StreamDownloader streamDownloader;
+        DownloadManager downloadManager;
         TopProgressStrip topProgressWin;
         bool forceExitFromCommand;
 
@@ -28,9 +30,78 @@ namespace Blend
         public int CurrentStreamFileId { get; private set; }
         public Toast StreamToastForTest => streamToast;
         public StreamDownloader StreamDownloaderForTest => streamDownloader;
-        public bool IsStreamDownloadActive => streamDownloader != null && streamDownloader.IsActive;
+        public DownloadManager DownloadManagerForTest => downloadManager;
+        public bool IsStreamDownloadActive =>
+            (streamDownloader != null && streamDownloader.IsActive) ||
+            (downloadManager != null && downloadManager.ActiveCount > 0);
         public Func<StreamDownloader> StreamDownloaderFactory { get; set; }
         public Action<string> OpenSavedFolderOverride { get; set; }
+
+        DownloadManager EnsureDownloadManager()
+        {
+            if (downloadManager != null) return downloadManager;
+            downloadManager = new DownloadManager();
+            downloadManager.Changed += OnDownloadManagerChanged;
+            downloadManager.Completed += OnDownloadManagerCompleted;
+            return downloadManager;
+        }
+
+        void OnDownloadManagerChanged()
+        {
+            if (closing || IsDisposed) return;
+            void Apply()
+            {
+                if (closing || IsDisposed || downloadManager == null) return;
+                var sum = downloadManager.GetAggregateSummary();
+                if (sum.ActiveCount > 0)
+                {
+                    top?.SetDownloadState(StreamDownloadStatus.Downloading, sum.Percent, sum.BytesPerSec, null,
+                        sum.PrimaryTitle, sum.EtaSeconds, sum.ActiveCount);
+                    topProgressWin?.SetProgress(sum.Percent);
+                    SyncTopProgressStrip();
+                }
+                else if (streamDownloader == null || !streamDownloader.IsActive)
+                {
+                    if (top != null && top.DownloadStatus == StreamDownloadStatus.Downloading)
+                        top.ClearDownloadState();
+                    SyncTopProgressStrip();
+                }
+            }
+
+            if (IsHandleCreated && InvokeRequired)
+            {
+                try { BeginInvoke((Action)Apply); } catch { }
+            }
+            else
+            {
+                Apply();
+            }
+        }
+
+        void OnDownloadManagerCompleted(DownloadItem item)
+        {
+            if (closing || IsDisposed || item == null) return;
+            void Apply()
+            {
+                if (closing || IsDisposed) return;
+                RefreshQueuePopup();
+                if (downloadManager == null || downloadManager.ActiveCount == 0)
+                {
+                    top?.SetDownloadState(StreamDownloadStatus.Completed, 100, 0, item.FinalPath);
+                    SyncTopProgressStrip();
+                }
+                ShowToast("Download finished");
+            }
+
+            if (IsHandleCreated && InvokeRequired)
+            {
+                try { BeginInvoke((Action)Apply); } catch { }
+            }
+            else
+            {
+                Apply();
+            }
+        }
 
         string EffectiveNamePath => IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? CurrentDisplayName : player?.State.Path;
         string EffectiveResumeKey => IsStream ? ResumeStore.StreamKey(CurrentStreamHash, CurrentStreamFileId) : player?.State.Path;
@@ -110,7 +181,8 @@ namespace Blend
             OpenInternal(streamUrl, isStreamLoad: true);
         }
 
-        public void OpenDirectStream(string url, string displayName, bool downloadAndSave = false, long knownSizeBytes = 0, string suggestedFileName = null)
+        public void OpenDirectStream(string url, string displayName, bool downloadAndSave = false, long knownSizeBytes = 0,
+            string suggestedFileName = null, string packFolderName = null)
         {
             if (closing || string.IsNullOrWhiteSpace(url)) return;
             if (!st.Streaming)
@@ -132,7 +204,11 @@ namespace Blend
             if (downloadAndSave)
             {
                 string saveName = !string.IsNullOrWhiteSpace(suggestedFileName) ? suggestedFileName : CurrentDisplayName;
-                StartStreamDownload(url.Trim(), saveName, knownSizeBytes);
+                if (StreamDownloaderFactory != null)
+                    StartStreamDownload(url.Trim(), saveName, knownSizeBytes);
+                else
+                    EnsureDownloadManager().StartDownload(url.Trim(), st.EffectiveStreamDownloadDir, saveName,
+                        DownloadMode.StreamAndDownload, knownSizeBytes, CurrentDisplayName, packFolderName, isP2P: false);
             }
         }
 
@@ -271,7 +347,12 @@ namespace Blend
                     string saveName = !string.IsNullOrWhiteSpace(displayTitleOverride)
                         ? displayTitleOverride.Trim() + (string.IsNullOrWhiteSpace(ext) ? ".mkv" : ext)
                         : (!string.IsNullOrWhiteSpace(pick.FileName) ? pick.FileName : suggestedFileName);
-                    StartStreamDownload(url, saveName, pick.Length);
+                    string packSub = info.VideoFiles.Count > 1 ? info.Title : null;
+                    if (StreamDownloaderFactory != null)
+                        StartStreamDownload(url, saveName, pick.Length);
+                    else
+                        EnsureDownloadManager().StartDownload(url, st.EffectiveStreamDownloadDir, saveName,
+                            DownloadMode.StreamAndDownload, pick.Length, displayName, packSub, isP2P: true);
                 }
 
                 _ = PollStreamBufferingAsync(info.Hash, cts);
@@ -369,7 +450,9 @@ namespace Blend
             return false;
         }
 
-        public void ShowStreamWindow()
+        public void ShowStreamWindow() => ShowStreamWindow(null);
+
+        public void ShowStreamWindow(StreamTab? initialTab)
         {
             if (closing || setupShowing) return;
             if (!st.Streaming)
@@ -377,7 +460,7 @@ namespace Blend
                 ShowToast("Enable torrent streaming in Settings > Streaming first");
                 return;
             }
-            using (var f = new StreamForm(s, st))
+            using (var f = new StreamForm(s, st, downloadManager: EnsureDownloadManager(), thumbCache: thumbCache, initialTab: initialTab))
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;
@@ -385,12 +468,112 @@ namespace Blend
                 f.StreamPickSelected += pick =>
                 {
                     if (pick == null || string.IsNullOrWhiteSpace(pick.Url)) return;
+                    var mode = pick.Mode != DownloadMode.StreamOnly
+                        ? pick.Mode
+                        : (pick.DownloadAndSave ? DownloadMode.StreamAndDownload : DownloadMode.StreamOnly);
+
+                    if (mode == DownloadMode.DownloadOnly)
+                    {
+                        _ = StartBackgroundDownloadAsync(pick);
+                        return;
+                    }
+
+                    bool save = mode == DownloadMode.StreamAndDownload;
                     if (pick.IsDirectHttp)
-                        OpenDirectStream(pick.Url, pick.DisplayTitle, pick.DownloadAndSave, pick.KnownSizeBytes, pick.SuggestedFileName);
+                        OpenDirectStream(pick.Url, pick.DisplayTitle, save, pick.KnownSizeBytes, pick.SuggestedFileName, pick.PackFolderName);
                     else
-                        _ = OpenTorrentAsync(pick.Url, pick.PreferredFileId, pick.DisplayTitle, pick.DownloadAndSave, pick.SuggestedFileName);
+                        _ = OpenTorrentAsync(pick.Url, pick.PreferredFileId, pick.DisplayTitle, save, pick.SuggestedFileName, pick.ForceP2P);
                 };
                 WithDialog(() => f.ShowDialog(this));
+            }
+        }
+
+        async Task StartBackgroundDownloadAsync(StreamPick pick)
+        {
+            if (closing || pick == null || string.IsNullOrWhiteSpace(pick.Url)) return;
+            var mgr = EnsureDownloadManager();
+            string title = !string.IsNullOrWhiteSpace(pick.DisplayTitle) ? pick.DisplayTitle : pick.SuggestedFileName;
+            string saveName = !string.IsNullOrWhiteSpace(pick.SuggestedFileName) ? pick.SuggestedFileName : title;
+
+            if (pick.IsDirectHttp)
+            {
+                mgr.StartDownload(pick.Url.Trim(), st.EffectiveStreamDownloadDir, saveName,
+                    DownloadMode.DownloadOnly, pick.KnownSizeBytes, title, pick.PackFolderName, isP2P: false);
+                ShowToast("Download started");
+                return;
+            }
+
+            if (bgDownloadCts == null || bgDownloadCts.IsCancellationRequested)
+                bgDownloadCts = new CancellationTokenSource();
+            var ct = bgDownloadCts.Token;
+
+            try
+            {
+                if (!pick.ForceP2P && st.HasDebrid && (TorrEngine.IsMagnet(pick.Url) || TorrEngine.IsTorrentFile(pick.Url)))
+                {
+                    ShowToast("Resolving download via " + DebridClient.ProviderDisplayName(st.DebridProvider) + "...");
+                    using (var dc = new DebridClient())
+                    {
+                        var res = await dc.ResolveTorrentAsync(st.DebridProvider, st.DebridApiKey, pick.Url.Trim(), ct);
+                        if (ct.IsCancellationRequested || closing) return;
+                        if (res.IsOk && res.Value != null && res.Value.VideoFiles.Count > 0)
+                        {
+                            var tor = res.Value;
+                            string sub = tor.VideoFiles.Count > 1 ? (!string.IsNullOrWhiteSpace(pick.PackFolderName) ? pick.PackFolderName : tor.Title) : pick.PackFolderName;
+                            var chosen = pick.PreferredFileId.HasValue
+                                ? tor.VideoFiles.FirstOrDefault(x => x.Id == pick.PreferredFileId.Value) ?? tor.VideoFiles[0]
+                                : tor.VideoFiles[0];
+                            var linkRes = await dc.ResolveFileLinkAsync(st.DebridProvider, st.DebridApiKey, tor, chosen, ct);
+                            if (ct.IsCancellationRequested || closing) return;
+                            if (linkRes.IsOk && !string.IsNullOrWhiteSpace(linkRes.Value))
+                            {
+                                mgr.StartDownload(linkRes.Value, st.EffectiveStreamDownloadDir, chosen.FileName,
+                                    DownloadMode.DownloadOnly, chosen.SizeBytes, chosen.FileName, sub, isP2P: false);
+                                ShowToast("Download started");
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                // P2P background download via TorrEngine (without disturbing current playback)
+                if (!tools.TorrServerReady)
+                {
+                    ShowToast("Downloading streaming engine...");
+                    await tools.EnsureTorrServerAsync(_ => { }, ct);
+                }
+                if (ct.IsCancellationRequested || closing) return;
+                if (torrEngine == null) torrEngine = new TorrEngine(tools.TorrServerPath);
+                await torrEngine.EnsureRunningAsync(st.StreamCacheMb, ct);
+                if (ct.IsCancellationRequested || closing) return;
+
+                string linkToOpen = TorrEngine.IsMagnet(pick.Url)
+                    ? NyaaClient.AppendTrackersToMagnet(pick.Url.Trim(), st.StreamTrackers)
+                    : pick.Url.Trim();
+                TorrInfo info = TorrEngine.IsTorrentFile(pick.Url)
+                    ? await torrEngine.AddTorrentFileAsync(pick.Url.Trim().Trim('"'), ct)
+                    : await torrEngine.AddMagnetOrUrlAsync(linkToOpen, ct);
+                if (ct.IsCancellationRequested || closing) return;
+
+                if (info == null || info.VideoFiles.Count == 0)
+                {
+                    ShowToast("No downloadable video files found");
+                    return;
+                }
+
+                TorrFile file = pick.PreferredFileId.HasValue
+                    ? info.VideoFiles.FirstOrDefault(f => f.Id == pick.PreferredFileId.Value) ?? info.VideoFiles[0]
+                    : info.VideoFiles[0];
+                string url = torrEngine.GetStreamUrl(info.Hash, file.Id, file.FileName);
+                string packSub = info.VideoFiles.Count > 1 ? (!string.IsNullOrWhiteSpace(pick.PackFolderName) ? pick.PackFolderName : info.Title) : pick.PackFolderName;
+                mgr.StartDownload(url, st.EffectiveStreamDownloadDir, file.FileName,
+                    DownloadMode.DownloadOnly, file.Length, file.FileName, packSub, isP2P: true);
+                ShowToast("Download started");
+            }
+            catch (OperationCanceledException) { }
+            catch
+            {
+                if (!closing) ShowToast("Could not start download");
             }
         }
 
@@ -451,10 +634,16 @@ namespace Blend
 
         public void CancelStreamDownloadOnly()
         {
-            if (streamDownloader == null) return;
-            var dl = streamDownloader;
-            streamDownloader = null;
-            Log.Safe(() => dl.Cancel());
+            if (streamDownloader != null)
+            {
+                var dl = streamDownloader;
+                streamDownloader = null;
+                Log.Safe(() => dl.Cancel());
+            }
+            if (downloadManager != null && downloadManager.ActiveCount > 0)
+            {
+                Log.Safe(() => downloadManager.CancelAllAndWait(400));
+            }
             top?.ClearDownloadState();
             SyncTopProgressStrip();
             ShowToast("Download cancelled (keeps playing)");
@@ -508,7 +697,9 @@ namespace Blend
                 var screenClient = RectangleToScreen(ClientRectangle);
                 var stripRect = new Rectangle(screenClient.X, screenClient.Y, screenClient.Width, Math.Max(2, S(2)));
                 if (topProgressWin.Bounds != stripRect) topProgressWin.Bounds = stripRect;
-                topProgressWin.SetProgress(streamDownloader?.Percent ?? 0);
+                topProgressWin.SetProgress(downloadManager != null && downloadManager.ActiveCount > 0
+                    ? downloadManager.GetAggregateSummary().Percent
+                    : (streamDownloader?.Percent ?? 0));
                 topProgressWin.SetShown(this, true);
             }
             else if (topProgressWin != null && !topProgressWin.IsDisposed)
@@ -520,7 +711,10 @@ namespace Blend
         bool ConfirmCloseWithActiveDownload()
         {
             if (forceExitFromCommand || !IsStreamDownloadActive) return true;
-            int pct = (int)Math.Round(Math.Max(0, Math.Min(100, streamDownloader?.Percent ?? 0)));
+            double pctVal = downloadManager != null && downloadManager.ActiveCount > 0
+                ? downloadManager.GetAggregateSummary().Percent
+                : (streamDownloader?.Percent ?? 0);
+            int pct = (int)Math.Round(Math.Max(0, Math.Min(100, pctVal)));
             string msg = "Download still in progress (" + pct.ToString(CultureInfo.InvariantCulture) + "%). Close Blend and cancel it?";
             DialogResult res = WithDialog(() =>
                 BlendDialog.ShowConfirm(this, msg, "Blend", "Close & Cancel", "Cancel", confirmIsPrimary: false, scale: s));
@@ -545,8 +739,16 @@ namespace Blend
         void DisposeStreaming()
         {
             CancelAndDispose(ref streamCts);
+            CancelAndDispose(ref bgDownloadCts);
             streamToast?.Dismiss();
             CancelAndClearStreamDownload(waitForCleanup: true);
+            if (downloadManager != null)
+            {
+                downloadManager.Changed -= OnDownloadManagerChanged;
+                downloadManager.Completed -= OnDownloadManagerCompleted;
+                Log.Safe(() => downloadManager.Dispose());
+                downloadManager = null;
+            }
             Log.Safe(() => topProgressWin?.Dispose());
             topProgressWin = null;
             Log.Safe(() => torrEngine?.Dispose());

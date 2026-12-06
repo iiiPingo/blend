@@ -285,8 +285,8 @@ namespace Blend
                             "Streams .torrent files and magnet links locally in RAM with no leftover files. Direct P2P shares your IP with peers."),
                         Pick("streamcache", "RAM cache size", () => Settings.FormatStreamCache(st.StreamCacheMb),
                             "Held in RAM while streaming and freed immediately when you close the video."),
-                        Folder("streamdownloaddir", "Stream download folder", () => st.EffectiveStreamDownloadDir,
-                            "Where Download & Stream saves video files."),
+                        Folder("streamdownloaddir", "Downloads folder", () => st.EffectiveStreamDownloadDir,
+                            "Where Stream & download and Download save video files."),
                         Note(() => IsTorrReady()
                             ? "Streaming engine: Ready (downloaded in Blend's tools folder; runs locally in RAM only when streaming)."
                             : "Streaming engine: Not downloaded (downloaded automatically on first use when streaming is enabled).", "streamstatus"),
@@ -572,7 +572,7 @@ namespace Blend
             ["fm:add"] = "fix matches folder anime identify",
             ["streaming"] = "torrent stream streaming rss feed search magnet stremio p2p experimental movies series debrid addon",
             ["streamcache"] = "torrent stream streaming cache ram memory buffer stremio",
-            ["streamdownloaddir"] = "download save folder directory path stream streaming torrent",
+            ["streamdownloaddir"] = "download downloads save folder directory path stream streaming torrent",
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
             ["rss:name"] = "torrent stream streaming rss feed name source search magnet",
             ["rss:url"] = "torrent stream streaming rss feed url source search magnet",

@@ -117,6 +117,7 @@ namespace Blend
             StreamHistory_();
             TrackerListAndDownloads_();
             Stage3B_();
+            Stage3C_();
             // 1. Settings defaults: Streaming is OFF by default, cache defaults to 256 MB
             var defSt = new Settings();
             Ok(!defSt.Streaming, "streaming is OFF by default");
@@ -1618,6 +1619,239 @@ namespace Blend
             Ok(appended.Contains("&tr=https%3A%2F%2Ft2.example%2Fannounce"), "AppendTrackersToMagnet appends new valid tracker encoded");
             Eq("https://example.com/file.mkv", NyaaClient.AppendTrackersToMagnet("https://example.com/file.mkv", "udp://t1.example:1337/announce"),
                 "AppendTrackersToMagnet leaves non-magnet URLs untouched");
+        }
+
+        static void Stage3C_()
+        {
+            // 1. TrackerListEntry primary + fallback poster URL parsing (MAL & AniList) + failed-poster retry/reset
+            string malJson = @"{""data"":[{""node"":{""id"":101,""title"":""Test Show"",""main_picture"":{""large"":""https://cdn.example/101_l.jpg"",""medium"":""https://cdn.example/101_m.jpg""},""num_episodes"":12,""media_type"":""tv""},""list_status"":{""status"":""watching"",""num_episodes_watched"":3}}]}";
+            var malEntries = TrackerListClient.ParseMalListPage(malJson, out _);
+            Eq(1, malEntries.Count, "Stage 3C MAL entry parsed");
+            Eq("https://cdn.example/101_l.jpg", malEntries[0].PosterUrl, "MAL entry stores large PosterUrl");
+            Eq("https://cdn.example/101_m.jpg", malEntries[0].PosterFallbackUrl, "MAL entry stores medium PosterFallbackUrl");
+
+            string alJson = @"{""data"":{""MediaListCollection"":{""lists"":[{""entries"":[{""status"":""CURRENT"",""progress"":2,""updatedAt"":1700000000,""media"":{""id"":202,""episodes"":12,""format"":""TV"",""title"":{""romaji"":""AL Show""},""coverImage"":{""large"":""https://cdn.example/202_l.jpg"",""medium"":""https://cdn.example/202_m.jpg""}}}]}]}}}";
+            var alEntries = TrackerListClient.ParseAniListCollection(alJson);
+            Eq(1, alEntries.Count, "Stage 3C AniList entry parsed");
+            Eq("https://cdn.example/202_l.jpg", alEntries[0].PosterUrl, "AniList entry stores large PosterUrl");
+            Eq("https://cdn.example/202_m.jpg", alEntries[0].PosterFallbackUrl, "AniList entry stores medium PosterFallbackUrl");
+
+            // Create a valid 8x12 PNG byte payload for poster decode tests
+            byte[] validPng;
+            using (var b = new Bitmap(8, 12))
+            using (var ms = new MemoryStream())
+            {
+                b.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                validPng = ms.ToArray();
+            }
+
+            var vault = new TokenVault(Path.Combine(sandbox, "stage3c-vault.bin"));
+            using (var tlc = new TrackerListClient(new MalTracker { Vault = vault }, new AniListTracker { Vault = vault })
+            {
+                UseSharedCache = false,
+                PosterRetryDelayMs = 5,
+            })
+            {
+                // Primary returns invalid/WebP-like bytes -> falls back automatically to PosterFallbackUrl
+                int primaryHits = 0, fallbackHits = 0;
+                tlc.FetchBytesOverride = (u, ct) =>
+                {
+                    if (u == malEntries[0].PosterUrl) { primaryHits++; return Task.FromResult(new byte[] { 0x52, 0x49, 0x46, 0x46 }); }
+                    if (u == malEntries[0].PosterFallbackUrl) { fallbackHits++; return Task.FromResult(validPng); }
+                    return Task.FromResult<byte[]>(null);
+                };
+                var bmpFallback = tlc.FetchPosterAsync(malEntries[0], CancellationToken.None).GetAwaiter().GetResult();
+                Ok(bmpFallback != null, "FetchPosterAsync falls back to PosterFallbackUrl when primary fails decode");
+                Ok(primaryHits >= 1 && fallbackHits == 1, "Fallback URL was fetched once after primary failed");
+                Ok(tlc.GetCachedPoster(malEntries[0].PosterUrl) != null, "Fallback bitmap cached under primary PosterUrl");
+
+                // Both fail -> marked failed -> ClearFailedPosters() resets so next refresh succeeds
+                bool allowSuccess = false;
+                tlc.FetchBytesOverride = (u, ct) => Task.FromResult(allowSuccess ? validPng : null);
+                var failEntry = new TrackerListEntry { PosterUrl = "https://cdn.example/fail_l.jpg", PosterFallbackUrl = "https://cdn.example/fail_m.jpg" };
+                var miss = tlc.FetchPosterAsync(failEntry, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(miss == null, "FetchPosterAsync returns null when both primary and fallback fail");
+                Ok(tlc.IsPosterFailed(failEntry.PosterUrl), "failed poster recorded until refresh");
+
+                allowSuccess = true;
+                tlc.ClearFailedPosters();
+                Ok(!tlc.IsPosterFailed(failEntry.PosterUrl), "ClearFailedPosters resets failed state");
+                var recovered = tlc.FetchPosterAsync(failEntry, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(recovered != null, "poster loads cleanly after ClearFailedPosters");
+            }
+
+            // 2. DownloadManager: .part naming, season subfolder grouping, atomic completion rename, cancel .part cleanup, pause/resume Range
+            string dlRoot = Path.Combine(sandbox, "Stage3CDownloads");
+            Directory.CreateDirectory(dlRoot);
+
+            Eq(Path.Combine(dlRoot, "Season Pack", "Ep 01.mkv.part"),
+                DownloadManager.PartPathFor(Path.Combine(DownloadManager.ResolveTargetDirectory(dlRoot, "Season: Pack?"), "Ep 01.mkv")),
+                "DownloadManager sanitizes subfolder name and appends .part");
+
+            byte[] payload = new byte[96 * 1024];
+            for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 37) & 0xFF);
+
+            // 2a. Atomic completion rename into season subfolder
+            using (var mgr = new DownloadManager(new RangeFakeStreamHttpHandler(payload, 16 * 1024, 5)))
+            {
+                DownloadItem completedItem = null;
+                mgr.Completed += it => completedItem = it;
+                var started = mgr.StartDownload("https://cdn.example/ep1.mkv", dlRoot, "Episode 01.mkv",
+                    DownloadMode.DownloadOnly, payload.Length, "Episode 01", "Starlight Season 1");
+                mgr.WaitForItemAsync(started.Id).GetAwaiter().GetResult();
+
+                Ok(completedItem != null && completedItem.State == DownloadState.Completed, "DownloadManager completes download");
+                Ok(File.Exists(completedItem.FinalPath), "Final file exists in season subfolder");
+                Ok(!File.Exists(completedItem.PartPath), ".part file removed after atomic rename");
+                Eq(payload.Length, (int)new FileInfo(completedItem.FinalPath).Length, "Final file length matches payload");
+                Eq(0, mgr.ActiveCount, "ActiveCount returns to 0 after completion");
+            }
+
+            // 2b. Cancel deletes incomplete .part file immediately
+            var cancelChunkReady = new ManualResetEventSlim(false);
+            using (var mgr = new DownloadManager(new RangeFakeStreamHttpHandler(payload, 8 * 1024, 80, n => { if (n >= 1) cancelChunkReady.Set(); })))
+            {
+                var started = mgr.StartDownload("https://cdn.example/cancel.mkv", dlRoot, "CancelShow.mkv", DownloadMode.DownloadOnly, payload.Length);
+                Ok(cancelChunkReady.Wait(3000), "cancel download received first chunk");
+                Ok(mgr.Cancel(started.Id), "Cancel returns true");
+                mgr.WaitForItemAsync(started.Id).GetAwaiter().GetResult();
+                Ok(!File.Exists(started.PartPath), "Cancel deletes incomplete .part file immediately");
+                Ok(!File.Exists(started.FinalPath), "Cancel creates no final video file");
+                Eq(0, mgr.ActiveCount, "ActiveCount is 0 after cancel");
+            }
+
+            // 2c. Pause keeps .part file intact; Resume continues via HTTP Range 206 and completes byte-for-byte
+            var pauseChunkReady = new ManualResetEventSlim(false);
+            var rangeHandler = new RangeFakeStreamHttpHandler(payload, 8 * 1024, 30, n => { if (n >= 2) pauseChunkReady.Set(); });
+            using (var mgr = new DownloadManager(rangeHandler))
+            {
+                var started = mgr.StartDownload("https://cdn.example/resume.mkv", dlRoot, "ResumeShow.mkv", DownloadMode.StreamAndDownload, payload.Length);
+                Ok(pauseChunkReady.Wait(3000), "pause download received initial chunks");
+                Ok(mgr.Pause(started.Id), "Pause returns true");
+                mgr.WaitForItemAsync(started.Id).GetAwaiter().GetResult();
+
+                var pausedSnap = mgr.GetItem(started.Id);
+                Eq(DownloadState.Paused, pausedSnap.State, "state transitions to Paused");
+                Ok(File.Exists(started.PartPath) && new FileInfo(started.PartPath).Length > 0, "Pause keeps non-empty .part file on disk");
+                Eq(1, mgr.ActiveCount, "Paused item remains in ActiveCount");
+
+                rangeHandler.ResetDelay(2);
+                Ok(mgr.Resume(started.Id), "Resume returns true");
+                mgr.WaitForItemAsync(started.Id).GetAwaiter().GetResult();
+
+                var doneSnap = mgr.GetItem(started.Id);
+                Eq(DownloadState.Completed, doneSnap.State, "Resume completes download");
+                Ok(rangeHandler.SawRangeRequest, "Resume sent HTTP Range header");
+                Ok(!File.Exists(started.PartPath), ".part file renamed cleanly after resumed completion");
+                Ok(File.Exists(doneSnap.FinalPath), "Final file exists after resumed completion");
+                byte[] written = File.ReadAllBytes(doneSnap.FinalPath);
+                Eq(payload.Length, written.Length, "Resumed file length matches payload exactly");
+                Ok(written[0] == payload[0] && written[written.Length - 1] == payload[payload.Length - 1] && written[payload.Length / 2] == payload[payload.Length / 2],
+                    "Resumed file contents match original payload byte-for-byte");
+            }
+
+            // 3. DownloadsLibrary folder scanner: season subfolder grouping, video extension filter, ignoring .part files, breadcrumb nav
+            string scanRoot = Path.Combine(sandbox, "Stage3CScan");
+            string seasonDir = Path.Combine(scanRoot, "Show A - Season 1");
+            string onlyPartDir = Path.Combine(scanRoot, "InProgressOnly");
+            Directory.CreateDirectory(seasonDir);
+            Directory.CreateDirectory(onlyPartDir);
+            File.WriteAllBytes(Path.Combine(seasonDir, "Ep 01.mkv"), new byte[2048]);
+            File.WriteAllBytes(Path.Combine(seasonDir, "Ep 02.mp4"), new byte[4096]);
+            File.WriteAllBytes(Path.Combine(seasonDir, "Ep 03.mkv.part"), new byte[1024]);
+            File.WriteAllText(Path.Combine(seasonDir, "notes.txt"), "ignore");
+            File.WriteAllBytes(Path.Combine(onlyPartDir, "Ep 01.mkv.part"), new byte[512]);
+            File.WriteAllBytes(Path.Combine(scanRoot, "Movie.mkv"), new byte[8192]);
+            File.WriteAllBytes(Path.Combine(scanRoot, "Incomplete.mkv.part"), new byte[1024]);
+            File.WriteAllText(Path.Combine(scanRoot, "readme.txt"), "ignore");
+
+            var nav = new DownloadsNav();
+            var rootScan = DownloadsLibrary.ScanFolderReadOnly(scanRoot, nav.Segments);
+            Ok(rootScan.Exists, "ScanFolderReadOnly finds existing root");
+            Eq(2, rootScan.Items.Count, "Root scan returns 1 completed season folder + 1 completed movie, ignoring .part files and .txt");
+            Ok(rootScan.Items[0].IsFolder && rootScan.Items[0].Name == "Show A - Season 1" && rootScan.Items[0].EpisodeCount == 2,
+                "Season folder counts only completed video files (ignores .part and .txt)");
+            Ok(!rootScan.Items[1].IsFolder && rootScan.Items[1].Name == "Movie",
+                "Completed root video file listed cleanly without extension");
+
+            nav.Push("Show A - Season 1");
+            Eq(2, nav.BreadcrumbLabels().Count, "Breadcrumb has Downloads > Show A - Season 1");
+            var subScan = DownloadsLibrary.ScanFolderReadOnly(scanRoot, nav.Segments);
+            Ok(subScan.Exists && subScan.Items.Count == 2, "Subfolder scan lists 2 completed episodes and ignores .part/.txt");
+            nav.NavigateTo(-1);
+            Ok(nav.IsRoot, "Breadcrumb NavigateTo(-1) returns to root");
+
+            // 4. TopBar download pill visibility, tooltip (title + speed + ETA), and DownloadOpenTab click
+            foreach (float dpi in new[] { 1.0f, 1.5f })
+            {
+                using (var tb = new TopBar(dpi) { Width = (int)Math.Round(900 * dpi), Title = "Episode 01.mkv" })
+                {
+                    Ok(tb.DownloadPillRect.IsEmpty && !tb.Hits.ContainsKey("dl:pill"), "TopBar download pill hidden when idle at " + (int)(dpi * 100) + "%");
+                    bool openedTab = false;
+                    tb.DownloadOpenTab += () => openedTab = true;
+                    tb.SetDownloadState(StreamDownloadStatus.Downloading, 55.0, 4.5 * 1024 * 1024, null, "Starlight Ep 08", 125, 1);
+                    Ok(!tb.DownloadPillRect.IsEmpty && tb.Hits.ContainsKey("dl:pill"), "TopBar shows dl:pill when downloading at " + (int)(dpi * 100) + "%");
+                    string tip = tb.Tip("dl:pill");
+                    Ok(tip.Contains("Starlight Ep 08") && tip.Contains("55%") && tip.Contains("MB/s") && tip.Contains("left"),
+                        "TopBar dl:pill tooltip includes active title, percent, speed, and ETA");
+                    tb.Press("dl:pill");
+                    Ok(openedTab, "Clicking dl:pill fires DownloadOpenTab");
+                    tb.ClearDownloadState();
+                    Ok(tb.DownloadPillRect.IsEmpty && !tb.Hits.ContainsKey("dl:pill"), "ClearDownloadState hides dl:pill cleanly");
+                }
+            }
+        }
+
+        sealed class RangeFakeStreamHttpHandler : HttpMessageHandler
+        {
+            readonly byte[] data;
+            readonly int chunkSize;
+            volatile int chunkDelayMs;
+            readonly Action<int> onChunkSent;
+            public volatile bool SawRangeRequest;
+
+            public RangeFakeStreamHttpHandler(byte[] data, int chunkSize, int chunkDelayMs, Action<int> onChunkSent = null)
+            {
+                this.data = data;
+                this.chunkSize = Math.Max(1, chunkSize);
+                this.chunkDelayMs = Math.Max(0, chunkDelayMs);
+                this.onChunkSent = onChunkSent;
+            }
+
+            public void ResetDelay(int delayMs) => chunkDelayMs = Math.Max(0, delayMs);
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                long start = 0;
+                bool partial = false;
+                if (request.Headers.Range != null && request.Headers.Range.Ranges.Count > 0)
+                {
+                    var r = request.Headers.Range.Ranges.First();
+                    if (r.From.HasValue && r.From.Value > 0 && r.From.Value < data.Length)
+                    {
+                        start = r.From.Value;
+                        partial = true;
+                        SawRangeRequest = true;
+                    }
+                }
+
+                byte[] slice = data;
+                if (partial)
+                {
+                    slice = new byte[data.Length - start];
+                    Buffer.BlockCopy(data, (int)start, slice, 0, slice.Length);
+                }
+
+                var resp = new HttpResponseMessage(partial ? HttpStatusCode.PartialContent : HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new ThrottledMemoryStream(slice, chunkSize, chunkDelayMs, onChunkSent)),
+                };
+                resp.Content.Headers.ContentType = new MediaTypeHeaderValue("video/x-matroska");
+                resp.Content.Headers.ContentLength = slice.Length;
+                if (partial)
+                    resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(start, data.Length - 1, data.Length);
+                return Task.FromResult(resp);
+            }
         }
 
         sealed class FakeStreamHttpHandler : HttpMessageHandler

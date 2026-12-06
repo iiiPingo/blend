@@ -1329,6 +1329,7 @@ namespace Blend
             top.PinMenu += OpenPinMenu;
             top.DownloadCancel += CancelStreamDownloadOnly;
             top.DownloadOpenFolder += OpenSavedStreamInExplorer;
+            top.DownloadOpenTab += () => ShowStreamWindow(StreamTab.Downloads);
             top.CastScreen += OpenCastFlyout;
             top.OpenSettings += ShowSettings;
             top.EditVideo += ToggleEditMode;
