@@ -116,6 +116,7 @@ namespace Blend
         {
             StreamHistory_();
             TrackerListAndDownloads_();
+            Stage3B_();
             // 1. Settings defaults: Streaming is OFF by default, cache defaults to 256 MB
             var defSt = new Settings();
             Ok(!defSt.Streaming, "streaming is OFF by default");
@@ -1009,11 +1010,11 @@ namespace Blend
                 Eq(5120, sSet.StreamCacheMb, "picking 5 GB in dropdown updates StreamCacheMb to 5120");
                 sf.Press("streaming:remove");
                 Ok(!ready, "Remove engine button invokes removal callback");
-                foreach (var kw in new[] { "torrent", "stream", "rss", "feed", "magnet", "stremio", "cache", "addon", "torrentio", "movies", "series", "debrid" })
+                foreach (var kw in new[] { "torrent", "stream", "rss", "feed", "magnet", "stremio", "cache", "cached", "addon", "movies", "series", "debrid", "torbox", "real-debrid", "hide anime" })
                 {
                     sf.SearchQuery = kw;
                     Pump(20);
-                    Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("nyaaurl") || sf.Hits.ContainsKey("streamcache") || sf.Hits.ContainsKey("stremio:url") || sf.Hits.ContainsKey("stremio:add"),
+                    Ok(sf.Hits.ContainsKey("streaming") || sf.Hits.ContainsKey("rss:url") || sf.Hits.ContainsKey("streamcache") || sf.Hits.ContainsKey("stremio:url") || sf.Hits.ContainsKey("stremio:add") || sf.Hits.ContainsKey("debridprovider:none") || sf.Hits.ContainsKey("hideanimeinmovies"),
                         "Settings search finds streaming setting for keyword: " + kw);
                 }
 
@@ -1062,51 +1063,45 @@ namespace Blend
                             key + " input box (" + tb + ") sits inside its field (" + hit + ") " + when + " at " + dpi + "x");
                     }
 
-                    // Focus first input in Search source card
+                    // Focus first input in RSS feeds card
                     sfIn.ScrollTo((int)Math.Round(180 * dpi));
                     Pump(20);
-                    sfIn.Press("nyaaurl");
+                    sfIn.Press("rss:url");
                     Pump(20);
-                    AssertInside("nyaaurl", "when focused");
+                    AssertInside("rss:url", "when focused");
                     sfIn.SetActiveInputTextForTest("https://feed.example/rss?q={query}");
+                    sfIn.Press("rss:save");
+                    Pump(20);
+                    Eq("https://feed.example/rss?q={query}", stIn.EffectiveNyaaUrl, "adding RSS feed saves URL at " + dpi + "x");
 
-                    // Switching directly to second input in the same card commits the first and aligns the second
+                    // Focus multiline Extra trackers input
                     sfIn.Press("streamtrackers");
                     Pump(20);
-                    Eq("https://feed.example/rss?q={query}", stIn.NyaaUrl, "switching to Extra trackers commits RSS URL at " + dpi + "x");
                     AssertInside("streamtrackers", "when focused");
 
                     // Scrolling while focused keeps the TextBox locked inside its field
-                    sfIn.ScrollTo((int)Math.Round(240 * dpi));
+                    int baseScroll = Math.Max(0, sfIn.ContentHeight - sfIn.ClientSize.Height - (int)Math.Round(240 * dpi));
+                    sfIn.ScrollTo(baseScroll + (int)Math.Round(30 * dpi));
                     Pump(20);
                     AssertInside("streamtrackers", "after scrolling down");
 
-                    sfIn.ScrollTo((int)Math.Round(160 * dpi));
+                    sfIn.ScrollTo(baseScroll);
                     Pump(20);
                     AssertInside("streamtrackers", "after scrolling up");
 
-                    // Editing and committing saves StreamTrackers
-                    sfIn.SetActiveInputTextForTest("  udp://example.invalid:1337/announce https://example.invalid/announce  ");
+                    // Editing and committing saves normalized StreamTrackers
+                    sfIn.SetActiveInputTextForTest("  udp://example.invalid:1337/announce\nhttps://example.invalid/announce  ");
                     sfIn.CommitInputForTest();
-                    Eq("udp://example.invalid:1337/announce https://example.invalid/announce", stIn.StreamTrackers, "Extra trackers saves trimmed value at " + dpi + "x");
+                    Eq("udp://example.invalid:1337/announce\nhttps://example.invalid/announce", stIn.StreamTrackers, "Extra trackers saves normalized multiline value at " + dpi + "x");
                     Ok(savedCount >= 2, "Applied callback ran when inputs committed at " + dpi + "x");
 
-                    // Third input (Stremio addons) also aligns inside its field when scrolled into view
+                    // Third input (Movies & Series addon URL) also aligns inside its field when scrolled into view
                     sfIn.ScrollTo(sfIn.ContentHeight);
                     Pump(20);
                     sfIn.Press("stremio:url");
                     Pump(20);
                     AssertInside("stremio:url", "when focused at bottom");
                     sfIn.CommitInputForTest();
-
-                    // Extra trackers hint fits on one line without ellipsis at this DPI
-                    int labelWidth = sfIn.Hits["streamtrackers"].Width;
-                    using (var smallFont = Theme.Ui(8.75f, dpi))
-                    {
-                        int hintW = TextRenderer.MeasureText("Space-separated tracker URLs added to search magnets.", smallFont, Size.Empty,
-                            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-                        Ok(hintW <= labelWidth, "Extra trackers hint (" + hintW + "px) fits inside field width (" + labelWidth + "px) at " + dpi + "x");
-                    }
                 }
             }
 
@@ -1464,6 +1459,165 @@ namespace Blend
             Ok(nav.IsRoot && nav.BreadcrumbLabels().Count == 1, "NavigateTo(-1) returns to Downloads root");
             nav.Push("..");
             Ok(nav.IsRoot, "DownloadsNav ignores traversal segments");
+        }
+
+        static void Stage3B_()
+        {
+            // 1. Multi-RSS serialization/deserialization, single-URL migration, and parallel merge/dedup
+            var def = new Settings();
+            Eq(0, def.RssFeeds.Count, "RssFeeds starts blank by default");
+            Eq(0, def.EffectiveRssFeeds().Count, "EffectiveRssFeeds starts empty by default");
+            Eq("", def.StreamTrackers, "StreamTrackers starts blank by default");
+            Eq("none", def.DebridProvider, "DebridProvider defaults to none");
+            Eq("", def.DebridApiKey, "DebridApiKey starts blank by default");
+            Ok(!def.HasDebrid, "HasDebrid is false by default");
+            Ok(def.HideAnimeInMovies, "HideAnimeInMovies defaults to true");
+
+            string migFile = Path.Combine(sandbox, "rss-migrate.ini");
+            File.WriteAllText(migFile, "streaming=1\nnyaaurl=https://legacy.example/rss?q={query}\n");
+            var migrated = Settings.Load(migFile);
+            Eq(1, migrated.RssFeeds.Count, "legacy single nyaaurl migrates into first RssFeeds entry");
+            Ok(migrated.RssFeeds[0].Enabled && migrated.RssFeeds[0].Url == "https://legacy.example/rss?q={query}", "migrated feed is enabled with exact URL");
+            Eq("legacy.example", migrated.RssFeeds[0].Name, "migrated feed defaults name to host");
+
+            string multiFile = Path.Combine(sandbox, "rss-multi.ini");
+            var multiSt = new Settings
+            {
+                Streaming = true,
+                HideAnimeInMovies = false,
+                DebridProvider = "torbox",
+                DebridApiKey = "tb_test_key_123",
+                StreamTrackers = "udp://tracker1.example:1337/announce\nhttps://tracker2.example/announce",
+                RssFeeds = new List<RssFeedSource>
+                {
+                    new RssFeedSource { Name = "Feed One; Main", Url = "https://feed1.example/rss?q={query}", Enabled = true },
+                    new RssFeedSource { Name = "Feed Two | Alt", Url = "https://feed2.example/rss?q={query}", Enabled = false },
+                    new RssFeedSource { Name = "Duplicate", Url = "https://feed1.example/rss?q={query}", Enabled = true },
+                },
+            };
+            multiSt.Save(multiFile);
+            var multiBack = Settings.Load(multiFile);
+            Eq(2, multiBack.RssFeeds.Count, "multi-RSS round-trips and deduplicates by URL");
+            Ok(multiBack.RssFeeds[0].Name == "Feed One; Main" && multiBack.RssFeeds[0].Enabled, "special chars in feed name survive round-trip");
+            Ok(multiBack.RssFeeds[1].Name == "Feed Two | Alt" && !multiBack.RssFeeds[1].Enabled, "disabled state survives round-trip");
+            Eq(1, multiBack.EffectiveRssFeeds().Count, "EffectiveRssFeeds returns only enabled feeds");
+            Ok(!multiBack.HideAnimeInMovies, "HideAnimeInMovies=false round-trips through settings.ini");
+            Eq("torbox", multiBack.DebridProvider, "DebridProvider round-trips");
+            Eq("tb_test_key_123", multiBack.DebridApiKey, "DebridApiKey round-trips");
+            Ok(multiBack.HasDebrid, "HasDebrid is true when provider + key set");
+
+            // Parallel multi-RSS fetch + dedup by infohash (keeps higher seeders)
+            using (var nc = new NyaaClient())
+            {
+                nc.FetchOverride = (url, ct) =>
+                {
+                    if (url.StartsWith("https://feed1.example/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Task.FromResult(@"<?xml version=""1.0""?><rss version=""2.0"" xmlns:ext=""https://feed1.example/ns""><channel>
+                            <item><title>[GroupA] Show - 01 (1080p).mkv</title><link>https://feed1.example/1.torrent</link><ext:seeders>40</ext:seeders><ext:infoHash>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</ext:infoHash></item>
+                            <item><title>[GroupB] Show - 02 (1080p).mkv</title><link>https://feed1.example/2.torrent</link><ext:seeders>15</ext:seeders><ext:infoHash>bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</ext:infoHash></item>
+                        </channel></rss>");
+                    }
+                    return Task.FromResult(@"<?xml version=""1.0""?><rss version=""2.0"" xmlns:ext=""https://feed2.example/ns""><channel>
+                        <item><title>[GroupA] Show - 01 (1080p).mkv</title><link>https://feed2.example/1.torrent</link><ext:seeders>120</ext:seeders><ext:infoHash>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</ext:infoHash><ext:size>1.2 GiB</ext:size></item>
+                        <item><title>[GroupC] Show - 03 (1080p).mkv</title><link>https://feed2.example/3.torrent</link><ext:seeders>80</ext:seeders><ext:infoHash>cccccccccccccccccccccccccccccccccccccccc</ext:infoHash></item>
+                    </channel></rss>");
+                };
+                var feeds = new[]
+                {
+                    new RssFeedSource { Name = "One", Url = "https://feed1.example/?q={query}", Enabled = true },
+                    new RssFeedSource { Name = "Two", Url = "https://feed2.example/?q={query}", Enabled = true },
+                };
+                var merged = nc.SearchManyAsync(feeds, "Show", NyaaCategory.AnimeEnglish, false, CancellationToken.None).GetAwaiter().GetResult();
+                Eq(3, merged.Count, "SearchManyAsync merges parallel feeds and deduplicates by infohash");
+                var ep1 = merged.First(x => x.InfoHash.Equals("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", StringComparison.OrdinalIgnoreCase));
+                Eq(120, ep1.Seeders, "dedup keeps the higher seeder count across feeds");
+                Eq("1.2 GiB", ep1.SizeText, "dedup preserves size metadata");
+            }
+
+            // 2. HideAnimeInMovies toggle on StremioClient.SearchCatalogAsync
+            using (var sc = new StremioClient())
+            {
+                sc.FetchOverride = (url, ct) =>
+                {
+                    if (url.Contains("/catalog/series/"))
+                    {
+                        return Task.FromResult(@"{""metas"":[
+                            {""id"":""tt9001"",""type"":""series"",""name"":""Frieren"",""genres"":[""Animation"",""Fantasy""],""country"":""Japan""},
+                            {""id"":""tt9002"",""type"":""series"",""name"":""Severance"",""genres"":[""Drama""],""country"":""United States""}
+                        ]}");
+                    }
+                    return Task.FromResult(@"{""metas"":[]}");
+                };
+                var hidden = sc.SearchCatalogAsync("test", CancellationToken.None, hideAnime: true).GetAwaiter().GetResult();
+                Eq(1, hidden.Count, "hideAnime=true excludes Japanese animation");
+                var shown = sc.SearchCatalogAsync("test", CancellationToken.None, hideAnime: false).GetAwaiter().GetResult();
+                Eq(2, shown.Count, "hideAnime=false allows anime in Movies & Series results");
+            }
+
+            // 3. DebridClient JSON parsing + error/timeout handling (TorBox + Real-Debrid)
+            var tbCachedObj = DebridClient.ParseTorBoxCheckCached(@"{""success"":true,""data"":{""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"":{""name"":""Ep1""},""bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"":false}}");
+            Ok(tbCachedObj.Contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") && !tbCachedObj.Contains("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+                "ParseTorBoxCheckCached parses object map format");
+            var tbCachedArr = DebridClient.ParseTorBoxCheckCached(@"{""success"":true,""data"":[{""hash"":""CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC""}]}");
+            Ok(tbCachedArr.Contains("cccccccccccccccccccccccccccccccccccccccc"), "ParseTorBoxCheckCached parses array format");
+
+            var tbCreate = DebridClient.ParseTorBoxCreateTorrent(@"{""success"":true,""data"":{""torrent_id"":42,""hash"":""aaaa""}}", 200);
+            Ok(tbCreate.IsOk && tbCreate.Value.TorrentId == 42, "ParseTorBoxCreateTorrent reads torrent_id");
+            var tbLimit = DebridClient.ParseTorBoxCreateTorrent(@"{""success"":false,""error"":""ACTIVE_LIMIT"",""detail"":""Active torrent limit reached""}", 400);
+            Eq(DebridStatus.QuotaExceeded, tbLimit.Status, "ParseTorBoxCreateTorrent maps quota limit");
+
+            var tbInfo = DebridClient.ParseTorBoxTorrentInfo(@"{""success"":true,""data"":{""id"":42,""hash"":""aaaa"",""name"":""Pack"",""download_present"":true,""files"":[{""id"":0,""name"":""Pack/Readme.txt"",""size"":100},{""id"":2,""name"":""Pack/Ep 10.mkv"",""size"":1500000},{""id"":1,""name"":""Pack/Ep 02.mkv"",""size"":1400000}]}}", 42);
+            Ok(tbInfo.IsOk && tbInfo.Value.IsCached && tbInfo.Value.VideoFiles.Count == 2, "ParseTorBoxTorrentInfo filters videos and detects cached");
+            Eq("Ep 02.mkv", tbInfo.Value.VideoFiles[0].FileName, "ParseTorBoxTorrentInfo sorts episodes naturally");
+
+            var tbDl = DebridClient.ParseTorBoxRequestDl(@"{""success"":true,""data"":""https://cdn.example/video.mkv""}", 200);
+            Ok(tbDl.IsOk && tbDl.Value == "https://cdn.example/video.mkv", "ParseTorBoxRequestDl extracts HTTPS URL");
+
+            var rdAdd = DebridClient.ParseRdAddMagnet(@"{""id"":""RD123"",""uri"":""https://api.real-debrid.com/rest/1.0/torrents/info/RD123""}", 201);
+            Ok(rdAdd.IsOk && rdAdd.Value == "RD123", "ParseRdAddMagnet extracts torrent id");
+            var rdBad = DebridClient.ParseRdAddMagnet(@"{""error"":""bad_token"",""error_code"":8}", 401);
+            Eq(DebridStatus.InvalidApiKey, rdBad.Status, "ParseRdAddMagnet maps 401/bad_token to InvalidApiKey");
+
+            var rdInfo = DebridClient.ParseRdTorrentInfo(@"{""id"":""RD123"",""filename"":""Show"",""hash"":""aaaa"",""status"":""downloaded"",""files"":[{""id"":1,""path"":""/Ep 02.mkv"",""bytes"":2000,""selected"":1},{""id"":2,""path"":""/Ep 01.mkv"",""bytes"":1900,""selected"":1},{""id"":3,""path"":""/notes.txt"",""bytes"":50,""selected"":0}],""links"":[""https://rd.example/d/2"",""https://rd.example/d/1""]}", 200);
+            Ok(rdInfo.IsOk && rdInfo.Value.IsCached && rdInfo.Value.VideoFiles.Count == 2, "ParseRdTorrentInfo reads cached status and video files");
+            Eq("Ep 01.mkv", rdInfo.Value.VideoFiles[0].FileName, "ParseRdTorrentInfo sorts video files naturally");
+            Eq(1, rdInfo.Value.VideoFiles[0].LinkIndex, "ParseRdTorrentInfo preserves link index mapping");
+
+            var rdUn = DebridClient.ParseRdUnrestrict(@"{""id"":""U1"",""filename"":""Ep 01.mkv"",""download"":""https://cdn.example/direct.mkv""}", 200);
+            Ok(rdUn.IsOk && rdUn.Value == "https://cdn.example/direct.mkv", "ParseRdUnrestrict extracts direct HTTPS URL");
+
+            // End-to-end DebridClient timeout and uncached handling via SendOverride
+            using (var dc = new DebridClient())
+            {
+                dc.SendOverride = (method, url, form, ct) => throw new OperationCanceledException();
+                var toRes = dc.ResolveTorrentAsync("torbox", "key", "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", CancellationToken.None).GetAwaiter().GetResult();
+                Eq(DebridStatus.Timeout, toRes.Status, "DebridClient handles timeouts cleanly without throwing");
+
+                dc.SendOverride = (method, url, form, ct) =>
+                {
+                    if (url.Contains("createtorrent"))
+                        return Task.FromResult((200, @"{""success"":true,""data"":{""torrent_id"":9,""hash"":""aaaa""}}"));
+                    return Task.FromResult((200, @"{""success"":true,""data"":{""id"":9,""download_present"":false,""download_state"":""downloading"",""files"":[]}}"));
+                };
+                var uncached = dc.ResolveTorrentAsync("torbox", "key", "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", CancellationToken.None).GetAwaiter().GetResult();
+                Eq(DebridStatus.Uncached, uncached.Status, "DebridClient returns Uncached when torrent is not cached");
+            }
+
+            // 4. Extra tracker parsing, validation, dedup, and safe magnet &tr= appending
+            var trs = NyaaClient.ParseExtraTrackers("udp://t1.example:1337/announce\nnot-a-tracker\nftp://bad.example/a\nHTTPS://T2.example/announce\nudp://t1.example:1337/announce\n  http://t3.example:80/announce  ");
+            Eq(3, trs.Count, "ParseExtraTrackers keeps only valid udp/http/https trackers and deduplicates");
+            Eq("udp://t1.example:1337/announce", trs[0], "first tracker preserved");
+            Eq("HTTPS://T2.example/announce", trs[1], "second tracker preserved");
+            Eq("http://t3.example:80/announce", trs[2], "third tracker preserved");
+
+            string baseMag = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Test%20Show&tr=udp%3A%2F%2Ft1.example%3A1337%2Fannounce";
+            string appended = NyaaClient.AppendTrackersToMagnet(baseMag, "udp://t1.example:1337/announce\nhttps://t2.example/announce\ninvalid-line");
+            Ok(appended.StartsWith(baseMag, StringComparison.Ordinal), "AppendTrackersToMagnet preserves existing magnet intact");
+            Eq(1, appended.Split(new[] { "t1.example" }, StringSplitOptions.None).Length - 1, "AppendTrackersToMagnet does not duplicate existing tracker");
+            Ok(appended.Contains("&tr=https%3A%2F%2Ft2.example%2Fannounce"), "AppendTrackersToMagnet appends new valid tracker encoded");
+            Eq("https://example.com/file.mkv", NyaaClient.AppendTrackersToMagnet("https://example.com/file.mkv", "udp://t1.example:1337/announce"),
+                "AppendTrackersToMagnet leaves non-magnet URLs untouched");
         }
 
         sealed class FakeStreamHttpHandler : HttpMessageHandler

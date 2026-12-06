@@ -90,9 +90,50 @@ namespace Blend
         public string ExportEncoder = "auto";            // exportenc: auto | nvenc | qsv | amf | x264
         public int ClipSizeMb = ClipMath.DefaultPreset;  // clipsize=10|25|50|100|500|original: size limit for Copy clip
         public bool Streaming;                           // streaming=1: experimental torrent streaming (off by default)
-        public string NyaaUrl = "";                      // nyaaurl: the user's own RSS search template; blank until they paste one
-        public string StreamTrackers = "";               // streamtrackers: the user's extra magnet trackers, space separated
-        public string EffectiveNyaaUrl => (NyaaUrl ?? "").Trim();
+        public string NyaaUrl = "";                      // nyaaurl: legacy single RSS search template (migrated into RssFeeds)
+        public List<RssFeedSource> RssFeeds = new List<RssFeedSource>(); // rssfeeds: user-configured RSS feeds (blank by default)
+        public string StreamTrackers = "";               // streamtrackers: user's extra magnet trackers (blank by default)
+        public bool HideAnimeInMovies = true;            // hideanimeinmovies=0: allow anime in Movies & Series search
+        public string DebridProvider = "none";           // debridprovider=none|torbox|realdebrid (opt-in, off by default)
+        public string DebridApiKey = "";                 // debridapikey: personal Debrid API key (local only, never logged)
+        public bool HasDebrid =>
+            (string.Equals(DebridProvider, "torbox", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(DebridProvider, "realdebrid", StringComparison.OrdinalIgnoreCase)) &&
+            !string.IsNullOrWhiteSpace(DebridApiKey);
+
+        public List<RssFeedSource> EffectiveRssFeeds()
+        {
+            var list = new List<RssFeedSource>();
+            if (RssFeeds != null && RssFeeds.Count > 0)
+            {
+                foreach (var f in RssFeeds)
+                {
+                    if (f != null && f.Enabled && !string.IsNullOrWhiteSpace(f.Url))
+                        list.Add(f);
+                }
+                return list;
+            }
+            string legacy = (NyaaUrl ?? "").Trim();
+            if (legacy.Length > 0)
+            {
+                list.Add(new RssFeedSource
+                {
+                    Name = RssFeedSource.DefaultNameForUrl(legacy),
+                    Url = legacy,
+                    Enabled = true,
+                });
+            }
+            return list;
+        }
+
+        public string EffectiveNyaaUrl
+        {
+            get
+            {
+                var feeds = EffectiveRssFeeds();
+                return feeds.Count > 0 ? feeds[0].Url : "";
+            }
+        }
         public List<string> StremioAddons = new List<string>(); // stremioaddons=url1|url2 (normalized base URLs)
         public const int MinStreamCacheMb = 64, MaxStreamCacheMb = 5120, DefaultStreamCacheMb = 256;
         public static readonly int[] StreamCachePresets = { 64, 128, 256, 512, 1024, 2048, 5120 };
@@ -140,6 +181,9 @@ namespace Blend
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
             StreamCacheMb = ClampStreamCacheMb(StreamCacheMb);
+            string deb = (DebridProvider ?? "").Trim().ToLowerInvariant();
+            DebridProvider = (deb == "torbox" || deb == "realdebrid") ? deb : "none";
+            if (RssFeeds == null) RssFeeds = new List<RssFeedSource>();
             string prov = (OnlineSubProvider ?? "").Trim().ToLowerInvariant();
             OnlineSubProvider = (prov == "subdl" || prov == "subsource" || prov == "opensubtitles") ? prov : "opensubtitles";
             string lang = (OnlineSubLang ?? "").Trim().ToLowerInvariant();
@@ -156,6 +200,7 @@ namespace Blend
         public static Settings Load(string path)
         {
             var s = new Settings();
+            bool hasRssFeedsKey = false;
             try
             {
                 if (!File.Exists(path)) return s;
@@ -253,7 +298,11 @@ namespace Blend
                         case "clipsize": s.ClipSizeMb = ClipMath.Parse(v); break;
                         case "streaming": s.Streaming = v == "1"; break;
                         case "nyaaurl": s.NyaaUrl = v; break;
-                        case "streamtrackers": s.StreamTrackers = v; break;
+                        case "rssfeeds": s.RssFeeds = ParseRssFeeds(v); hasRssFeedsKey = true; break;
+                        case "streamtrackers": s.StreamTrackers = FormatExtraTrackersMultiline(v); break;
+                        case "hideanimeinmovies": s.HideAnimeInMovies = v != "0"; break;
+                        case "debridprovider": s.DebridProvider = v; break;
+                        case "debridapikey": s.DebridApiKey = v; break;
                         case "stremioaddons": s.StremioAddons = ParseStremioAddons(v); break;
                         case "streamcache": if (int.TryParse(v, out int sc)) s.StreamCacheMb = sc; break;
                         case "streamdownloaddir": s.StreamDownloadDir = v; break;
@@ -284,6 +333,16 @@ namespace Blend
                 }
             }
             catch (Exception ex) { s.SaveBlocked = true; Log.Crash(ex); }
+            if (!hasRssFeedsKey && s.RssFeeds.Count == 0 && !string.IsNullOrWhiteSpace(s.NyaaUrl))
+            {
+                string legacy = s.NyaaUrl.Trim();
+                s.RssFeeds.Add(new RssFeedSource
+                {
+                    Name = RssFeedSource.DefaultNameForUrl(legacy),
+                    Url = legacy,
+                    Enabled = true,
+                });
+            }
             s.Clamp();
             s.baseline = s.ToMap();
             return s;
@@ -299,6 +358,60 @@ namespace Blend
         static string Number(double d) => d.ToString("0.##", CultureInfo.InvariantCulture);
         static string Rect(Rectangle r) => r.X + "," + r.Y + "," + r.Width + "," + r.Height;
         static string Flag(bool on) => on ? "1" : "0";
+
+        public static List<RssFeedSource> ParseRssFeeds(string raw)
+        {
+            var list = new List<RssFeedSource>();
+            if (string.IsNullOrWhiteSpace(raw)) return list;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in raw.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = entry.Split(';');
+                if (parts.Length < 3) continue;
+                bool enabled = parts[0].Trim() != "0";
+                string name, url;
+                try
+                {
+                    name = Uri.UnescapeDataString(parts[1].Trim()).Trim();
+                    url = Uri.UnescapeDataString(parts[2].Trim()).Trim();
+                }
+                catch { continue; }
+                if (!RssFeedSource.IsValidUrl(url)) continue;
+                if (!seen.Add(url)) continue;
+                if (name.Length == 0) name = RssFeedSource.DefaultNameForUrl(url);
+                list.Add(new RssFeedSource { Name = name, Url = url, Enabled = enabled });
+            }
+            return list;
+        }
+
+        public static string SerializeRssFeeds(IEnumerable<RssFeedSource> feeds)
+        {
+            if (feeds == null) return "";
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clean = new List<string>();
+            foreach (var f in feeds)
+            {
+                if (f == null) continue;
+                string url = (f.Url ?? "").Trim();
+                if (!RssFeedSource.IsValidUrl(url) || !seen.Add(url)) continue;
+                string name = (f.Name ?? "").Trim();
+                if (name.Length == 0) name = RssFeedSource.DefaultNameForUrl(url);
+                clean.Add((f.Enabled ? "1" : "0") + ";" + Uri.EscapeDataString(name) + ";" + Uri.EscapeDataString(url));
+            }
+            return string.Join("|", clean);
+        }
+
+        public static string FormatExtraTrackersMultiline(string raw)
+        {
+            var list = NyaaClient.ParseExtraTrackers(raw);
+            return list.Count == 0 ? "" : string.Join("\n", list);
+        }
+
+        public static string SerializeExtraTrackers(string raw)
+        {
+            var list = NyaaClient.ParseExtraTrackers(raw);
+            return list.Count == 0 ? "" : string.Join("|", list);
+        }
 
         public static List<string> ParseStremioAddons(string raw)
         {
@@ -407,6 +520,8 @@ namespace Blend
                 ["exportenc"] = ExportEncoder,
                 ["clipsize"] = ClipMath.Stored(ClipSizeMb),
                 ["streaming"] = Flag(Streaming),
+                ["hideanimeinmovies"] = Flag(HideAnimeInMovies),
+                ["debridprovider"] = DebridProvider,
                 ["streamcache"] = StreamCacheMb.ToString(CultureInfo.InvariantCulture),
                 ["onlinesubprovider"] = OnlineSubProvider,
                 ["onlinesublang"] = OnlineSubLang,
@@ -432,7 +547,11 @@ namespace Blend
             if (!string.IsNullOrWhiteSpace(SubSourceApiKey)) m["subsourceapikey"] = SubSourceApiKey.Trim();
             if (!string.IsNullOrWhiteSpace(SubDlApiKey)) m["subdlapikey"] = SubDlApiKey.Trim();
             if (!string.IsNullOrWhiteSpace(NyaaUrl)) m["nyaaurl"] = NyaaUrl.Trim();
-            if (!string.IsNullOrWhiteSpace(StreamTrackers)) m["streamtrackers"] = StreamTrackers.Trim();
+            string rssJoined = SerializeRssFeeds(RssFeeds);
+            if (!string.IsNullOrEmpty(rssJoined)) m["rssfeeds"] = rssJoined;
+            string trackersJoined = SerializeExtraTrackers(StreamTrackers);
+            if (!string.IsNullOrEmpty(trackersJoined)) m["streamtrackers"] = trackersJoined;
+            if (!string.IsNullOrWhiteSpace(DebridApiKey)) m["debridapikey"] = DebridApiKey.Trim();
             if (!string.IsNullOrWhiteSpace(StreamDownloadDir)) m["streamdownloaddir"] = StreamDownloadDir.Trim();
             string addonsJoined = SerializeStremioAddons(StremioAddons);
             if (!string.IsNullOrEmpty(addonsJoined)) m["stremioaddons"] = addonsJoined;
@@ -456,7 +575,7 @@ namespace Blend
             "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
-            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "streamtrackers", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
+            "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };
 

@@ -550,6 +550,9 @@ namespace Blend
             foreach (var ft in FallbackTrackers)
                 if (seen.Add(ft)) sb.Append("&tr=").Append(Uri.EscapeDataString(ft));
 
+            foreach (var et in NyaaClient.ParseExtraTrackers(NyaaClient.ExtraTrackers))
+                if (seen.Add(et)) sb.Append("&tr=").Append(Uri.EscapeDataString(et));
+
             return sb.ToString();
         }
 
@@ -761,7 +764,7 @@ namespace Blend
             return manifest;
         }
 
-        public async Task<List<StremioCatalogItem>> SearchCatalogAsync(string query, CancellationToken ct)
+        public async Task<List<StremioCatalogItem>> SearchCatalogAsync(string query, CancellationToken ct, bool hideAnime = true)
         {
             string q = (query ?? "").Trim();
             if (q.Length == 0) return new List<StremioCatalogItem>();
@@ -791,6 +794,9 @@ namespace Blend
                 if (i < movies.Count && seen.Add("movie:" + movies[i].ImdbId)) combined.Add(movies[i]);
                 if (i < series.Count && seen.Add("series:" + series[i].ImdbId)) combined.Add(series[i]);
             }
+
+            if (!hideAnime)
+                return combined;
 
             // Smart anime exclusion: check /meta/{type}/{imdbId}.json in parallel only for Animation hits
             var animHits = combined.Where(it => HasAnimationGenre(it.Genres) && string.IsNullOrWhiteSpace(it.Country)).ToList();

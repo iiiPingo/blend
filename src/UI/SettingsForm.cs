@@ -45,6 +45,16 @@ namespace Blend
         public Func<string, CancellationToken, Task<StremioManifest>> ValidateStremioOverride { get; set; }
         public Action<string> OpenFolderOverride { get; set; }
 
+        string rssDraftName = "";
+        string rssDraftUrl = "";
+        string rssStatus;
+        int rssEditIndex = -1;
+
+        string debridStatus;
+        bool debridTesting;
+        CancellationTokenSource debridCts;
+        public Func<string, string, CancellationToken, Task<DebridResult<bool>>> ValidateDebridOverride { get; set; }
+
         bool IsTorrReady()
         {
             if (TorrServerReady != null) return TorrServerReady();
@@ -222,6 +232,9 @@ namespace Blend
             var sc = stremioCts;
             stremioCts = null;
             if (sc != null) { try { sc.Cancel(); } catch { } sc.Dispose(); }
+            var dc = debridCts;
+            debridCts = null;
+            if (dc != null) { try { dc.Cancel(); } catch { } dc.Dispose(); }
         }
 
         async Task CheckForUpdatesAsync()
@@ -378,10 +391,65 @@ namespace Blend
                     view.Invalidate();
                 }
             }
-            else if (key == "nyaaurl" || key == "streamtrackers" || key == "stremio:url" || key == "subsourceapikey" || key == "subdlapikey") view.FocusInput(key);
-            else if (key == "subsourceapikey:toggle" || key == "subdlapikey:toggle") view.ToggleMaskedReveal(key.Substring(0, key.Length - ":toggle".Length));
+            else if (key == "rss:name" || key == "rss:url" || key == "streamtrackers" || key == "stremio:url" || key == "subsourceapikey" || key == "subdlapikey" || key == "debridapikey") view.FocusInput(key);
+            else if (key == "subsourceapikey:toggle" || key == "subdlapikey:toggle" || key == "debridapikey:toggle") view.ToggleMaskedReveal(key.Substring(0, key.Length - ":toggle".Length));
             else if (key == "subsourceapikey:clear") { view.CommitInputIfActive(); st.SubSourceApiKey = ""; Applied(); }
             else if (key == "subdlapikey:clear") { view.CommitInputIfActive(); st.SubDlApiKey = ""; Applied(); }
+            else if (key == "debridapikey:clear") { view.CommitInputIfActive(); st.DebridApiKey = ""; debridStatus = null; Applied(); }
+            else if (key.StartsWith("debridprovider:", StringComparison.Ordinal))
+            {
+                st.DebridProvider = key.Substring("debridprovider:".Length);
+                debridStatus = null;
+                Applied();
+            }
+            else if (key == "debrid:test") { view.CommitInputIfActive(); _ = TestDebridAsync(); }
+            else if (key == "rss:save") { view.CommitInputIfActive(); SaveRssFeed(); }
+            else if (key == "rss:cancel")
+            {
+                view.CommitInputIfActive();
+                rssEditIndex = -1;
+                rssDraftName = "";
+                rssDraftUrl = "";
+                rssStatus = null;
+                view.Invalidate();
+            }
+            else if (key.StartsWith("rss:toggle:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(key.Substring("rss:toggle:".Length), out int idx) &&
+                    st.RssFeeds != null && idx >= 0 && idx < st.RssFeeds.Count)
+                {
+                    st.RssFeeds[idx].Enabled = !st.RssFeeds[idx].Enabled;
+                    st.NyaaUrl = st.EffectiveNyaaUrl;
+                    Applied();
+                }
+            }
+            else if (key.StartsWith("rss:edit:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(key.Substring("rss:edit:".Length), out int idx) &&
+                    st.RssFeeds != null && idx >= 0 && idx < st.RssFeeds.Count)
+                {
+                    view.CommitInputIfActive();
+                    rssEditIndex = idx;
+                    rssDraftName = st.RssFeeds[idx].Name ?? "";
+                    rssDraftUrl = st.RssFeeds[idx].Url ?? "";
+                    rssStatus = null;
+                    view.Invalidate();
+                    view.FocusInput("rss:url");
+                }
+            }
+            else if (key.StartsWith("rss:remove:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(key.Substring("rss:remove:".Length), out int idx) &&
+                    st.RssFeeds != null && idx >= 0 && idx < st.RssFeeds.Count)
+                {
+                    st.RssFeeds.RemoveAt(idx);
+                    if (rssEditIndex == idx) { rssEditIndex = -1; rssDraftName = ""; rssDraftUrl = ""; }
+                    else if (rssEditIndex > idx) rssEditIndex--;
+                    st.NyaaUrl = st.EffectiveNyaaUrl;
+                    rssStatus = "Feed removed.";
+                    Applied();
+                }
+            }
             else if (key == "stremio:add") { view.CommitInputIfActive(); _ = AddStremioAddonAsync(); }
             else if (key.StartsWith("stremio:remove:", StringComparison.Ordinal))
             {
@@ -416,6 +484,107 @@ namespace Blend
                 string url = availableRelease?.HtmlUrl;
                 if (!string.IsNullOrWhiteSpace(url))
                     Log.Safe(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }));
+            }
+        }
+
+        bool GetSwitchValue(string key)
+        {
+            if (Switches.TryGetValue(key, out var sw)) return sw.Get();
+            if (key != null && key.StartsWith("rss:toggle:", StringComparison.Ordinal) &&
+                int.TryParse(key.Substring("rss:toggle:".Length), out int idx) &&
+                st.RssFeeds != null && idx >= 0 && idx < st.RssFeeds.Count)
+                return st.RssFeeds[idx].Enabled;
+            return false;
+        }
+
+        void SaveRssFeed()
+        {
+            string url = (rssDraftUrl ?? "").Trim();
+            if (!RssFeedSource.IsValidUrl(url))
+            {
+                rssStatus = "Enter a valid http:// or https:// RSS feed URL.";
+                view.Invalidate();
+                return;
+            }
+            string name = (rssDraftName ?? "").Trim();
+            if (name.Length == 0) name = RssFeedSource.DefaultNameForUrl(url);
+            if (st.RssFeeds == null) st.RssFeeds = new List<RssFeedSource>();
+
+            if (rssEditIndex >= 0 && rssEditIndex < st.RssFeeds.Count)
+            {
+                st.RssFeeds[rssEditIndex].Name = name;
+                st.RssFeeds[rssEditIndex].Url = url;
+                rssEditIndex = -1;
+                rssStatus = "Feed updated.";
+            }
+            else
+            {
+                int existing = st.RssFeeds.FindIndex(x => string.Equals(x.Url, url, StringComparison.OrdinalIgnoreCase));
+                if (existing >= 0)
+                {
+                    st.RssFeeds[existing].Name = name;
+                    st.RssFeeds[existing].Enabled = true;
+                    rssStatus = "Feed updated.";
+                }
+                else
+                {
+                    st.RssFeeds.Add(new RssFeedSource { Name = name, Url = url, Enabled = true });
+                    rssStatus = "Feed added.";
+                }
+            }
+            rssDraftName = "";
+            rssDraftUrl = "";
+            st.NyaaUrl = st.EffectiveNyaaUrl;
+            Applied();
+        }
+
+        async Task TestDebridAsync()
+        {
+            if (debridTesting) return;
+            if (st.DebridProvider == "none" || string.IsNullOrWhiteSpace(st.DebridApiKey))
+            {
+                debridStatus = "Select a provider and paste your API key first.";
+                view.Invalidate();
+                return;
+            }
+
+            debridTesting = true;
+            debridStatus = "Testing connection...";
+            view.Invalidate();
+
+            var prev = debridCts;
+            debridCts = new CancellationTokenSource();
+            if (prev != null) { try { prev.Cancel(); } catch { } prev.Dispose(); }
+            var ct = debridCts.Token;
+
+            try
+            {
+                DebridResult<bool> res;
+                if (ValidateDebridOverride != null)
+                {
+                    res = await ValidateDebridOverride(st.DebridProvider, st.DebridApiKey, ct);
+                }
+                else
+                {
+                    using (var dc = new DebridClient())
+                        res = await dc.TestConnectionAsync(st.DebridProvider, st.DebridApiKey, ct);
+                }
+                if (ct.IsCancellationRequested || IsDisposed) return;
+                debridStatus = res.IsOk ? "Connected" : (res.Status == DebridStatus.InvalidApiKey ? "Invalid API key" : "Network error");
+            }
+            catch (OperationCanceledException) { }
+            catch
+            {
+                if (ct.IsCancellationRequested || IsDisposed) return;
+                debridStatus = "Network error";
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    debridTesting = false;
+                    view.Invalidate();
+                }
             }
         }
 
@@ -639,7 +808,7 @@ namespace Blend
                 });
                 inputBox.KeyDown += (o, e) =>
                 {
-                    if (e.KeyCode == Keys.Enter) { CommitInput(); e.SuppressKeyPress = true; }
+                    if (e.KeyCode == Keys.Enter && (!inputBox.Multiline || e.Control)) { CommitInput(); e.SuppressKeyPress = true; }
                     else if (e.KeyCode == Keys.Escape) { CancelInput(); e.SuppressKeyPress = true; }
                 };
                 inputBox.LostFocus += (o, e) => CommitInput();
@@ -675,13 +844,19 @@ namespace Blend
                 inputBox.BackColor = Theme.FieldBottom;
                 inputBox.ForeColor = Theme.Text;
                 inputBox.Font = fSmall;
-                inputBox.UseSystemPasswordChar = p.Row.Masked && !revealedMasked.Contains(key);
-                inputBox.Text = p.Row.Value?.Invoke() ?? "";
+                inputBox.Multiline = p.Row.Multiline;
+                inputBox.AcceptsReturn = p.Row.Multiline;
+                inputBox.WordWrap = p.Row.Multiline;
+                inputBox.ScrollBars = p.Row.Multiline ? ScrollBars.None : ScrollBars.None;
+                inputBox.UseSystemPasswordChar = !p.Row.Multiline && p.Row.Masked && !revealedMasked.Contains(key);
+                string initVal = p.Row.Value?.Invoke() ?? "";
+                inputBox.Text = p.Row.Multiline ? initVal.Replace("\r\n", "\n").Replace("\n", "\r\n") : initVal;
                 PositionInputBox();
                 inputBox.Visible = true;
                 PositionInputBox();
                 inputBox.Focus();
-                inputBox.SelectAll();
+                if (!p.Row.Multiline) inputBox.SelectAll();
+                else inputBox.SelectionStart = inputBox.TextLength;
                 Invalidate();
             }
 
@@ -693,10 +868,19 @@ namespace Blend
                     inputBox.SetBounds(-10000, -10000, Math.Max(S(60), inputBox.Width), inputBox.PreferredHeight);
                     return;
                 }
-                int bh = inputBox.PreferredHeight;
                 int bx = box.X + S(10);
                 int bw = Math.Max(S(60), box.Width - S(20));
-                int by = box.Y + (box.Height - bh) / 2;
+                int bh, by;
+                if (inputBox.Multiline)
+                {
+                    by = box.Y + S(6);
+                    bh = Math.Max(S(24), box.Height - S(12));
+                }
+                else
+                {
+                    bh = inputBox.PreferredHeight;
+                    by = box.Y + (box.Height - bh) / 2;
+                }
                 if (box.Top < CardsArea.Y || box.Bottom > Height)
                 {
                     bx = -10000;
@@ -858,7 +1042,9 @@ namespace Blend
                         if (r.Hint == null) return S(40);
                         int pickHintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(Math.Max(S(80), width - S(224)), int.MaxValue), NoteFlags).Height;
                         return Math.Max(S(54), S(32) + pickHintH + S(6));
-                    case RowKind.Input: return r.Hint != null ? S(82) : S(64);
+                    case RowKind.Input:
+                        if (r.Multiline) return r.Hint != null ? S(132) : S(112);
+                        return r.Hint != null ? S(82) : S(64);
                     case RowKind.Folder: return r.Hint != null ? S(82) : S(64);
                     case RowKind.Slider: return S(52);
                     case RowKind.Swatches: return S(58);
@@ -925,6 +1111,10 @@ namespace Blend
                             hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), boxW, S(32));
                             hits[r.Key + ":toggle"] = new Rectangle(at.X + S(16) + boxW + gap, at.Y + S(26), togW, S(32));
                             hits[r.Key + ":clear"] = new Rectangle(at.X + S(16) + boxW + gap + togW + gap, at.Y + S(26), clrW, S(32));
+                        }
+                        else if (r.Multiline)
+                        {
+                            hits[r.Key] = new Rectangle(at.X + S(16), at.Y + S(26), at.Width - S(32), S(82));
                         }
                         else
                         {
@@ -1131,7 +1321,7 @@ namespace Blend
                         }
                         else
                         {
-                            Pill(g, r.Key, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.Switches[r.Key].Get() && !off, off);
+                            Pill(g, r.Key, new RectangleF(at.Right - S(56), at.Y + (at.Height - S(20)) / 2f, S(40), S(20)), f.GetSwitchValue(r.Key) && !off, off);
                         }
                         break;
                     }
@@ -1196,12 +1386,21 @@ namespace Blend
                         if (!focused || inputBox.Left < -5000)
                         {
                             string rawVal = r.Value() ?? "";
-                            string shownVal = r.Masked && rawVal.Length > 0 && !revealedMasked.Contains(r.Key)
-                                ? new string('\u2022', Math.Min(24, rawVal.Length))
-                                : rawVal;
-                            Color valCol = rawVal.Length == 0 && r.Masked ? Theme.Dim : Theme.Text;
-                            if (rawVal.Length == 0 && r.Masked) shownVal = "Paste API key";
-                            TextRenderer.DrawText(g, shownVal, fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), valCol, Ux.L);
+                            if (r.Multiline)
+                            {
+                                string shownMulti = rawVal.Length == 0 ? "One udp:// or http(s):// tracker URL per line" : rawVal;
+                                Color valCol = rawVal.Length == 0 ? Theme.Dim : Theme.Text;
+                                TextRenderer.DrawText(g, shownMulti, fSmall, new Rectangle(box.X + S(10), box.Y + S(6), box.Width - S(20), box.Height - S(12)), valCol, NoteFlags);
+                            }
+                            else
+                            {
+                                string shownVal = r.Masked && rawVal.Length > 0 && !revealedMasked.Contains(r.Key)
+                                    ? new string('\u2022', Math.Min(24, rawVal.Length))
+                                    : rawVal;
+                                Color valCol = rawVal.Length == 0 && r.Masked ? Theme.Dim : Theme.Text;
+                                if (rawVal.Length == 0 && r.Masked) shownVal = "Paste API key";
+                                TextRenderer.DrawText(g, shownVal, fSmall, new Rectangle(box.X + S(10), box.Y, box.Width - S(20), box.Height), valCol, Ux.L);
+                            }
                         }
                         if (r.Masked)
                         {

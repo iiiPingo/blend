@@ -29,6 +29,7 @@ namespace Blend
         readonly Settings st;
         readonly NyaaClient client = new NyaaClient();
         readonly StremioClient stremio = new StremioClient();
+        readonly DebridClient debrid = new DebridClient();
         readonly TrackerListClient trackerList;
         readonly View view;
 
@@ -36,6 +37,7 @@ namespace Blend
         public event Action<StreamPick> StreamPickSelected;
         public NyaaClient ClientForTest => client;
         public StremioClient StremioClientForTest => stremio;
+        public DebridClient DebridClientForTest => debrid;
         public TrackerListClient TrackerListForTest => trackerList;
         public float ScaleForTest => s;
 
@@ -206,6 +208,7 @@ namespace Blend
             {
                 client.Dispose();
                 stremio.Dispose();
+                debrid.Dispose();
                 trackerList.Dispose();
             }
             base.Dispose(disposing);
@@ -281,6 +284,7 @@ namespace Blend
             bool trustedOnly;
             NyaaSort sort = NyaaSort.Seeders;
             string groupFilter = NyaaClient.GroupAll;
+            string selectedSourceUrl = "";
             bool sampleMode;
             List<NyaaItem> rawItems = new List<NyaaItem>();
             List<NyaaItem> shownItems = new List<NyaaItem>();
@@ -288,6 +292,9 @@ namespace Blend
             bool loading;
             string statusMessage = "Search anime releases or paste a magnet link";
             CancellationTokenSource searchCts;
+            CancellationTokenSource cacheCheckCts;
+            CancellationTokenSource debridResolveCts;
+            HashSet<string> torboxCachedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             TrackerListEntry rssContextEntry;
             bool rssNextEpFilterActive;
             bool rssContextUsingEnglish;
@@ -367,8 +374,20 @@ namespace Blend
             int titleLineH;
 
             bool HasAddons => f.st.StremioAddons != null && f.st.StremioAddons.Count > 0;
-            bool HasFeed => f.st.EffectiveNyaaUrl.Length > 0;
+            List<RssFeedSource> ActiveFeeds => f.st.EffectiveRssFeeds();
+            bool HasFeed => ActiveFeeds.Count > 0;
             bool HasTracker => f.trackerList != null && f.trackerList.HasAnyConnected;
+
+            string SelectedSourceLabel
+            {
+                get
+                {
+                    if (string.IsNullOrEmpty(selectedSourceUrl)) return "All";
+                    var match = ActiveFeeds.FirstOrDefault(x => string.Equals(x.Url, selectedSourceUrl, StringComparison.OrdinalIgnoreCase));
+                    if (match == null) { selectedSourceUrl = ""; return "All"; }
+                    return string.IsNullOrWhiteSpace(match.Name) ? RssFeedSource.DefaultNameForUrl(match.Url) : match.Name;
+                }
+            }
             List<StreamTab> CurrentVisibleTabs => StreamForm.VisibleTabs(HasTracker || listSampleMode);
 
             public View(StreamForm form)
@@ -745,6 +764,8 @@ namespace Blend
                 mediaDebounce.Stop();
                 toastTimer.Stop();
                 CancelCts(ref searchCts);
+                CancelCts(ref cacheCheckCts);
+                CancelCts(ref debridResolveCts);
                 CancelCts(ref mediaCts);
                 CancelCts(ref posterCts);
                 CancelCts(ref listCts);
@@ -801,6 +822,8 @@ namespace Blend
             {
                 debounce.Stop();
                 CancelCts(ref searchCts);
+                CancelCts(ref cacheCheckCts);
+                torboxCachedHashes.Clear();
                 string q = (searchBox.Text ?? "").Trim();
                 if (q.Length == 0)
                 {
@@ -814,6 +837,27 @@ namespace Blend
                     return;
                 }
 
+                var feeds = ActiveFeeds;
+                if (feeds.Count == 0)
+                {
+                    loading = false;
+                    rawItems.Clear();
+                    shownItems.Clear();
+                    totalSeeds = 0;
+                    rowsDirty = true;
+                    statusMessage = "No RSS feeds enabled. Add or enable one in Settings > Streaming.";
+                    Invalidate();
+                    return;
+                }
+
+                List<RssFeedSource> targetFeeds = feeds;
+                if (!string.IsNullOrEmpty(selectedSourceUrl))
+                {
+                    var one = feeds.FirstOrDefault(x => string.Equals(x.Url, selectedSourceUrl, StringComparison.OrdinalIgnoreCase));
+                    if (one != null) targetFeeds = new List<RssFeedSource> { one };
+                    else selectedSourceUrl = "";
+                }
+
                 var cts = new CancellationTokenSource();
                 searchCts = cts;
                 loading = true;
@@ -823,7 +867,7 @@ namespace Blend
                 try
                 {
                     string effectiveQuery = NyaaClient.BuildEffectiveQuery(q, groupFilter);
-                    var items = await f.client.SearchAsync(f.st.EffectiveNyaaUrl, effectiveQuery, category, trustedOnly, cts.Token);
+                    var items = await f.client.SearchManyAsync(targetFeeds, effectiveQuery, category, trustedOnly, cts.Token);
                     if (cts.IsCancellationRequested || IsDisposed) return;
                     rawItems = items;
                     ApplyFilterAndSort();
@@ -840,6 +884,13 @@ namespace Blend
                     }
                     DoLayout();
                     Invalidate();
+
+                    if (string.Equals(f.st.DebridProvider, "torbox", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(f.st.DebridApiKey) &&
+                        rawItems.Count > 0)
+                    {
+                        _ = CheckTorBoxCacheAsync(rawItems.Select(x => x.InfoHash).ToList());
+                    }
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
@@ -857,17 +908,42 @@ namespace Blend
                 }
             }
 
+            async Task CheckTorBoxCacheAsync(List<string> hashes)
+            {
+                CancelCts(ref cacheCheckCts);
+                var cts = new CancellationTokenSource();
+                cacheCheckCts = cts;
+                try
+                {
+                    var cached = await f.debrid.CheckTorBoxCachedAsync(f.st.DebridApiKey, hashes, cts.Token);
+                    if (cts.IsCancellationRequested || IsDisposed) return;
+                    torboxCachedHashes = cached ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (torboxCachedHashes.Count > 0) Invalidate();
+                }
+                catch (OperationCanceledException) { }
+                catch { }
+            }
+
             void SaveFeedFromCard()
             {
                 string raw = (rssBox.Text ?? "").Trim();
-                if (!raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                    !raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                if (!RssFeedSource.IsValidUrl(raw))
                 {
                     rssError = "Paste a feed URL that starts with http:// or https://.";
                     Invalidate();
                     return;
                 }
-                f.st.NyaaUrl = raw;
+                if (f.st.RssFeeds == null) f.st.RssFeeds = new List<RssFeedSource>();
+                if (!f.st.RssFeeds.Any(x => string.Equals(x.Url, raw, StringComparison.OrdinalIgnoreCase)))
+                {
+                    f.st.RssFeeds.Add(new RssFeedSource
+                    {
+                        Name = RssFeedSource.DefaultNameForUrl(raw),
+                        Url = raw,
+                        Enabled = true,
+                    });
+                }
+                f.st.NyaaUrl = f.st.EffectiveNyaaUrl;
                 f.st.Save();
                 rssBox.Text = "";
                 rowsDirty = true;
@@ -966,7 +1042,7 @@ namespace Blend
 
                 try
                 {
-                    var items = await f.stremio.SearchCatalogAsync(q, cts.Token);
+                    var items = await f.stremio.SearchCatalogAsync(q, cts.Token, f.st.HideAnimeInMovies);
                     if (cts.IsCancellationRequested || IsDisposed) return;
                     catalogRaw = items;
                     ApplyMediaFilter();
@@ -1462,19 +1538,90 @@ namespace Blend
                 string link = (magnetBox.Text ?? "").Trim();
                 if (link.Length == 0) return;
                 RecordLink(link);
+                bool isDirectHttp = (link.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                     link.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
+                                    !TorrEngine.IsTorrentUrl(link);
+                if (!isDirectHttp && f.st.HasDebrid && (TorrEngine.IsMagnet(link) || TorrEngine.IsTorrentFile(link)))
+                {
+                    _ = ResolveViaDebridAsync(link, null, downloadAndSave, magnetInputRect);
+                    return;
+                }
                 if (!downloadAndSave)
                 {
                     f.PickAndClose(link);
                     return;
                 }
-                bool isDirectHttp = (link.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                                     link.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
-                                    !TorrEngine.IsTorrentUrl(link);
                 f.PickStreamAndClose(new StreamPick
                 {
                     Url = link,
                     IsDirectHttp = isDirectHttp,
                     DownloadAndSave = true,
+                });
+            }
+
+            async Task ResolveViaDebridAsync(string magnetOrPath, string fallbackTitle, bool downloadAndSave, Rectangle anchorRect)
+            {
+                CancelCts(ref debridResolveCts);
+                var cts = new CancellationTokenSource();
+                debridResolveCts = cts;
+                var ct = cts.Token;
+
+                string provName = DebridClient.ProviderDisplayName(f.st.DebridProvider);
+                ShowInlineToast("Resolving via " + provName + "...");
+
+                var res = await f.debrid.ResolveTorrentAsync(f.st.DebridProvider, f.st.DebridApiKey, magnetOrPath, ct);
+                if (ct.IsCancellationRequested || IsDisposed) return;
+
+                if (!res.IsOk || res.Value == null)
+                {
+                    string msg = !string.IsNullOrWhiteSpace(res.Message) ? res.Message : (provName + " could not resolve this torrent");
+                    ShowInlineToast(msg + (activeTab == StreamTab.Nyaa ? " (right-click for P2P)" : ""));
+                    return;
+                }
+
+                var torrent = res.Value;
+                if (torrent.VideoFiles.Count == 1)
+                {
+                    await ResolveAndPlayDebridFileAsync(torrent, torrent.VideoFiles[0], fallbackTitle, downloadAndSave, ct);
+                    return;
+                }
+
+                var anchor = anchorRect.IsEmpty
+                    ? new Rectangle(Width / 2 - S(150), Height / 2 - S(10), S(300), S(20))
+                    : anchorRect;
+                var rows = torrent.VideoFiles.Select(file =>
+                {
+                    string sz = DebridClient.FormatFileSize(file.SizeBytes);
+                    string lbl = string.IsNullOrEmpty(sz) ? file.FileName : file.FileName + " · " + sz;
+                    return new PopupItem
+                    {
+                        Text = lbl,
+                        Click = () => { _ = ResolveAndPlayDebridFileAsync(torrent, file, file.FileName, downloadAndSave, CancellationToken.None); },
+                    };
+                }).ToList();
+                new PopupMenu(s, rows, 12, Math.Min(Width - S(40), S(460))).OpenAt(this, anchor, "debridfiles");
+            }
+
+            async Task ResolveAndPlayDebridFileAsync(DebridTorrent torrent, DebridFile file, string fallbackTitle, bool downloadAndSave, CancellationToken ct)
+            {
+                ShowInlineToast("Getting direct stream link...");
+                var linkRes = await f.debrid.ResolveFileLinkAsync(f.st.DebridProvider, f.st.DebridApiKey, torrent, file, ct);
+                if (ct.IsCancellationRequested || IsDisposed) return;
+                if (!linkRes.IsOk || string.IsNullOrWhiteSpace(linkRes.Value))
+                {
+                    ShowInlineToast(!string.IsNullOrWhiteSpace(linkRes.Message) ? linkRes.Message : "Could not get direct link");
+                    return;
+                }
+
+                string title = !string.IsNullOrWhiteSpace(file.FileName) ? file.FileName : fallbackTitle;
+                f.PickStreamAndClose(new StreamPick
+                {
+                    Url = linkRes.Value,
+                    IsDirectHttp = true,
+                    DisplayTitle = title,
+                    SuggestedFileName = title,
+                    KnownSizeBytes = file.SizeBytes,
+                    DownloadAndSave = downloadAndSave,
                 });
             }
 
@@ -1495,7 +1642,7 @@ namespace Blend
                 return new Rectangle(row.Right - S(10) - sz, row.Y + (row.Height - sz) / 2, sz, sz);
             }
 
-            void PickDownloadableRow(int row, bool downloadAndSave)
+            void PickDownloadableRow(int row, bool downloadAndSave, bool forceP2p = false)
             {
                 if (activeTab == StreamTab.Nyaa && row >= 0 && row < shownItems.Count)
                 {
@@ -1503,6 +1650,12 @@ namespace Blend
                     string link = !string.IsNullOrEmpty(item.MagnetUri) ? item.MagnetUri : item.TorrentUrl;
                     if (string.IsNullOrWhiteSpace(link)) return;
                     RecordRelease(item, link);
+                    if (!forceP2p && f.st.HasDebrid && TorrEngine.IsMagnet(link))
+                    {
+                        var anchor = row >= 0 && row < rowTops.Count ? RowRectAt(row) : Rectangle.Empty;
+                        _ = ResolveViaDebridAsync(link, item.Title, downloadAndSave, anchor);
+                        return;
+                    }
                     if (!downloadAndSave)
                     {
                         f.PickAndClose(link);
@@ -1546,11 +1699,13 @@ namespace Blend
                 {
                     var rows = new List<PopupItem>
                     {
-                        new PopupItem { Text = "Stream", Click = () => PickDownloadableRow(row, downloadAndSave: false) },
-                        new PopupItem { Text = "Stream & download", Click = () => ShowInlineToast("Download engine coming in Stage 3C") },
-                        new PopupItem { Text = "Download", Click = () => ShowInlineToast("Download engine coming in Stage 3C") },
+                        new PopupItem { Text = f.st.HasDebrid ? "Stream via " + DebridClient.ProviderDisplayName(f.st.DebridProvider) : "Stream", Click = () => PickDownloadableRow(row, downloadAndSave: false) },
                     };
-                    new PopupMenu(s, rows, 4, S(186)).OpenAt(this, anchor, "rowctx");
+                    if (f.st.HasDebrid)
+                        rows.Add(new PopupItem { Text = "Stream via P2P", Click = () => PickDownloadableRow(row, downloadAndSave: false, forceP2p: true) });
+                    rows.Add(new PopupItem { Text = "Stream & download", Click = () => ShowInlineToast("Download engine coming in Stage 3C") });
+                    rows.Add(new PopupItem { Text = "Download", Click = () => ShowInlineToast("Download engine coming in Stage 3C") });
+                    new PopupMenu(s, rows, 5, S(196)).OpenAt(this, anchor, "rowctx");
                     return;
                 }
                 var mediaRows = new List<PopupItem>
@@ -1572,9 +1727,51 @@ namespace Blend
                     if (d.ShowDialog(f) == DialogResult.OK)
                     {
                         RecordLink(d.FileName);
-                        f.PickAndClose(d.FileName);
+                        if (f.st.HasDebrid)
+                            _ = ResolveViaDebridAsync(d.FileName, Path.GetFileNameWithoutExtension(d.FileName), false, magnetInputRect);
+                        else
+                            f.PickAndClose(d.FileName);
                     }
                 }
+            }
+
+            void OpenSourceMenu()
+            {
+                if (!hits.TryGetValue("source", out var r) || PopupMenu.ShouldSwallowTrigger(this, "source")) return;
+                var feeds = ActiveFeeds;
+                var rows = new List<PopupItem>
+                {
+                    new PopupItem
+                    {
+                        Text = "All",
+                        Selected = string.IsNullOrEmpty(selectedSourceUrl),
+                        Click = () =>
+                        {
+                            if (string.IsNullOrEmpty(selectedSourceUrl)) return;
+                            selectedSourceUrl = "";
+                            if (!sampleMode && !string.IsNullOrWhiteSpace(searchBox.Text)) _ = RunSearchAsync();
+                            else { DoLayout(); Invalidate(); }
+                        },
+                    },
+                };
+                foreach (var feed in feeds)
+                {
+                    string feedUrl = feed.Url;
+                    string feedName = string.IsNullOrWhiteSpace(feed.Name) ? RssFeedSource.DefaultNameForUrl(feed.Url) : feed.Name;
+                    rows.Add(new PopupItem
+                    {
+                        Text = feedName,
+                        Selected = string.Equals(selectedSourceUrl, feedUrl, StringComparison.OrdinalIgnoreCase),
+                        Click = () =>
+                        {
+                            if (string.Equals(selectedSourceUrl, feedUrl, StringComparison.OrdinalIgnoreCase)) return;
+                            selectedSourceUrl = feedUrl;
+                            if (!sampleMode && !string.IsNullOrWhiteSpace(searchBox.Text)) _ = RunSearchAsync();
+                            else { DoLayout(); Invalidate(); }
+                        },
+                    });
+                }
+                new PopupMenu(s, rows, 8, Math.Max(S(140), r.Width)).OpenAt(this, r, "source");
             }
 
             void OpenSortMenu()
@@ -2151,10 +2348,22 @@ namespace Blend
                     int sortX = Width - pad - sortW;
                     hits["sort"] = new Rectangle(sortX, filterY, sortW, filterH);
 
+                    int leftLimit = cx + S(88);
                     int groupW = MeasureDropPillWidth("Group: " + groupFilter, 108);
-                    int groupX = Math.Max(cx + S(88), sortX - S(8) - groupW);
+                    int groupX = Math.Max(leftLimit, sortX - S(8) - groupW);
                     groupW = Math.Max(S(78), sortX - S(8) - groupX);
                     hits["group"] = new Rectangle(groupX, filterY, groupW, filterH);
+
+                    if (ActiveFeeds.Count >= 2)
+                    {
+                        int srcMaxRight = groupX - S(8);
+                        int availSrc = srcMaxRight - leftLimit;
+                        if (availSrc >= S(64))
+                        {
+                            int srcW = Math.Min(availSrc, MeasureDropPillWidth(SelectedSourceLabel, 76));
+                            hits["source"] = new Rectangle(srcMaxRight - srcW, filterY, srcW, filterH);
+                        }
+                    }
 
                     int belowFilterY = filterY + filterH + S(8);
                     if (rssContextEntry != null && !showingRecent)
@@ -2676,6 +2885,8 @@ namespace Blend
                     trustedOnly ? Theme.Accent : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(8), Math.Max(1, s));
                 TextRenderer.DrawText(g, trustedOnly ? "✓ Trusted" : "Trusted", fSmall, tr, trustedOnly ? Theme.Accent : Theme.Sub, Ux.C);
 
+                if (hits.TryGetValue("source", out var srcR))
+                    DrawDropPill(g, srcR, SelectedSourceLabel, hoverKey == "source", !string.IsNullOrEmpty(selectedSourceUrl));
                 bool groupActive = !string.Equals(groupFilter, NyaaClient.GroupAll, StringComparison.OrdinalIgnoreCase);
                 DrawDropPill(g, hits["group"], "Group: " + groupFilter, hoverKey == "group", groupActive);
                 DrawDropPill(g, hits["sort"], "Sort: " + SortLabel, hoverKey == "sort", false);
@@ -2796,6 +3007,8 @@ namespace Blend
                 string epBadge = !string.IsNullOrEmpty(item.EpisodeBadge) ? item.EpisodeBadge : (item.IsBatch ? "Batch" : null);
                 if (!string.IsNullOrEmpty(epBadge))
                     bx = DrawBadge(g, bx, by, bh, maxBadgeRight, epBadge, Theme.AccentSoft, Theme.Accent);
+                if (!string.IsNullOrEmpty(item.InfoHash) && torboxCachedHashes.Contains(item.InfoHash))
+                    bx = DrawBadge(g, bx, by, bh, maxBadgeRight, "Cached", Theme.AccentSoft, Theme.Accent);
                 if (!string.IsNullOrEmpty(item.Resolution))
                     bx = DrawBadge(g, bx, by, bh, maxBadgeRight, item.Resolution, Theme.CardSoft, Theme.Text);
                 if (!string.IsNullOrEmpty(item.SizeText))
@@ -4120,6 +4333,7 @@ namespace Blend
                     case "cat:anime": if (category != NyaaCategory.AnimeEnglish) { category = NyaaCategory.AnimeEnglish; _ = RunSearchAsync(); } break;
                     case "cat:all": if (category != NyaaCategory.All) { category = NyaaCategory.All; _ = RunSearchAsync(); } break;
                     case "filter:trusted": trustedOnly = !trustedOnly; _ = RunSearchAsync(); break;
+                    case "source": OpenSourceMenu(); break;
                     case "group": OpenGroupMenu(); break;
                     case "sort": OpenSortMenu(); break;
                     case "magnet:play": SubmitMagnet(false); break;

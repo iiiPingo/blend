@@ -42,6 +42,7 @@ namespace Blend
             public Func<bool> Off;                           // greyed out: shown dim, can't be clicked
             public bool Prominent;                           // Note row: drawn in Theme.Text with a subtle top divider
             public bool Masked;                              // Input row: API key masked with Show/Hide + Clear buttons
+            public bool Multiline;                           // Input row: multiline dark text box
         }
 
         sealed class Group
@@ -107,6 +108,7 @@ namespace Blend
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
                     { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
                     { "streaming", On(() => st.Streaming, v => st.Streaming = v) },
+                    { "hideanimeinmovies", On(() => st.HideAnimeInMovies, v => st.HideAnimeInMovies = v) },
                 };
             }
         }
@@ -149,6 +151,8 @@ namespace Blend
             new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint };
         static Row MaskedInput(string key, string label, Func<string> value, Action<string> set, string hint = null) =>
             new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint, Masked = true };
+        static Row MultilineInput(string key, string label, Func<string> value, Action<string> set, string hint = null) =>
+            new Row { Kind = RowKind.Input, Key = key, Label = label, Value = value, SetText = set, Hint = hint, Multiline = true };
         static Row Folder(string key, string label, Func<string> value, string hint = null) =>
             new Row { Kind = RowKind.Folder, Key = key, Label = label, Value = value, Hint = hint };
         static Row Note(Func<string> text, string key = null, bool prominent = false) => new Row { Kind = RowKind.Note, Key = key, Value = text, Prominent = prominent };
@@ -291,13 +295,68 @@ namespace Blend
                     streamCard.BadgeActive = IsTorrReady;
                     yield return streamCard;
 
-                    yield return Card("Search source",
-                        Input("nyaaurl", "RSS search URL", () => st.EffectiveNyaaUrl, v => { st.NyaaUrl = (v ?? "").Trim(); Applied(); },
-                            "Paste an RSS feed URL using {query} for the search term."),
-                        Input("streamtrackers", "Extra trackers", () => st.StreamTrackers, v => { st.StreamTrackers = (v ?? "").Trim(); Applied(); },
-                            "Space-separated tracker URLs added to search magnets."));
+                    var rssCard = Card("RSS feeds",
+                        Input("rss:name", "Feed name", () => rssDraftName, v => { rssDraftName = (v ?? "").Trim(); },
+                            "Optional label (defaults to the site host)."),
+                        Input("rss:url", "Feed URL", () => rssDraftUrl, v => { rssDraftUrl = (v ?? "").Trim(); },
+                            "Paste an RSS feed URL using {query} for the search term."));
+                    if (rssEditIndex >= 0)
+                        rssCard.Rows.Add(Buttons(Btn("rss:save", "Save changes", true), Btn("rss:cancel", "Cancel")));
+                    else
+                        rssCard.Rows.Add(Buttons(Btn("rss:save", "Add feed", true)));
+                    if (!string.IsNullOrWhiteSpace(rssStatus))
+                        rssCard.Rows.Add(Note(() => rssStatus, "rss:status"));
+                    if (st.RssFeeds != null && st.RssFeeds.Count > 0)
+                    {
+                        for (int i = 0; i < st.RssFeeds.Count; i++)
+                        {
+                            int idx = i;
+                            var feed = st.RssFeeds[idx];
+                            string title = string.IsNullOrWhiteSpace(feed.Name) ? RssFeedSource.DefaultNameForUrl(feed.Url) : feed.Name;
+                            string hintUrl = feed.Url ?? "";
+                            if (hintUrl.Length > 72) hintUrl = hintUrl.Substring(0, 69) + "...";
+                            rssCard.Rows.Add(Toggle_("rss:toggle:" + idx.ToString(CultureInfo.InvariantCulture), title, hintUrl));
+                            rssCard.Rows.Add(Buttons(
+                                Btn("rss:edit:" + idx.ToString(CultureInfo.InvariantCulture), "Edit"),
+                                Btn("rss:remove:" + idx.ToString(CultureInfo.InvariantCulture), "Remove")));
+                        }
+                    }
+                    else
+                    {
+                        rssCard.Rows.Add(Note(() => "No RSS feeds added yet. Add one here or in the RSS tab of Open stream.", "rss:empty"));
+                    }
+                    yield return rssCard;
 
-                    var addonsCard = Card("Stremio addons",
+                    var debridCard = Card("Debrid",
+                        Segments("debridprovider", "Provider", 94, () => st.DebridProvider, Pair("none", "None"), Pair("torbox", "TorBox"), Pair("realdebrid", "Real-Debrid")),
+                        MaskedInput("debridapikey", "API key", () => st.DebridApiKey, v => { st.DebridApiKey = (v ?? "").Trim(); debridStatus = null; Applied(); },
+                            "Saved locally. Resolves torrents to direct HTTPS playback without P2P."),
+                        Buttons(new Button_
+                        {
+                            Key = "debrid:test",
+                            Text = debridTesting ? "Testing..." : "Test",
+                            Primary = true,
+                            Enabled = () => !debridTesting && st.DebridProvider != "none" && !string.IsNullOrWhiteSpace(st.DebridApiKey),
+                        }));
+                    if (!string.IsNullOrWhiteSpace(debridStatus))
+                        debridCard.Rows.Add(Note(() => debridStatus, "debrid:status"));
+                    if (st.HasDebrid)
+                    {
+                        debridCard.Badge = () => DebridClient.ProviderDisplayName(st.DebridProvider);
+                        debridCard.BadgeActive = () => true;
+                    }
+                    yield return debridCard;
+
+                    yield return Card("Extra trackers",
+                        MultilineInput("streamtrackers", "Extra trackers", () => st.StreamTrackers, v =>
+                        {
+                            st.StreamTrackers = Settings.FormatExtraTrackersMultiline(v);
+                            NyaaClient.ExtraTrackers = st.StreamTrackers;
+                            Applied();
+                        }, "One udp:// or http(s):// tracker URL per line. Appended to P2P magnets."));
+
+                    var addonsCard = Card("Movies & Series",
+                        Toggle_("hideanimeinmovies", "Hide anime in Movies & Series", "Keep anime out of Movies & Series search results"),
                         Input("stremio:url", "Addon manifest URL", () => stremioDraftUrl, v => { stremioDraftUrl = (v ?? "").Trim(); },
                             "Paste https://.../manifest.json or stremio://... (P2P and Debrid)."),
                         Buttons(new Button_ { Key = "stremio:add", Text = stremioBusy ? "Checking..." : "Add addon", Primary = true, Enabled = () => !stremioBusy }));
@@ -515,12 +574,18 @@ namespace Blend
             ["streamcache"] = "torrent stream streaming cache ram memory buffer stremio",
             ["streamdownloaddir"] = "download save folder directory path stream streaming torrent",
             ["streaming:remove"] = "torrent stream streaming engine torrserver remove delete",
-            ["nyaaurl"] = "torrent stream streaming rss feed url search stremio magnet",
-            ["streamtrackers"] = "torrent stream streaming tracker trackers magnet announce peers",
-            ["stremio:url"] = "stremio addon torrentio movies series debrid manifest url stream streaming",
-            ["stremio:add"] = "stremio addon torrentio movies series debrid add stream streaming",
-            ["stremio:empty"] = "stremio addon torrentio movies series debrid",
-            ["stremio:status"] = "stremio addon torrentio movies series debrid",
+            ["rss:name"] = "torrent stream streaming rss feed name source search magnet",
+            ["rss:url"] = "torrent stream streaming rss feed url source search magnet",
+            ["rss:save"] = "torrent stream streaming rss feed add save source",
+            ["hideanimeinmovies"] = "hide anime movies series stremio search results filter debrid",
+            ["debridprovider"] = "debrid torbox real-debrid realdebrid cache cached stream direct https",
+            ["debridapikey"] = "debrid torbox real-debrid realdebrid api key token cache cached stream",
+            ["debrid:test"] = "debrid torbox real-debrid realdebrid test connection cache cached stream",
+            ["streamtrackers"] = "torrent stream streaming tracker trackers magnet announce peers udp http",
+            ["stremio:url"] = "stremio addon movies series debrid manifest url stream streaming",
+            ["stremio:add"] = "stremio addon movies series debrid add stream streaming",
+            ["stremio:empty"] = "stremio addon movies series debrid",
+            ["stremio:status"] = "stremio addon movies series debrid",
             ["update:check"] = "update updates version download latest upgrade release check",
             ["update:download"] = "update updates version download latest upgrade release",
             ["update:notes"] = "update updates version release notes changelog",

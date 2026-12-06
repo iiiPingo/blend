@@ -137,7 +137,7 @@ namespace Blend
         }
 
         public async Task OpenTorrentAsync(string magnetOrPath, int? preferredFileId = null, string displayTitleOverride = null,
-            bool downloadAndSave = false, string suggestedFileName = null)
+            bool downloadAndSave = false, string suggestedFileName = null, bool forceP2p = false)
         {
             if (closing || string.IsNullOrWhiteSpace(magnetOrPath)) return;
             if (!st.Streaming)
@@ -147,6 +147,8 @@ namespace Blend
             }
             if (player == null) { pendingFile = magnetOrPath; return; }
 
+            NyaaClient.ExtraTrackers = st.StreamTrackers;
+
             CancelAndDispose(ref streamCts);
             var cts = new CancellationTokenSource();
             streamCts = cts;
@@ -155,6 +157,66 @@ namespace Blend
 
             try
             {
+                if (!forceP2p && st.HasDebrid && (TorrEngine.IsMagnet(magnetOrPath) || TorrEngine.IsTorrentFile(magnetOrPath)))
+                {
+                    string provName = DebridClient.ProviderDisplayName(st.DebridProvider);
+                    ShowStreamStatus("Resolving via " + provName + "...");
+                    using (var dc = new DebridClient())
+                    {
+                        var res = await dc.ResolveTorrentAsync(st.DebridProvider, st.DebridApiKey, magnetOrPath.Trim(), ct);
+                        if (ct.IsCancellationRequested || closing) return;
+                        if (!res.IsOk || res.Value == null)
+                        {
+                            HideStreamStatus();
+                            string msg = !string.IsNullOrWhiteSpace(res.Message) ? res.Message : (provName + " could not resolve this torrent");
+                            if (streamToast != null && IsHandleCreated && Visible)
+                                streamToast.Pop(this, ToastArea(BottomBarShown), msg, "Use P2P",
+                                    () => _ = OpenTorrentAsync(magnetOrPath, preferredFileId, displayTitleOverride, downloadAndSave, suggestedFileName, forceP2p: true));
+                            else
+                                ShowToast(msg);
+                            return;
+                        }
+
+                        var torrent = res.Value;
+                        DebridFile chosen = null;
+                        if (torrent.VideoFiles.Count == 1)
+                            chosen = torrent.VideoFiles[0];
+                        else if (preferredFileId.HasValue)
+                            chosen = torrent.VideoFiles.FirstOrDefault(x => x.Id == preferredFileId.Value);
+
+                        if (chosen != null)
+                        {
+                            ShowStreamStatus("Getting direct link...");
+                            var linkRes = await dc.ResolveFileLinkAsync(st.DebridProvider, st.DebridApiKey, torrent, chosen, ct);
+                            if (ct.IsCancellationRequested || closing) return;
+                            HideStreamStatus();
+                            if (!linkRes.IsOk || string.IsNullOrWhiteSpace(linkRes.Value))
+                            {
+                                ShowToast(!string.IsNullOrWhiteSpace(linkRes.Message) ? linkRes.Message : "Could not get direct link");
+                                return;
+                            }
+                            string disp = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : chosen.FileName;
+                            OpenDirectStream(linkRes.Value, disp, downloadAndSave, chosen.SizeBytes, chosen.FileName);
+                            return;
+                        }
+
+                        HideStreamStatus();
+                        var rows = torrent.VideoFiles.Select(file =>
+                        {
+                            string sz = DebridClient.FormatFileSize(file.SizeBytes);
+                            string lbl = string.IsNullOrEmpty(sz) ? file.FileName : file.FileName + " · " + sz;
+                            return new PopupItem
+                            {
+                                Text = lbl,
+                                Click = () => _ = OpenDebridChosenFileAsync(torrent, file, displayTitleOverride, downloadAndSave),
+                            };
+                        }).ToList();
+                        var anchor = new Rectangle(Math.Max(S(16), (ClientSize.Width - S(420)) / 2), S(56), S(420), S(1));
+                        new PopupMenu(s, rows, 12, S(420)).OpenAt(this, anchor, "debridmain");
+                        return;
+                    }
+                }
+
                 if (!tools.TorrServerReady)
                 {
                     ShowStreamStatus("Downloading streaming engine...");
@@ -176,9 +238,12 @@ namespace Blend
 
                 string prevHash = CurrentStreamHash;
                 ShowStreamStatus("Connecting to peers...");
+                string linkToOpen = TorrEngine.IsMagnet(magnetOrPath)
+                    ? NyaaClient.AppendTrackersToMagnet(magnetOrPath.Trim(), st.StreamTrackers)
+                    : magnetOrPath.Trim();
                 TorrInfo info = TorrEngine.IsTorrentFile(magnetOrPath)
                     ? await torrEngine.AddTorrentFileAsync(magnetOrPath.Trim().Trim('"'), ct)
-                    : await torrEngine.AddMagnetOrUrlAsync(magnetOrPath.Trim(), ct);
+                    : await torrEngine.AddMagnetOrUrlAsync(linkToOpen, ct);
                 if (ct.IsCancellationRequested || closing) return;
 
                 if (info == null || info.VideoFiles.Count == 0)
@@ -220,6 +285,37 @@ namespace Blend
                 Log.Crash(ex);
                 HideStreamStatus();
                 if (!closing) ShowToast("Couldn't start stream: " + Short(ex));
+            }
+        }
+
+        async Task OpenDebridChosenFileAsync(DebridTorrent torrent, DebridFile file, string displayTitleOverride, bool downloadAndSave)
+        {
+            if (closing || torrent == null || file == null) return;
+            CancelAndDispose(ref streamCts);
+            var cts = new CancellationTokenSource();
+            streamCts = cts;
+            try
+            {
+                ShowStreamStatus("Getting direct link...");
+                using (var dc = new DebridClient())
+                {
+                    var linkRes = await dc.ResolveFileLinkAsync(st.DebridProvider, st.DebridApiKey, torrent, file, cts.Token);
+                    if (cts.Token.IsCancellationRequested || closing) return;
+                    HideStreamStatus();
+                    if (!linkRes.IsOk || string.IsNullOrWhiteSpace(linkRes.Value))
+                    {
+                        ShowToast(!string.IsNullOrWhiteSpace(linkRes.Message) ? linkRes.Message : "Could not get direct link");
+                        return;
+                    }
+                    string disp = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : file.FileName;
+                    OpenDirectStream(linkRes.Value, disp, downloadAndSave, file.SizeBytes, file.FileName);
+                }
+            }
+            catch (OperationCanceledException) { HideStreamStatus(); }
+            catch
+            {
+                HideStreamStatus();
+                if (!closing) ShowToast("Could not get direct link");
             }
         }
 

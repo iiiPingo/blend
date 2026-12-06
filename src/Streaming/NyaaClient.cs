@@ -14,12 +14,44 @@ namespace Blend
     enum NyaaSort { Seeders, Downloads, Newest, Size }
     enum NyaaCategory { AnimeEnglish, All }
 
+    sealed class RssFeedSource
+    {
+        public string Name = "";
+        public string Url = "";
+        public bool Enabled = true;
+
+        public static bool IsValidUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            string s = url.Trim();
+            if (!s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !s.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string test = s.Replace("{query}", "test");
+            return Uri.TryCreate(test, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host);
+        }
+
+        public static string DefaultNameForUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return "RSS feed";
+            try
+            {
+                string test = url.Trim().Replace("{query}", "test");
+                if (Uri.TryCreate(test, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host))
+                    return uri.Host;
+            }
+            catch { }
+            return "RSS feed";
+        }
+    }
+
     sealed class NyaaItem
     {
         public string Title;
         public string TorrentUrl;
         public string InfoHash;
         public string MagnetUri;
+        public string SourceName;
         public int Seeders;
         public int Leechers;
         public int Downloads;
@@ -129,12 +161,68 @@ namespace Blend
 
         public static string ExtraTrackers = "";   // from Settings; none built in
 
+        public static List<string> ParseExtraTrackers(string raw)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(raw)) return list;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var token in raw.Split(new[] { '\r', '\n', '|', ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = token.Trim();
+                if (!t.StartsWith("udp://", StringComparison.OrdinalIgnoreCase) &&
+                    !t.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                    !t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!Uri.TryCreate(t, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+                    continue;
+                if (seen.Add(t)) list.Add(t);
+            }
+            return list;
+        }
+
+        public static string AppendTrackersToMagnet(string magnetUri, string extraTrackersRaw)
+        {
+            if (string.IsNullOrWhiteSpace(magnetUri)) return magnetUri ?? "";
+            string m = magnetUri.Trim();
+            if (!m.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)) return m;
+            var extras = ParseExtraTrackers(extraTrackersRaw);
+            if (extras.Count == 0) return m;
+
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int qIdx = m.IndexOf('?');
+            if (qIdx >= 0 && qIdx + 1 < m.Length)
+            {
+                foreach (var part in m.Substring(qIdx + 1).Split('&'))
+                {
+                    if (!part.StartsWith("tr=", StringComparison.OrdinalIgnoreCase)) continue;
+                    string rawVal = part.Substring(3);
+                    if (rawVal.Length == 0) continue;
+                    try { existing.Add(Uri.UnescapeDataString(rawVal.Replace('+', ' ')).Trim()); }
+                    catch { existing.Add(rawVal.Trim()); }
+                }
+            }
+
+            var sb = new System.Text.StringBuilder(m);
+            foreach (var tr in extras)
+            {
+                if (existing.Add(tr))
+                    sb.Append("&tr=").Append(Uri.EscapeDataString(tr));
+            }
+            return sb.ToString();
+        }
+
         public static string BuildMagnet(string infoHash, string title)
         {
             string h = (infoHash ?? "").Trim().ToLowerInvariant();
             if (h.Length < 16) return "";
             string dn = string.IsNullOrWhiteSpace(title) ? "" : "&dn=" + Uri.EscapeDataString(title.Trim());
-            string tr = string.Join("", DefaultTrackers.Concat((ExtraTrackers ?? "").Split(new[] { ' ', ',', '|' }, StringSplitOptions.RemoveEmptyEntries)).Distinct().Select(t => "&tr=" + Uri.EscapeDataString(t)));
+            var allTrackers = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var t in DefaultTrackers)
+                if (seen.Add(t)) allTrackers.Add(t);
+            foreach (var t in ParseExtraTrackers(ExtraTrackers))
+                if (seen.Add(t)) allTrackers.Add(t);
+            string tr = string.Join("", allTrackers.Select(t => "&tr=" + Uri.EscapeDataString(t)));
             return "magnet:?xt=urn:btih:" + h + dn + tr;
         }
 
@@ -366,6 +454,109 @@ namespace Blend
                 default:
                     return items.OrderByDescending(i => i.Seeders).ThenByDescending(i => i.PubDateUtc).ToList();
             }
+        }
+
+        public static string DedupKey(NyaaItem item)
+        {
+            if (item == null) return "";
+            string h = (item.InfoHash ?? "").Trim().ToLowerInvariant();
+            if (h.Length >= 16) return "ih:" + h;
+            string mag = (item.MagnetUri ?? "").Trim();
+            if (mag.Length > 0)
+            {
+                string mh = DebridClient.ExtractInfoHashFromMagnet(mag);
+                if (mh.Length >= 16) return "ih:" + mh;
+                return "mag:" + mag.ToLowerInvariant();
+            }
+            string url = (item.TorrentUrl ?? "").Trim().ToLowerInvariant();
+            return url.Length > 0 ? "url:" + url : "title:" + (item.Title ?? "").Trim().ToLowerInvariant();
+        }
+
+        public static List<NyaaItem> MergeAndDeduplicate(IEnumerable<IEnumerable<NyaaItem>> batches)
+        {
+            var merged = new List<NyaaItem>();
+            if (batches == null) return merged;
+            var byKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var batch in batches)
+            {
+                if (batch == null) continue;
+                foreach (var item in batch)
+                {
+                    if (item == null) continue;
+                    string key = DedupKey(item);
+                    if (key.Length == 0) continue;
+                    if (byKey.TryGetValue(key, out int existingIdx))
+                    {
+                        var cur = merged[existingIdx];
+                        if (item.Seeders > cur.Seeders)
+                        {
+                            if (string.IsNullOrEmpty(item.SizeText) && !string.IsNullOrEmpty(cur.SizeText))
+                            {
+                                item.SizeText = cur.SizeText;
+                                item.SizeBytes = cur.SizeBytes;
+                            }
+                            if (item.Downloads <= 0 && cur.Downloads > 0) item.Downloads = cur.Downloads;
+                            if (!item.Trusted && cur.Trusted) item.Trusted = true;
+                            merged[existingIdx] = item;
+                        }
+                        else
+                        {
+                            if (string.IsNullOrEmpty(cur.SizeText) && !string.IsNullOrEmpty(item.SizeText))
+                            {
+                                cur.SizeText = item.SizeText;
+                                cur.SizeBytes = item.SizeBytes;
+                            }
+                            if (cur.Downloads <= 0 && item.Downloads > 0) cur.Downloads = item.Downloads;
+                            if (!cur.Trusted && item.Trusted) cur.Trusted = true;
+                        }
+                    }
+                    else
+                    {
+                        byKey[key] = merged.Count;
+                        merged.Add(item);
+                    }
+                }
+            }
+            return merged;
+        }
+
+        public async Task<List<NyaaItem>> SearchManyAsync(IEnumerable<RssFeedSource> feeds, string query, NyaaCategory category, bool trustedOnly, CancellationToken ct)
+        {
+            var active = (feeds ?? Enumerable.Empty<RssFeedSource>())
+                .Where(f => f != null && f.Enabled && !string.IsNullOrWhiteSpace(f.Url))
+                .ToList();
+            if (active.Count == 0) return new List<NyaaItem>();
+            if (active.Count == 1)
+            {
+                var one = await SearchAsync(active[0].Url, query, category, trustedOnly, ct).ConfigureAwait(false);
+                string srcName = string.IsNullOrWhiteSpace(active[0].Name) ? RssFeedSource.DefaultNameForUrl(active[0].Url) : active[0].Name;
+                foreach (var it in one) it.SourceName = srcName;
+                return one;
+            }
+
+            Exception firstError = null;
+            int succeeded = 0;
+            var tasks = active.Select(async feed =>
+            {
+                try
+                {
+                    var items = await SearchAsync(feed.Url, query, category, trustedOnly, ct).ConfigureAwait(false);
+                    string srcName = string.IsNullOrWhiteSpace(feed.Name) ? RssFeedSource.DefaultNameForUrl(feed.Url) : feed.Name;
+                    foreach (var it in items) it.SourceName = srcName;
+                    Interlocked.Increment(ref succeeded);
+                    return items;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    if (firstError == null) firstError = ex;
+                    return new List<NyaaItem>();
+                }
+            }).ToArray();
+
+            var batches = await Task.WhenAll(tasks).ConfigureAwait(false);
+            if (succeeded == 0 && firstError != null) throw firstError;
+            return MergeAndDeduplicate(batches);
         }
 
         public async Task<List<NyaaItem>> SearchAsync(string template, string query, NyaaCategory category, bool trustedOnly, CancellationToken ct)
