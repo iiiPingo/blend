@@ -1,4 +1,4 @@
-Blend 1.4.0 BETA
+Blend 1.4.1 BETA
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
@@ -7,6 +7,16 @@ ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Bl
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
 
 This is a beta. Things may still break.
+
+NEW IN 1.4.1:
+- Recently opened list in each tab of the stream window.
+- Rename button in Up next, with Undo.
+- Smooth UI switch in Settings > General.
+- Optional daily update check (off until you turn it on) and a What's new window.
+- Up next shows pictures for streams and finished downloads.
+- Blend no longer comes with a search source. Paste your own RSS feed URL with {query} in the stream window or in Settings > Streaming. A URL you already saved is kept.
+- Up next refills after a stream, after reopening a video and when you drop files.
+- Moving to the next streamed episode no longer saves the old position under the new one.
 
 NEW IN 1.4.0:
 - Visual polish and smooth eased motion across the player, bars, popups, and settings, with zero timer activity at rest during playback and full support for Windows Animation effects.
