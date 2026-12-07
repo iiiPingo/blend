@@ -303,7 +303,8 @@ namespace Blend
 
                 f.BarForTest.Press("audio"); Pump(50);
                 menu = PopupMenu.Current; menu.DisableAutoCloseForTest();
-                menu.ItemsForTest[Row("Audio sync")].Minus();
+                menu.ActivateForTest(Row("Audio sync")); Pump(30);
+                menu.ActivateForTest(Row("-50 ms"));
                 Eq("-0.05", fake.Get("audio-delay"), "audio sync -50ms");
                 PopupMenu.CloseCurrent(); Pump(300);
                 f.BarForTest.Press("more"); Pump(50);

@@ -431,9 +431,9 @@ namespace Blend
                 Ok(sf.Hits.ContainsKey("trackwhen:percent") || sf.Hits.ContainsKey("discordlink:mal"), "searching 'mal' finds MAL/tracking settings");
 
                 sf.SearchQuery = "dialogue"; Pump(30);
-                Ok(sf.Hits.ContainsKey("dialogueboost"), "searching 'dialogue' finds Dialogue boost");
-                sf.Press("dialogueboost");
-                Ok(s2.DialogueBoost, "toggling Dialogue boost inside search results works");
+                Ok(sf.Hits.ContainsKey("dialogueboost:medium"), "searching 'dialogue' finds Dialogue boost");
+                sf.Press("dialogueboost:medium");
+                Ok(s2.DialogueBoost == DialogueBoostLevel.Medium, "selecting Dialogue boost inside search results works");
 
                 sf.SearchQuery = "xyznonexistent999"; Pump(30);
                 Ok(!sf.Hits.ContainsKey("osdseconds:2") && sf.Hits.ContainsKey("search:clear"), "non-matching search shows empty results cleanly");
@@ -444,7 +444,7 @@ namespace Blend
                 sf.ClearSearch(); Pump(20);
                 Eq("", sf.SearchQuery, "ClearSearch empties query");
                 Eq("video", sf.Page, "clearing search restores the active tab");
-                Ok(sf.Hits.ContainsKey("dialogueboost") && !sf.Hits.ContainsKey("search:clear"), "restored tab shows its controls and hides clear button");
+                Ok(sf.Hits.ContainsKey("dialogueboost:off") && !sf.Hits.ContainsKey("search:clear"), "restored tab shows its controls and hides clear button");
             }
 
             // 3. Toast and VolumeHud honor OsdSeconds immediately via MainForm.ApplySettings

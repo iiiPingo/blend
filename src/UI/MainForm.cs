@@ -72,7 +72,7 @@ namespace Blend
         PartsPopup partsPop;
         Icon ownedIcon;
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
-        bool appliedSmoothMotion, appliedDialogueBoost, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
+        bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
         double prevEditPos;
         double? pendingSpeed;
         long saveDue = -1, lastResumeSaveMs, pendingSpeedUntilMs;
@@ -289,10 +289,10 @@ namespace Blend
             anime.Changed += () => { bar.Anime4K = anime.Mode; bar.Comparing = anime.Comparing; bar.Invalidate(); };
             anime.Apply();
             appliedSmoothMotion = st.SmoothMotion;
-            appliedDialogueBoost = st.DialogueBoost;
+            appliedAudioFx = AudioFx.Signature(st);
             appliedLockVideoShape = st.LockVideoShape;
             if (st.SmoothMotion) SmoothMotion.Apply(player, true);
-            if (st.DialogueBoost) DialogueBoost.Apply(player, true);
+            if (!AudioFx.IsDefault(st)) AudioFx.Apply(player, st);
             ApplyPicture();
             bars = new BlackBars(player, () => tools.EnsureFfmpegAsync(p => { }, CancellationToken.None));
             bars.Changed += () => { bar.BlackBars = bars.On; bar.BlackBarsBusy = bars.Busy; bar.Invalidate(); SyncVideoShape(); };
@@ -2429,7 +2429,7 @@ namespace Blend
                     break;
                 case "dialogueboost":
                     ToggleDialogueBoost();
-                    ShowToast(st.DialogueBoost ? "Dialogue boost on" : "Dialogue boost off");
+                    ShowToast("Dialogue boost: " + AudioFx.DialogueLabel(st.DialogueBoost));
                     break;
                 case "anime4k":
                 {

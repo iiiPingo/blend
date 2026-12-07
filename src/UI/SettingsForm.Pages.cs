@@ -56,7 +56,7 @@ namespace Blend
 
         sealed class Switch_ { public Func<bool> Get; public Action<bool> Set; }
         // Centred: the fill grows from the middle (0) either way, and a double click goes back to it
-        sealed class Slider_ { public double Min, Max, Step; public Func<double> Get; public Action<double> Set; public bool Centred; }
+        sealed class Slider_ { public double Min, Max, Step; public Func<double> Get; public Action<double> Set; public bool Centred; public Action LiveApply; }
 
         Dictionary<string, Switch_> switches;
         Dictionary<string, Slider_> sliders;
@@ -93,7 +93,7 @@ namespace Blend
                     { "screensharebar", On(() => st.ScreenShareProgressBar, v => st.ScreenShareProgressBar = v) },
                     { "blackbars", On(() => st.BlackBars, v => st.BlackBars = v) },
                     { "smoothmotion", On(() => st.SmoothMotion, v => st.SmoothMotion = v) },
-                    { "dialogueboost", On(() => st.DialogueBoost, v => st.DialogueBoost = v) },
+                    { "nightmode", On(() => st.NightMode, v => st.NightMode = v) },
                     { "resume", On(() => st.ResumePlayback, v => st.ResumePlayback = v) },
                     { "hold2x", On(() => st.Hold2x, v => st.Hold2x = v) },
                     { "autoskipintro", On(() => st.AutoSkipIntro, v => st.AutoSkipIntro = v) },
@@ -143,6 +143,18 @@ namespace Blend
                     picture.Centred = true;
                     sliders.Add(n, picture);
                 }
+                for (int i = 0; i < AudioFx.BandCount; i++)
+                {
+                    int idx = i;
+                    var band = Of(AudioFx.MinDb, AudioFx.MaxDb, AudioFx.DbStep, () => st.EqBands[idx], v => AudioFx.SetBand(st, idx, v));
+                    band.Centred = true;
+                    band.LiveApply = () => audioChanged?.Invoke();
+                    sliders.Add("eq:" + idx.ToString(CultureInfo.InvariantCulture), band);
+                }
+                var balance = Of(AudioFx.MinBalance, AudioFx.MaxBalance, 1, () => st.AudioBalance, v => st.AudioBalance = (int)Math.Round(v));
+                balance.Centred = true;
+                balance.LiveApply = () => audioChanged?.Invoke();
+                sliders.Add("audiobalance", balance);
                 return sliders;
             }
         }
@@ -161,6 +173,8 @@ namespace Blend
         static Row Note(Func<string> text, string key = null, bool prominent = false) => new Row { Kind = RowKind.Note, Key = key, Value = text, Prominent = prominent };
         static Row Segments(string key, string label, int width, Func<string> chosen, params KeyValuePair<string, string>[] options) =>
             new Row { Kind = RowKind.Segments, Key = key, Label = label, SegmentWidth = width, Value = chosen, Options = options };
+        static Row SegmentsHint(string key, string label, string hint, int width, Func<string> chosen, params KeyValuePair<string, string>[] options) =>
+            new Row { Kind = RowKind.Segments, Key = key, Label = label, Hint = hint, SegmentWidth = width, Value = chosen, Options = options };
         static Row Buttons(params Button_[] b) => new Row { Kind = RowKind.Buttons, Buttons = b };
         static Button_ Btn(string key, string text, bool primary = false) => new Button_ { Key = key, Text = text, Primary = primary };
         Row PictureSlider(string key, string label) => Slide(key, label, () => PictureAdjust.Format(PictureAdjust.Get(st, key)));
@@ -249,8 +263,24 @@ namespace Blend
                         PictureSlider("hue", "Hue"),
                         Note(() => "Changes show on the video as you drag, for every video. Double-click a slider to put it back to 0."),
                         Buttons(new Button_ { Key = "picturereset", Text = "Reset to default", Enabled = () => !PictureAdjust.IsDefault(st) }));
-                    yield return Card("Audio",
-                        Toggle_("dialogueboost", "Dialogue boost", "Makes quiet speech easier to hear without raising loud scenes"));
+                    var audioCard = Card("Audio enhancement",
+                        SegmentsHint("dialogueboost", "Dialogue boost", "Lifts voices and speech clarity without harshness", 62,
+                            () => AudioFx.DialogueKey(st.DialogueBoost),
+                            AudioFx.AllDialogue.Select(l => Pair(AudioFx.DialogueKey(l), AudioFx.DialogueLabel(l))).ToArray()),
+                        Toggle_("nightmode", "Night mode", "Evens out quiet whispers and loud explosions"),
+                        Segments("eqpreset", "Equalizer", 58, () => AudioFx.PresetKey(st.EqPreset),
+                            AudioFx.AllPresets.Select(p => Pair(AudioFx.PresetKey(p), AudioFx.PresetLabel(p))).ToArray()));
+                    for (int i = 0; i < AudioFx.BandCount; i++)
+                    {
+                        int idx = i;
+                        audioCard.Rows.Add(Slide("eq:" + idx.ToString(CultureInfo.InvariantCulture), AudioFx.BandLabels[idx], () => AudioFx.FormatDb(st.EqBands[idx])));
+                    }
+                    audioCard.Rows.Add(Segments("audiochannels", "Channels", 74, () => AudioFx.OutputKey(st.AudioChannels),
+                        AudioFx.AllOutputs.Select(o => Pair(AudioFx.OutputKey(o), AudioFx.OutputLabel(o))).ToArray()));
+                    audioCard.Rows.Add(Slide("audiobalance", "Balance", () => AudioFx.FormatBalance(st.AudioBalance)));
+                    audioCard.Rows.Add(Note(() => "Changes apply live with zero restart. Double-click any slider to reset it to 0."));
+                    audioCard.Rows.Add(Buttons(new Button_ { Key = "audioreset", Text = "Reset audio", Enabled = () => !AudioFx.IsDefault(st) }));
+                    yield return audioCard;
                     yield return Card("Subtitles",
                         Pick("subfont", "Font", () => Subtitles.FontText(st.Subs.Font)),
                         Slide("subsize", "Size", () => st.Subs.Size.ToString()),
@@ -568,7 +598,18 @@ namespace Blend
             ["gamma"] = "color colour picture video image gamma tone",
             ["hue"] = "color colour picture video image hue",
             ["picturereset"] = "color colour picture reset default",
-            ["dialogueboost"] = "audio dialogue voice speech boost quiet loud sound",
+            ["dialogueboost"] = "audio dialogue voice speech boost clarity quiet loud sound sync",
+            ["nightmode"] = "audio night mode loudness normalize normalizer dynaudnorm whisper explosion quiet loud",
+            ["eqpreset"] = "audio eq equalizer preset flat dialogue night bass cinema custom sound",
+            ["eq:0"] = "audio eq equalizer 60 hz sub bass low",
+            ["eq:1"] = "audio eq equalizer 230 hz bass warmth low mid",
+            ["eq:2"] = "audio eq equalizer 910 hz mid voice dialogue",
+            ["eq:3"] = "audio eq equalizer 3.6 khz vocal presence clarity dialogue",
+            ["eq:4"] = "audio eq equalizer 7.5 khz treble detail air",
+            ["eq:5"] = "audio eq equalizer 14 khz treble sparkle high",
+            ["audiochannels"] = "audio output channels auto stereo mono downmix headphones",
+            ["audiobalance"] = "audio balance left right center stereo pan",
+            ["audioreset"] = "audio reset default eq equalizer balance night dialogue sync",
             ["subfont"] = "sub subs subtitle font text style",
             ["subsize"] = "sub subs subtitle size text style",
             ["subpos"] = "sub subs subtitle position vertical",

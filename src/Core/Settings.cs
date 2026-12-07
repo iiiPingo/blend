@@ -74,7 +74,12 @@ namespace Blend
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
         public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
         public bool SmoothMotion;                        // smoothmotion=1: mpv display-resample interpolation
-        public bool DialogueBoost;                       // dialogueboost=1: dynaudnorm audio filter
+        public DialogueBoostLevel DialogueBoost = DialogueBoostLevel.Off; // dialogueboost=off|light|medium|strong (legacy 1 -> medium)
+        public bool NightMode;                           // nightmode=1: dynaudnorm late-night loudness normalizer
+        public AudioEqPreset EqPreset = AudioEqPreset.Flat; // eqpreset=flat|dialogue|night|bass|cinema|custom
+        public double[] EqBands = new double[AudioFx.BandCount]; // eqbands=6 comma-separated dB values (-12..+12)
+        public AudioOutputMode AudioChannels = AudioOutputMode.Auto; // audiochannels=auto|stereo|mono
+        public int AudioBalance;                         // audiobalance=-100..+100 (0 = center)
         public int Brightness, Contrast, Saturation, Gamma, Hue;   // brightness / contrast / saturation / gamma / hue: -100 to 100, 0 = as made
         public int SkipSeconds = 85;                     // introskip: how far to jump in a video without chapters
         public bool AutoPlayNext = true;                 // autoplaynext=0: stop after a video ends instead of advancing Up Next
@@ -240,6 +245,10 @@ namespace Blend
             TrackMinMinutes = Math.Max(0, Math.Min(20, TrackMinMinutes));
             if (TrackWhen != "outro" && TrackWhen != "end" && TrackWhen != "manual") TrackWhen = "percent";
             foreach (var n in PictureAdjust.Names) PictureAdjust.Set(this, n, PictureAdjust.Get(this, n));
+            EqBands = AudioFx.EnsureBands(EqBands);
+            if (EqPreset != AudioEqPreset.Custom)
+                EqBands = AudioFx.PresetBands(EqPreset);
+            AudioBalance = AudioFx.ClampBalance(AudioBalance);
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
@@ -341,7 +350,12 @@ namespace Blend
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
                         case "resume": s.ResumePlayback = v != "0"; break;
                         case "smoothmotion": s.SmoothMotion = v == "1"; break;
-                        case "dialogueboost": s.DialogueBoost = v == "1"; break;
+                        case "dialogueboost": s.DialogueBoost = AudioFx.ParseDialogue(v); break;
+                        case "nightmode": s.NightMode = v == "1"; break;
+                        case "eqpreset": s.EqPreset = AudioFx.ParsePreset(v); break;
+                        case "eqbands": s.EqBands = AudioFx.ParseBands(v); break;
+                        case "audiochannels": s.AudioChannels = AudioFx.ParseOutput(v); break;
+                        case "audiobalance": if (int.TryParse(v, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int bal)) s.AudioBalance = bal; break;
                         case "brightness":
                         case "contrast":
                         case "saturation":
@@ -571,7 +585,12 @@ namespace Blend
                 ["autosyncsubs"] = Flag(AutoSyncSubs),
                 ["resume"] = Flag(ResumePlayback),
                 ["smoothmotion"] = Flag(SmoothMotion),
-                ["dialogueboost"] = Flag(DialogueBoost),
+                ["dialogueboost"] = AudioFx.DialogueKey(DialogueBoost),
+                ["nightmode"] = Flag(NightMode),
+                ["eqpreset"] = AudioFx.PresetKey(EqPreset),
+                ["eqbands"] = AudioFx.SerializeBands(EqBands),
+                ["audiochannels"] = AudioFx.OutputKey(AudioChannels),
+                ["audiobalance"] = AudioFx.ClampBalance(AudioBalance).ToString(CultureInfo.InvariantCulture),
                 ["brightness"] = Brightness.ToString(CultureInfo.InvariantCulture),
                 ["contrast"] = Contrast.ToString(CultureInfo.InvariantCulture),
                 ["saturation"] = Saturation.ToString(CultureInfo.InvariantCulture),
@@ -647,7 +666,7 @@ namespace Blend
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "showrecent", "showrecentthumbs", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "rememberzoomsession", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "taskbarprogress", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
-            "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
+            "smoothmotion", "dialogueboost", "nightmode", "eqpreset", "eqbands", "audiochannels", "audiobalance", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "libraryfolders", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };

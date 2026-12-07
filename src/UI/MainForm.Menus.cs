@@ -58,6 +58,7 @@ namespace Blend
         // ---------------------------------------------------------------- audio
         public List<PopupItem> AudioPage(PageTurn turn, Action back)
         {
+            Action backAudio = () => turn(AudioPage(turn, back));
             var list = new List<PopupItem> { Title("Audio", back) };
             var tracks = Tracks("audio");
             foreach (var t in tracks)
@@ -68,22 +69,113 @@ namespace Blend
             if (tracks.Count == 0) list.Add(PopupItem.Note("This video has no audio track."));
             else list.Add(new PopupItem { Text = "No audio", Selected = !tracks.Any(t => t.Selected), Click = () => player?.Set("aid", "no") });
             list.Add(PopupItem.Line());
-            list.Add(PopupItem.Switch("Dialogue boost", () => st.DialogueBoost, ToggleDialogueBoost));
-            list.Add(PopupItem.Note("Evens out loud and quiet parts."));
+            list.Add(PopupItem.Link("Dialogue boost", AudioFx.DialogueLabel(st.DialogueBoost), () => turn(DialogueBoostPage(turn, backAudio))));
+            list.Add(new PopupItem { Text = "Night mode", Selected = st.NightMode, KeepOpen = true, Click = () => { ToggleNightMode(); turn(AudioPage(turn, back), true); } });
+            list.Add(PopupItem.Link("Sound preset", AudioFx.PresetLabel(st.EqPreset), () => turn(SoundPresetPage(turn, backAudio))));
+            double delayNow = Delay("audio-delay");
+            list.Add(PopupItem.Link("Audio sync", Math.Abs(delayNow) > 0.0005 ? AudioFx.FormatDelay(delayNow) : null, () => turn(AudioSyncPage(turn, backAudio))));
             list.Add(PopupItem.Line());
-            list.Add(AudioSync());
+            list.Add(new PopupItem { Text = "More audio settings...", Click = () => BeginInvoke((Action)(() => ShowSettings("video"))) });
             return list;
+        }
+
+        public List<PopupItem> DialogueBoostPage(PageTurn turn, Action back)
+        {
+            var list = new List<PopupItem> { Title("Dialogue boost", back) };
+            foreach (var lvl in AudioFx.AllDialogue)
+            {
+                var level = lvl;
+                list.Add(new PopupItem
+                {
+                    Text = AudioFx.DialogueLabel(level),
+                    Selected = st.DialogueBoost == level,
+                    KeepOpen = true,
+                    Click = () => { SetDialogueBoost(level); turn(DialogueBoostPage(turn, back), true); },
+                });
+            }
+            return list;
+        }
+
+        public List<PopupItem> SoundPresetPage(PageTurn turn, Action back)
+        {
+            var list = new List<PopupItem> { Title("Sound preset", back) };
+            foreach (var pr in AudioFx.AllPresets)
+            {
+                var preset = pr;
+                list.Add(new PopupItem
+                {
+                    Text = AudioFx.PresetLabel(preset),
+                    Selected = st.EqPreset == preset,
+                    KeepOpen = true,
+                    Click = () => { SetEqPreset(preset); turn(SoundPresetPage(turn, back), true); },
+                });
+            }
+            return list;
+        }
+
+        public List<PopupItem> AudioSyncPage(PageTurn turn, Action back)
+        {
+            double cur = Delay("audio-delay");
+            bool nonZero = Math.Abs(cur) > 0.0005;
+            var list = new List<PopupItem> { Title(nonZero ? "Audio sync (" + AudioFx.FormatDelay(cur) + ")" : "Audio sync", back) };
+            list.Add(new PopupItem { Text = "-50 ms", KeepOpen = true, Click = () => { NudgeAudioDelay(-0.05); turn(AudioSyncPage(turn, back), true); } });
+            list.Add(new PopupItem { Text = "+50 ms", KeepOpen = true, Click = () => { NudgeAudioDelay(0.05); turn(AudioSyncPage(turn, back), true); } });
+            list.Add(new PopupItem { Text = "-250 ms", KeepOpen = true, Click = () => { NudgeAudioDelay(-0.25); turn(AudioSyncPage(turn, back), true); } });
+            list.Add(new PopupItem { Text = "+250 ms", KeepOpen = true, Click = () => { NudgeAudioDelay(0.25); turn(AudioSyncPage(turn, back), true); } });
+            list.Add(PopupItem.Line());
+            list.Add(new PopupItem { Text = "Reset sync (0 ms)", Disabled = !nonZero, KeepOpen = true, Click = () => { ResetAudioDelay(); turn(AudioSyncPage(turn, back), true); } });
+            return list;
+        }
+
+        void SetDialogueBoost(DialogueBoostLevel level)
+        {
+            st.DialogueBoost = level;
+            ApplyAudioFx();
+            st.Save();
+            ShowToast("Dialogue boost: " + AudioFx.DialogueLabel(level));
         }
 
         void ToggleDialogueBoost()
         {
-            st.DialogueBoost = !st.DialogueBoost;
-            if (player != null) DialogueBoost.Apply(player, st.DialogueBoost);
+            int idx = Array.IndexOf(AudioFx.AllDialogue, st.DialogueBoost);
+            var next = AudioFx.AllDialogue[(idx + 1) % AudioFx.AllDialogue.Length];
+            st.DialogueBoost = next;
+            ApplyAudioFx();
             st.Save();
         }
 
+        void ToggleNightMode()
+        {
+            st.NightMode = !st.NightMode;
+            ApplyAudioFx();
+            st.Save();
+            ShowToast(st.NightMode ? "Night mode on" : "Night mode off");
+        }
+
+        void SetEqPreset(AudioEqPreset preset)
+        {
+            AudioFx.ApplyPreset(st, preset);
+            ApplyAudioFx();
+            st.Save();
+            ShowToast("Sound preset: " + AudioFx.PresetLabel(preset));
+        }
+
+        void NudgeAudioDelay(double deltaSec)
+        {
+            if (player == null) return;
+            double v = AudioFx.NudgeDelay(player, deltaSec);
+            ShowToast("Audio sync: " + AudioFx.FormatDelay(v));
+        }
+
+        void ResetAudioDelay()
+        {
+            if (player == null) return;
+            AudioFx.ResetDelay(player);
+            ShowToast("Audio sync: 0 ms");
+        }
+
         PopupItem AudioSync() => PopupItem.Stepper("Audio sync", () => Subtitles.AudioDelayText(Delay("audio-delay")), "-50ms", "+50ms",
-            () => Nudge("audio-delay", -0.05), () => Nudge("audio-delay", 0.05), () => ResetDelay("audio-delay"), () => Math.Abs(Delay("audio-delay")) > 0.0005);
+            () => NudgeAudioDelay(-0.05), () => NudgeAudioDelay(0.05), () => ResetAudioDelay(), () => Math.Abs(Delay("audio-delay")) > 0.0005);
 
         double Delay(string prop) => player == null ? 0 : Subtitles.Delay(player, prop);
         void Nudge(string prop, double by) { if (player != null) Subtitles.Nudge(player, prop, by); }

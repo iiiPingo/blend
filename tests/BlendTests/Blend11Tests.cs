@@ -273,18 +273,18 @@ namespace Blend
 
             p.Log.Clear();
             DialogueBoost.Apply(p, true);
-            Eq("af add @blendboost:dynaudnorm=f=250:g=15", p.Log.Last(), "dialogue boost adds labelled filter");
+            Ok(p.Log.Last().StartsWith("af add @blendvoice:"), "dialogue boost adds labelled filter");
             DialogueBoost.Apply(p, false);
-            Eq("af remove @blendboost", p.Log.Last(), "dialogue boost removes by label only");
+            Eq("af remove @blendvoice", p.Log.Last(), "dialogue boost removes by label only");
 
             // Settings round-trip for Stage 1 settings
             string sf = Path.Combine(sandbox, "s11.ini");
             var def = new Settings();
-            Ok(def.ResumePlayback && !def.SmoothMotion && !def.DialogueBoost, "Stage 1 defaults: resume on, smooth motion & dialogue boost off");
-            def.ResumePlayback = false; def.SmoothMotion = true; def.DialogueBoost = true;
+            Ok(def.ResumePlayback && !def.SmoothMotion && def.DialogueBoost == DialogueBoostLevel.Off, "Stage 1 defaults: resume on, smooth motion & dialogue boost off");
+            def.ResumePlayback = false; def.SmoothMotion = true; def.DialogueBoost = DialogueBoostLevel.Medium;
             def.Save(sf);
             var back = Settings.Load(sf);
-            Ok(!back.ResumePlayback && back.SmoothMotion && back.DialogueBoost, "Stage 1 settings round-trip");
+            Ok(!back.ResumePlayback && back.SmoothMotion && back.DialogueBoost == DialogueBoostLevel.Medium, "Stage 1 settings round-trip");
         }
 
         static void Stage1Window_()
@@ -312,15 +312,18 @@ namespace Blend
                 ctx = f.AutoSkipPage((rows, keep) => { }, null);
                 Ok(ctx.First(i => i.Text == "Auto-skip intro").Selected && ctx.First(i => i.Text == "Auto-skip outro").Selected, "context menu reflects checked state");
 
-                // Audio menu has Dialogue boost toggle that applies filter and saves
+                // Audio menu has Dialogue boost submenu that applies filter and saves
                 var audio = f.AudioPage((rows, keep) => { }, null);
                 var boostItem = audio.FirstOrDefault(i => i.Text == "Dialogue boost");
-                Ok(boostItem != null && !boostItem.On(), "Audio menu has Dialogue boost switch, off by default");
+                Ok(boostItem != null && boostItem.Detail == "Off", "Audio menu has Dialogue boost link, off by default");
+                var boostPage = f.DialogueBoostPage((rows, keep) => { }, null);
+                var medItem = boostPage.FirstOrDefault(i => i.Text == "Medium");
+                var offItem = boostPage.FirstOrDefault(i => i.Text == "Off");
                 fake.Log.Clear();
-                boostItem.Click();
-                Ok(st.DialogueBoost && Settings.Load().DialogueBoost && fake.Log.Contains("af add @blendboost:dynaudnorm=f=250:g=15"), "Dialogue boost turns on, applies filter, and saves");
-                boostItem.Click();
-                Ok(!st.DialogueBoost && !Settings.Load().DialogueBoost && fake.Log.Contains("af remove @blendboost"), "Dialogue boost turns off and removes filter by label");
+                medItem.Click();
+                Ok(st.DialogueBoost == DialogueBoostLevel.Medium && Settings.Load().DialogueBoost == DialogueBoostLevel.Medium && fake.Log.Any(x => x.StartsWith("af add @blendvoice:")), "Dialogue boost turns on, applies filter, and saves");
+                offItem.Click();
+                Ok(st.DialogueBoost == DialogueBoostLevel.Off && Settings.Load().DialogueBoost == DialogueBoostLevel.Off && fake.Log.Contains("af remove @blendvoice"), "Dialogue boost turns off and removes filter by label");
 
                 // Smooth motion applies live from ApplySettings
                 st.SmoothMotion = true; f.ApplySettingsForTest();

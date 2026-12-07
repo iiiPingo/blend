@@ -746,13 +746,15 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- settings
-        void ShowSettings()
+        void ShowSettings() => ShowSettings(null);
+
+        void ShowSettings(string initialPage)
         {
             using (var f = new SettingsForm(s, st, FileAssoc.IsRegistered, on =>
             {
                 FileAssoc.Choose(st, Application.ExecutablePath, on);
                 if (on) FileAssoc.OpenDefaultApps();
-            }, ApplySettings, ApplyPicture))
+            }, ApplySettings, ApplyPicture, ApplyAudioFx))
             {
                 f.Anime = aniSkip;
                 f.Trackers = trackers;
@@ -762,6 +764,7 @@ namespace Blend
                 f.PrepareForRestart = StopTorrEngineForSettings;
                 f.OfferUpdate(foundUpdate);
                 f.AnimeChanged = () => { var ps = player?.State; if (ps?.HasFile == true) { aniSkipStartedPath = null; StartAniSkipLookup(ps.Path, ps.Duration); } };
+                if (!string.IsNullOrEmpty(initialPage)) f.Page = initialPage;
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;   // a small corner window is no anchor
                 f.TopMost = TopMost;
                 WithDialog(() => f.ShowDialog(this));
@@ -794,12 +797,20 @@ namespace Blend
         }
 
         string appliedPicture;
+        string appliedAudioFx;
 
         void ApplyPicture()
         {
             if (player == null) return;
             appliedPicture = PictureAdjust.Signature(st);
             PictureAdjust.Apply(player, st);
+        }
+
+        void ApplyAudioFx()
+        {
+            if (player == null) return;
+            appliedAudioFx = AudioFx.Signature(st);
+            AudioFx.Apply(player, st);
         }
 
         // something changed in Settings: apply it live
@@ -846,7 +857,7 @@ namespace Blend
             if (anime != null && anime.Mode != st.Anime4K) SetAnime4K(st.Anime4K);
             if (bars != null && bars.On != st.BlackBars) SetBlackBars(st.BlackBars);
             if (st.SmoothMotion != appliedSmoothMotion) { appliedSmoothMotion = st.SmoothMotion; SmoothMotion.Apply(player, st.SmoothMotion); }
-            if (st.DialogueBoost != appliedDialogueBoost) { appliedDialogueBoost = st.DialogueBoost; DialogueBoost.Apply(player, st.DialogueBoost); }
+            if (AudioFx.Signature(st) != appliedAudioFx) ApplyAudioFx();
             if (PictureAdjust.Signature(st) != appliedPicture) ApplyPicture();
             if (st.LockVideoShape != appliedLockVideoShape)
             {

@@ -24,6 +24,7 @@ namespace Blend
         readonly Action<bool> setRegistered;
         readonly Action changed;
         readonly Action pictureChanged;      // the video follows a picture slider while it is dragged; the rest waits for release
+        readonly Action audioChanged;        // audio EQ / balance sliders apply live while dragged
         readonly View view;
         string note;
 
@@ -82,9 +83,10 @@ namespace Blend
             if (answer == DialogResult.OK) _ = DownloadAndApplyUpdateAsync();      // progress shows on the Updates card
         }
 
-        public SettingsForm(float scale, Settings settings, Func<bool> isRegistered, Action<bool> setRegistered, Action changed, Action pictureChanged = null)
+        public SettingsForm(float scale, Settings settings, Func<bool> isRegistered, Action<bool> setRegistered, Action changed, Action pictureChanged = null, Action audioChanged = null)
         {
             this.pictureChanged = pictureChanged ?? changed;
+            this.audioChanged = audioChanged ?? changed;
             s = scale;
             st = settings;
             this.isRegistered = isRegistered;
@@ -488,6 +490,10 @@ namespace Blend
             else if (key == "subfont") OpenPicker(key, FontPage());
             else if (key == "subreset") { st.Subs.Reset(); Applied(); }
             else if (key == "picturereset") { if (!PictureAdjust.IsDefault(st)) { PictureAdjust.Reset(st); Applied(); } }
+            else if (key.StartsWith("dialogueboost:", StringComparison.Ordinal)) { st.DialogueBoost = AudioFx.ParseDialogue(key.Substring("dialogueboost:".Length)); Applied(); }
+            else if (key.StartsWith("eqpreset:", StringComparison.Ordinal)) { AudioFx.ApplyPreset(st, AudioFx.ParsePreset(key.Substring("eqpreset:".Length))); Applied(); }
+            else if (key.StartsWith("audiochannels:", StringComparison.Ordinal)) { st.AudioChannels = AudioFx.ParseOutput(key.Substring("audiochannels:".Length)); Applied(); }
+            else if (key == "audioreset") { if (!AudioFx.IsDefault(st)) { AudioFx.Reset(st); Applied(); } }
             else if (key == "keysreset") { view.StopListening(); st.Shortcuts.Reset(); Applied(); }
             else if (key == "register") { setRegistered(true); note = "Done. Pick Blend for each type in Default apps."; view.Invalidate(); }
             else if (key == "unregister") { setRegistered(false); note = "Blend was removed from Open with and Default apps, and stays that way."; view.Invalidate(); }
@@ -715,7 +721,7 @@ namespace Blend
             value = Math.Max(sl.Min, Math.Min(sl.Max, value));
             bool differs = Math.Abs(value - sl.Get()) > 1e-9;
             if (differs) sl.Set(value);
-            if (sl.Centred && !save) { if (differs) { pictureChanged?.Invoke(); view.Invalidate(); } return; }
+            if (sl.Centred && !save) { if (differs) { if (sl.LiveApply != null) sl.LiveApply(); else pictureChanged?.Invoke(); view.Invalidate(); } return; }
             if (differs || save) Applied(save);
         }
 
@@ -1053,7 +1059,13 @@ namespace Blend
                         if (r.Hint == null) return S(40);
                         int hintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(Math.Max(S(80), width - S(92)), int.MaxValue), NoteFlags).Height;
                         return Math.Max(S(52), S(32) + hintH + S(6));
-                    case RowKind.Segments: case RowKind.Accents: return S(40);
+                    case RowKind.Segments:
+                        if (r.Hint == null) return S(40);
+                        int segW = S(r.SegmentWidth) * r.Options.Length;
+                        int segHintW = Math.Max(S(80), width - S(44) - segW);
+                        int segHintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(segHintW, int.MaxValue), NoteFlags).Height;
+                        return Math.Max(S(52), S(32) + segHintH + S(6));
+                    case RowKind.Accents: return S(40);
                     case RowKind.Pick:
                         if (r.Hint == null) return S(40);
                         int pickHintH = TextRenderer.MeasureText(r.Hint, fSmall, new Size(Math.Max(S(80), width - S(224)), int.MaxValue), NoteFlags).Height;
@@ -1114,7 +1126,8 @@ namespace Blend
                     case RowKind.Segments:
                     {
                         int each = S(r.SegmentWidth), px = at.Right - S(16) - each * r.Options.Length;
-                        foreach (var o in r.Options) { hits[r.Key + ":" + o.Key] = new Rectangle(px, at.Y + S(5), each, S(30)); px += each; }
+                        int py = at.Y + (at.Height - S(30)) / 2;
+                        foreach (var o in r.Options) { hits[r.Key + ":" + o.Key] = new Rectangle(px, py, each, S(30)); px += each; }
                         break;
                     }
                     case RowKind.Pick: hits[r.Key] = new Rectangle(at.Right - S(16) - S(180), at.Y + (at.Height - S(30)) / 2, S(180), S(30)); break;
@@ -1343,8 +1356,17 @@ namespace Blend
                     }
                     case RowKind.Segments:
                     {
-                        TextRenderer.DrawText(g, r.Label, fBody, label, Theme.Sub, Ux.L);
                         var all = r.Options.Select(o => hits[r.Key + ":" + o.Key]).Aggregate(Rectangle.Union);
+                        int segTextW = Math.Max(S(60), all.X - label.X - S(10));
+                        if (r.Hint != null)
+                        {
+                            TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y + S(6), segTextW, S(22)), Theme.Text, Ux.L);
+                            TextRenderer.DrawText(g, r.Hint, fSmall, new Rectangle(label.X, at.Y + S(28), segTextW, at.Height - S(30)), Theme.Dim, NoteFlags);
+                        }
+                        else
+                        {
+                            TextRenderer.DrawText(g, r.Label, fBody, new Rectangle(label.X, at.Y, segTextW, at.Height), Theme.Sub, Ux.L);
+                        }
                         Theme.Fill(g, Rectangle.Inflate(all, S(2), S(2)), Theme.CardSoft, S(10));
                         string curVal = r.Value();
                         Rectangle activeBox = Rectangle.Empty;
