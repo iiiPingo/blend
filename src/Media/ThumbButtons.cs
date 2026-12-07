@@ -13,6 +13,56 @@ namespace Blend
         public override string ToString() => On ? (Playing ? "pause" : "play") + (Prev ? " prev" : "") + (Next ? " next" : "") : "off";
     }
 
+    enum TaskbarProgressMode
+    {
+        NoProgress = 0x0,   // TBPF_NOPROGRESS
+        Normal = 0x2,       // TBPF_NORMAL (green)
+        Paused = 0x8,       // TBPF_PAUSED (yellow)
+    }
+
+    // Quantized taskbar playback progress state (pure, tested) for 0%-wasted-CPU COM updates.
+    struct TaskbarProgressState : IEquatable<TaskbarProgressState>
+    {
+        public const int Scale = 1000;
+        public TaskbarProgressMode Mode;
+        public int Value;   // 0..1000 (0 when NoProgress)
+
+        public static TaskbarProgressState Compute(bool enabled, bool hasFile, bool paused, double position, double duration)
+        {
+            if (!enabled || !hasFile || double.IsNaN(duration) || double.IsInfinity(duration) || duration <= 0)
+                return new TaskbarProgressState { Mode = TaskbarProgressMode.NoProgress, Value = 0 };
+            double pos = double.IsNaN(position) || double.IsInfinity(position) ? 0 : Math.Max(0, Math.Min(duration, position));
+            int quantized = (int)Math.Round((pos / duration) * Scale);
+            quantized = Math.Max(0, Math.Min(Scale, quantized));
+            return new TaskbarProgressState
+            {
+                Mode = paused ? TaskbarProgressMode.Paused : TaskbarProgressMode.Normal,
+                Value = quantized,
+            };
+        }
+
+        public bool Equals(TaskbarProgressState other) => Mode == other.Mode && Value == other.Value;
+        public override bool Equals(object obj) => obj is TaskbarProgressState s && Equals(s);
+        public override int GetHashCode() => ((int)Mode << 16) ^ Value;
+    }
+
+    // Pure change filter so COM SetProgressValue/SetProgressState is called only when state or quantized value changes.
+    sealed class TaskbarProgressThrottle
+    {
+        bool hasLast;
+        TaskbarProgressState last;
+
+        public void Reset() => hasLast = false;
+
+        public bool ShouldUpdate(TaskbarProgressState next)
+        {
+            if (hasLast && next.Equals(last)) return false;
+            last = next;
+            hasLast = true;
+            return true;
+        }
+    }
+
     // Previous, Play/Pause and Next under the taskbar preview (ITaskbarList3 thumbnail toolbar).
     // Windows sends a click as WM_COMMAND with THBN_CLICKED; the buttons must be added again after
     // every "TaskbarButtonCreated" message (the first one, and each Explorer restart).
@@ -26,12 +76,13 @@ namespace Blend
         ITaskbarList3 bar;
         bool added;
         ThumbState shown;
+        readonly TaskbarProgressThrottle progressThrottle = new TaskbarProgressThrottle();
         IntPtr iPrev, iNext, iPlay, iPause;
 
         public ThumbButtons(IntPtr hwnd) { this.hwnd = hwnd; }
 
-        // the taskbar button exists (again): add the buttons to it
-        public void Create(ThumbState state)
+        // the taskbar button exists (again): add the buttons to it and re-apply playback progress
+        public void Create(ThumbState state, TaskbarProgressState? progress = null)
         {
             try
             {
@@ -46,6 +97,26 @@ namespace Blend
                 Log.Note("taskbar buttons: added, showing " + state);
             }
             catch (Exception ex) { added = false; Log.Note("taskbar buttons: could not be added: " + ex.Message); }
+            if (progress.HasValue) UpdateProgress(progress.Value);
+        }
+
+        public void UpdateProgress(TaskbarProgressState state)
+        {
+            if (bar == null) return;
+            if (!progressThrottle.ShouldUpdate(state)) return;
+            try
+            {
+                if (state.Mode == TaskbarProgressMode.NoProgress)
+                {
+                    bar.SetProgressState(hwnd, (int)TaskbarProgressMode.NoProgress);
+                }
+                else
+                {
+                    bar.SetProgressValue(hwnd, (ulong)state.Value, TaskbarProgressState.Scale);
+                    bar.SetProgressState(hwnd, (int)state.Mode);
+                }
+            }
+            catch (Exception ex) { Log.Note("taskbar progress: update failed: " + ex.Message); }
         }
 
         public void Update(ThumbState state)
@@ -121,6 +192,7 @@ namespace Blend
         {
             if (bar != null) { try { Marshal.ReleaseComObject(bar); } catch { } bar = null; }
             added = false;
+            progressThrottle.Reset();
         }
 
         public void Dispose()

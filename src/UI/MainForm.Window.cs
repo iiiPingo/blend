@@ -125,8 +125,8 @@ namespace Blend
         {
             if (m.Msg == ThumbButtons.CreatedMessage && PlayerFactory == null)
             {
-                // the taskbar button exists, or Explorer restarted: (re)add Previous, Play/Pause, Next
-                (thumbs ?? (thumbs = new ThumbButtons(Handle))).Create(ThumbNow());
+                // the taskbar button exists, or Explorer restarted: (re)add Previous, Play/Pause, Next and progress
+                (thumbs ?? (thumbs = new ThumbButtons(Handle))).Create(ThumbNow(), ProgressNow());
             }
             else if (m.Msg == 0x0111 /* WM_COMMAND */ && (m.WParam.ToInt64() >> 16 & 0xFFFF) == ThumbButtons.Clicked)
             {
@@ -775,6 +775,7 @@ namespace Blend
         {
             bar.ShowSkip = st.ShowSkip;
             bar.ShowAnime4K = st.ShowAnime4K;
+            bar.ShowAnime4KOnBar = st.ShowAnime4KOnBar;
             bar.ShowCompare = st.ShowCompare;
             bar.ShowBarsButton = st.ShowBarsButton;
             top.ShowEdit = st.ShowEdit;
@@ -861,6 +862,7 @@ namespace Blend
             discordRpc?.SetClientId(st.DiscordClientId);
             discordRpc?.SetEnabled(st.DiscordRpc);
             thumbs?.Update(ThumbNow());
+            thumbs?.UpdateProgress(ProgressNow());
         }
 
         // ---------------------------------------------------------------- taskbar preview buttons
@@ -869,6 +871,16 @@ namespace Blend
         bool thumbPrev, thumbNext;
 
         public ThumbState ThumbStateForTest => ThumbNow();
+        public TaskbarProgressState TaskbarProgressForTest => ProgressNow();
+
+        TaskbarProgressState ProgressNow()
+        {
+            var ps = player?.State;
+            if (ps == null) return TaskbarProgressState.Compute(st.ShowTaskbarProgress, false, true, 0, 0);
+            bool has, paused; double pos, dur;
+            lock (ps) { has = ps.HasFile; paused = ps.Paused || ps.Eof; pos = ps.Position; dur = ps.Duration; }
+            return TaskbarProgressState.Compute(st.ShowTaskbarProgress, has, paused, pos, dur);
+        }
 
         ThumbState ThumbNow()
         {

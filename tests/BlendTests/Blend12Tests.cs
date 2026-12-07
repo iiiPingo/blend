@@ -595,7 +595,7 @@ namespace Blend
                 Ok(seekSub.Any(i => i.Detail == "Shift+Left") && seekSub.Any(i => i.Detail == "Shift+Right"), "Seek submenu uses shortened shortcut labels");
 
                 var zoomSub = mf.ZoomPage(null);
-                Eq(3, zoomSub.Count(i => i.Kind == PopupKind.Item), "Zoom submenu has Zoom in, Zoom out, Reset zoom");
+                Eq(4, zoomSub.Count(i => i.Kind == PopupKind.Item), "Zoom submenu has Zoom in, Zoom out, Reset zoom, Remember zoom until closed");
                 Ok(zoomSub.Any(i => i.Detail == "Ctrl+0"), "Zoom submenu uses shortened Ctrl+0 label");
 
                 var videoSub = mf.VideoPage((r, k) => { }, null);

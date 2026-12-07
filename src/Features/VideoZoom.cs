@@ -41,6 +41,9 @@ namespace Blend
 
         public bool Reset() { bool was = Zoomed; Factor = 1; return was; }
 
+        // When switching videos: keep the in-memory zoom if remembered for this session, otherwise reset to 100%.
+        public bool OnVideoSwitch(bool rememberInSession) => rememberInSession ? false : Reset();
+
         public string Mpv => (Math.Log(Factor) / Math.Log(2)).ToString("0.####", CultureInfo.InvariantCulture);
     }
 }

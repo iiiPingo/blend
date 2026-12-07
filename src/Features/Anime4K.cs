@@ -62,6 +62,7 @@ namespace Blend
         readonly IPlayer player;
         readonly string dir;
         public Anime4KMode Mode { get; private set; }
+        public Anime4KMode LastPreset { get; private set; } = Anime4KMode.Balanced;
         public bool Comparing { get; private set; }
         public event Action Changed;
 
@@ -70,6 +71,7 @@ namespace Blend
             this.player = player;
             dir = shaderDir;
             Mode = start;
+            if (start != Anime4KMode.Off) LastPreset = start;
         }
 
         public bool Active => Mode != Anime4KMode.Off && !Comparing;
@@ -79,9 +81,17 @@ namespace Blend
         public void SetMode(Anime4KMode m)
         {
             Mode = m;
+            if (m != Anime4KMode.Off) LastPreset = m;
             Comparing = false;
             Apply();
             Changed?.Invoke();
+        }
+
+        public Anime4KMode Toggle()
+        {
+            var next = Mode == Anime4KMode.Off ? LastPreset : Anime4KMode.Off;
+            SetMode(next);
+            return next;
         }
 
         public void BeginCompare()

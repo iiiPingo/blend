@@ -39,7 +39,7 @@ namespace Blend
         public double HideDelay = DefaultHideDelay;      // barhide: seconds the bars stay after the mouse rests (only written when picked)
         public double OsdSeconds = DefaultOsdSeconds;    // osdseconds: seconds on-screen OSD/toast messages stay visible
         public bool ShowSkip;                            // showskip=1: the Skip intro button on the bar (the shortcut is always there)
-        public bool ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true;
+        public bool ShowAnime4K = true, ShowAnime4KOnBar, ShowCompare = true, ShowBarsButton = true, ShowEdit = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true;
         public bool ShowRecentlyPlayed = true;           // showrecent=0: hide Recently played strip on EmptyView (Spacebar resume still works)
         public bool ShowRecentlyPlayedThumbs = true;     // showrecentthumbs=0: compact file-names-only strip on EmptyView
         public bool ChapterTicks = true;                 // chapterticks=0: a plain seek bar
@@ -50,6 +50,7 @@ namespace Blend
         public int SeekShort = 5;                        // seekshort: Left / Right seek step in seconds
         public int SeekLong = 30;                        // seeklong: Shift+Left / Right, J and L seek step in seconds
         public int ZoomStep = 10;                        // zoomstep: 2 | 5 | 10 | 25 percent per zoom step
+        public bool RememberZoomInSession = true;        // rememberzoomsession=0: reset zoom to 100% when switching videos
         public bool AutoSkipIntro, AutoSkipOutro;        // autoskipintro / autoskipoutro
         public bool AniSkip;                             // aniskip=1: look up intro/outro online when file has no chapters (off by default)
         public bool AniSkipAsk;                          // aniskipask=1: pop up a search when AniSkip can't tell which anime it is (off by default)
@@ -57,6 +58,7 @@ namespace Blend
         public int RenamePad = 2;                        // renamepad=2|3: episode number digits
         public string LastFolder = "";                   // lastfolder=path: where the folder picker opens next time
         public bool TaskbarButtons = true;               // taskbarbuttons=0: no Previous / Play / Next under the taskbar preview
+        public bool ShowTaskbarProgress = true;          // taskbarprogress=0: no playback progress indicator on the taskbar icon
         public bool FolderMenu;                          // foldermenu=1: "Identify and rename episodes with Blend" on the folder right-click menu
         public bool DiscordEpisodeTitle;                 // discordeptitle=1: show episode title line (looked up on MyAnimeList via Jikan)
         public string DiscordLink = "none";              // discordlink=mal|anilist|none (default none: never look up titles online automatically)
@@ -296,6 +298,7 @@ namespace Blend
                         case "osdseconds": if (Number(v, out double osd)) s.OsdSeconds = osd; break;
                         case "showskip": s.ShowSkip = v == "1"; break;
                         case "showanime4k": s.ShowAnime4K = v != "0"; break;
+                        case "showanime4konbar": s.ShowAnime4KOnBar = v == "1"; break;
                         case "showcompare": s.ShowCompare = v != "0"; break;
                         case "showbars": s.ShowBarsButton = v != "0"; break;
                         case "showedit": s.ShowEdit = v != "0"; break;
@@ -312,6 +315,7 @@ namespace Blend
                         case "seekshort": if (int.TryParse(v, out int sh)) s.SeekShort = sh; break;
                         case "seeklong": if (int.TryParse(v, out int lg)) s.SeekLong = lg; break;
                         case "zoomstep": if (int.TryParse(v, out int zs)) s.ZoomStep = zs; break;
+                        case "rememberzoomsession": s.RememberZoomInSession = v != "0"; break;
                         case "autoskipintro": s.AutoSkipIntro = v == "1"; break;
                         case "autoskipoutro": s.AutoSkipOutro = v == "1"; break;
                         case "aniskip": s.AniSkip = v == "1"; break;
@@ -321,6 +325,7 @@ namespace Blend
                         case "renamepad": if (int.TryParse(v, out int pad)) s.RenamePad = pad; break;
                         case "foldermenu": s.FolderMenu = v == "1"; break;
                         case "taskbarbuttons": s.TaskbarButtons = v != "0"; break;
+                        case "taskbarprogress": s.ShowTaskbarProgress = v != "0"; break;
                         case "discordposter": s.DiscordPoster = v == "1"; break;
                         case "discordeptitle": s.DiscordEpisodeTitle = v == "1"; break;
                         case "discordlink": s.DiscordLink = v == "mal" || v == "anilist" || v == "none" ? v : "none"; break;
@@ -526,6 +531,7 @@ namespace Blend
                 ["hold2x"] = Flag(Hold2x),
                 ["showskip"] = Flag(ShowSkip),
                 ["showanime4k"] = Flag(ShowAnime4K),
+                ["showanime4konbar"] = Flag(ShowAnime4KOnBar),
                 ["showcompare"] = Flag(ShowCompare),
                 ["showbars"] = Flag(ShowBarsButton),
                 ["showedit"] = Flag(ShowEdit),
@@ -542,6 +548,7 @@ namespace Blend
                 ["seekshort"] = SeekShort.ToString(CultureInfo.InvariantCulture),
                 ["seeklong"] = SeekLong.ToString(CultureInfo.InvariantCulture),
                 ["zoomstep"] = ZoomStep.ToString(CultureInfo.InvariantCulture),
+                ["rememberzoomsession"] = Flag(RememberZoomInSession),
                 ["osdseconds"] = Number(OsdSeconds),
                 ["autoskipintro"] = Flag(AutoSkipIntro),
                 ["autoskipoutro"] = Flag(AutoSkipOutro),
@@ -552,6 +559,7 @@ namespace Blend
                 ["renamepad"] = RenamePad.ToString(CultureInfo.InvariantCulture),
                 ["foldermenu"] = Flag(FolderMenu),
                 ["taskbarbuttons"] = Flag(TaskbarButtons),
+                ["taskbarprogress"] = Flag(ShowTaskbarProgress),
                 ["discordposter"] = Flag(DiscordPoster),
                 ["discordeptitle"] = Flag(DiscordEpisodeTitle),
                 ["trackwhen"] = TrackWhen,
@@ -635,9 +643,9 @@ namespace Blend
         static readonly string[] KeyOrder =
         {
             "theme", "accent", "smoothui", "autocheckupdates", "lastupdatecheck", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
-            "keepontop", "mini", "miniwindow", "pinstay", "screensharebar", "hold2x", "barhide", "showskip", "showanime4k", "showcompare",
+            "keepontop", "mini", "miniwindow", "pinstay", "screensharebar", "hold2x", "barhide", "showskip", "showanime4k", "showanime4konbar", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "showrecent", "showrecentthumbs", "chapterticks", "seekpreview", "newwindow",
-            "scrollstep", "seekshort", "seeklong", "zoomstep", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
+            "scrollstep", "seekshort", "seeklong", "zoomstep", "rememberzoomsession", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "taskbarprogress", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "libraryfolders", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",

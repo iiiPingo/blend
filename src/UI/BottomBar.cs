@@ -27,6 +27,9 @@ namespace Blend
         double seekFrac;
         float seekHotT, ghostFrac, volHoverT;
         bool hasGhostPos;
+        int segDragIdx = -1, segDragStartX, segDragTarget = -1;
+        bool segDragMoved;
+        float segDropX;
 
         public bool IsLayeredHosted { get; set; }
         public float DpiScale => s;
@@ -45,19 +48,20 @@ namespace Blend
         public double[] Keyframes = new double[0];
         public EditTimeline Timeline = new EditTimeline();
         // what Settings turns on and off
-        public bool ShowSkip, ShowAnime4K = true, ShowCompare = true, ShowBarsButton = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true, ShowSeekPreview = true;
+        public bool ShowSkip, ShowAnime4K = true, ShowAnime4KOnBar, ShowCompare = true, ShowBarsButton = true, ShowQueue = true, ShowCopy = true, ShowSpeed = true, ChapterTicks = true, ShowSeekPreview = true;
         public SkipKind? ActiveSkip;
         public int WheelStep = 5;
         public ShortcutMap Shortcuts = new ShortcutMap();      // for the keys in the hover hints
         public Func<double, Image> SeekThumbProvider;
 
-        public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp;
+        public event Action PlayPause, SkipIntro, MuteToggle, BlackBarsToggle, CopyFrame, FullscreenToggle, OpenFile, CompareDown, CompareUp, Anime4KToggle;
         public event Action<double> Seek, SeekStart, SeekMove, SeekEnd, TrimIn, TrimOut;     // Seek*: 0..1, TrimIn/Out: seconds
         public event Action<int> VolumeChange;                 // 0..150
         public event Action<Rectangle> Anime4KMenu, CopyMenu, AudioMenu, SubsMenu, SpeedMenu, MoreMenu, QueueMenu;   // anchor in client coords
         public event Action<string> Pressed;                   // any press (closes an open popup)
         public event Action<string, Rectangle> EditorAction;   // an editor button: its key and where it sits
         public event Action TrimDone;                          // a Start or End handle let go
+        public event Action<int, int> SegmentMoved;            // direct timeline drag-reorder: fromIndex, toIndex
 
         public const double SwapMs = 200;
         readonly Timer swapTimer = new Timer { Interval = 12 };
@@ -75,6 +79,7 @@ namespace Blend
                 bool onScreen = IsHandleCreated && (Visible || (Parent != null && Parent.Visible)) && Width > S(40) && Height > S(40);
                 var before = onScreen ? RenderRow() : null;
                 editMode = value;
+                CancelSegmentDrag();
                 hover = pressed = null;
                 hint.Cancel();
                 swapFrom?.Dispose();
@@ -134,14 +139,14 @@ namespace Blend
         int S(float v) => (int)Math.Round(v * s);
 
         public bool Seeking => pressed == "seek";
-        public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare" || pressed == "in" || pressed == "out";
+        public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare" || pressed == "in" || pressed == "out" || pressed == "segdrag";
 
         // ---------------------------------------------------------------- layout (also used by the tests)
         public Rectangle SeekRect => new Rectangle(S(18), S(8), Math.Max(S(40), Width - S(36)), S(EditMode ? 20 : 18));
         public IReadOnlyDictionary<string, Rectangle> Hits { get { DoLayout(); return hits; } }
         public bool Shows(string key) { DoLayout(); return hits.ContainsKey(key); }
 
-        static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "queue", "bars", "speed", "mute", "anime4k", "skip", "audio", "subs" };
+        static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "queue", "bars", "speed", "mute", "anime4k", "anime4kbar", "skip", "audio", "subs" };
         static readonly string[] EditDropOrder = { "edtext", "duration", "snapkf", "redo", "volume", "delpart", "keep", "split", "crop", "undo", "mute", "parts", "time", "setout", "setin" };
 
         sealed class Slot { public string Key; public int W, Gap; }
@@ -189,7 +194,7 @@ namespace Blend
         static readonly HashSet<string> PillKeys = new HashSet<string> { "setin", "setout", "split", "keep", "crop", "snapkf", "parts", "export", "done" };
 
         Rectangle Place(string key, int x, int y, int w, int h) =>
-            key == "anime4k" || key == "open" || (key == "skip" && !shortSkip) || (Editing && PillKeys.Contains(key)) ? new Rectangle(x, y + S(4), w, h - S(8)) : new Rectangle(x, y, w, h);
+            key == "anime4k" || key == "anime4kbar" || key == "open" || (key == "skip" && !shortSkip) || (Editing && PillKeys.Contains(key)) ? new Rectangle(x, y + S(4), w, h - S(8)) : new Rectangle(x, y, w, h);
 
         int Measure(string t, Font f) => TextRenderer.MeasureText(t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
         int PillW(params string[] texts) => texts.Max(t => Measure(t, fSmall)) + S(22);
@@ -204,7 +209,7 @@ namespace Blend
             Add("export", PillW("Export"), S(10));
             Add("redo", S(34), S(2));
             Add("undo", S(34), S(10));
-            Add("parts", PillW("00 parts") + S(10), S(6));
+            Add("parts", PillW("Sections (00)") + S(10), S(6));
             Add("snapkf", PillW("Snap KF"), S(4));
             Add("crop", PillW("Crop on"), S(4));
             Add("delpart", S(34), S(4));
@@ -248,7 +253,15 @@ namespace Blend
             Add("audio", S(36), S(8));
             if (ShowCopy) Add("copy", S(36), S(2));
             if (ShowBarsButton) Add("bars", S(36), S(2));
-            if (!drop.Contains("anime4k"))
+            if (ShowAnime4KOnBar)
+            {
+                if (!drop.Contains("anime4kbar"))
+                {
+                    if (ShowCompare) Add("compare", S(36), S(4));
+                    Add("anime4kbar", CompactAnime4KWidth(), 0);
+                }
+            }
+            else if (!drop.Contains("anime4k"))
             {
                 if (ShowCompare) Add("compare", S(36), S(4));
                 if (ShowAnime4K) Add("anime4k", PillWidth(), 0);
@@ -262,6 +275,8 @@ namespace Blend
             int widest = new[] { "Off", "Fast", "Balanced", "HQ", "Original" }.Max(t => Measure_(t, fSmall));
             return Math.Max(S(126), S(24) + Measure_("Anime4K", fText) + S(10) + widest + S(14));
         }
+
+        int CompactAnime4KWidth() => Math.Max(S(82), S(24) + Measure("Anime4K", fSmall) + S(12));
 
         int TimeWidth()
         {
@@ -372,26 +387,34 @@ namespace Blend
 
             if (Editing && Duration > 0 && Timeline != null && Timeline.Segments.Count > 0)
             {
-                var chrono = Timeline.Segments.Select((seg, idx) => new { seg, sel = idx == Timeline.Selected }).OrderBy(x => x.seg.Start).ToList();
+                var chrono = Timeline.Segments.Select((seg, idx) => new { seg, idx, sel = idx == Timeline.Selected }).OrderBy(x => x.seg.Start).ToList();
                 foreach (var item in chrono)
                 {
                     var seg = item.seg;
+                    bool lifting = segDragMoved && item.idx == segDragIdx;
                     float sf = (float)Math.Max(0, Math.Min(1, seg.Start / Duration));
                     float ef = (float)Math.Max(0, Math.Min(1, seg.End / Duration));
                     float sx = track.X + track.Width * sf, sw = Math.Max(3, track.Width * (ef - sf));
-                    var segRect = new RectangleF(sx, track.Y, sw, track.Height);
+                    var segRect = lifting
+                        ? new RectangleF(sx, track.Y - S(2f), sw, track.Height + S(2f))
+                        : new RectangleF(sx, track.Y, sw, track.Height);
                     if (seg.Keep)
                     {
-                        Color fill = item.sel ? Theme.Accent : Theme.Mix(Theme.Accent, Theme.CardHi, 0.25f);
+                        Color fill = lifting ? Theme.AccentHover : item.sel ? Theme.Accent : Theme.Mix(Theme.Accent, Theme.CardHi, 0.25f);
                         Theme.Fill(g, segRect, fill, th / 2f);
                     }
                     else
                     {
                         using (var path = Theme.Round(segRect, th / 2f))
-                        using (var hb = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(95, Theme.Dim), Theme.CardSoft))
+                        using (var hb = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(lifting ? 150 : 95, Theme.Dim), Theme.CardSoft))
                             g.FillPath(hb, path);
                     }
-                    if (item.sel) Theme.Stroke(g, segRect, Theme.Text, th / 2f, Math.Max(1.5f, 1.5f * s));
+                    if (lifting)
+                    {
+                        Theme.Fill(g, segRect, Color.FromArgb(46, 255, 255, 255), th / 2f);
+                        Theme.Stroke(g, segRect, Theme.Text, th / 2f, Math.Max(1.6f, 1.8f * s));
+                    }
+                    else if (item.sel) Theme.Stroke(g, segRect, Theme.Text, th / 2f, Math.Max(1.5f, 1.5f * s));
                 }
                 for (int i = 0; i < chrono.Count - 1; i++)
                 {
@@ -400,6 +423,15 @@ namespace Blend
                     float bx = track.X + track.Width * (float)(boundary / Duration);
                     g.FillRectangle(Theme.Brush(Color.FromArgb(230, 14, 15, 18)), bx - S(1.5f), track.Y - S(2), S(3), track.Height + S(4));
                     g.DrawLine(Theme.CachedPen(Theme.Text, Math.Max(1f, s)), bx, track.Y - S(2), bx, track.Bottom + S(2));
+                }
+                if (segDragMoved && segDragTarget >= 0)
+                {
+                    float dx = Math.Max(track.X, Math.Min(track.Right, segDropX));
+                    var glowR = new RectangleF(dx - S(3f), track.Y - S(5f), S(6f), track.Height + S(10f));
+                    Theme.Fill(g, glowR, Color.FromArgb(72, Theme.Accent), S(3f));
+                    var barR = new RectangleF(dx - S(1.25f), track.Y - S(4f), S(2.5f), track.Height + S(8f));
+                    Theme.Fill(g, barR, Theme.Accent, S(1.25f));
+                    Theme.Disc(g, new PointF(dx, track.Y - S(4.5f)), S(3f), Theme.Accent);
                 }
                 if (Keyframes != null && Keyframes.Length > 0)
                 {
@@ -559,6 +591,30 @@ namespace Blend
                 Surface.DrawText(g, Comparing ? "Original" : Blend.Anime4K.Label(Anime4K), fSmall, lab, aOn ? Theme.Text : Theme.Dim, Ux.R);
             }
 
+            if (hits.TryGetValue("anime4kbar", out var ab))
+            {
+                float hT = HoverVal("anime4kbar"), pT = PressVal("anime4kbar");
+                float settle = pT * 0.8f * s;
+                var abr = new RectangleF(ab.X, ab.Y + settle, ab.Width, ab.Height);
+                float rad = abr.Height / 2f;
+                if (aOn && !Comparing)
+                {
+                    Surface.DrawFrostedPill(g, abr, rad, hT, pT, s, baseAlpha: 185);
+                    int topA = (int)Math.Round(Motion.Lerp(56f, 82f, hT) * (1f - 0.25f * pT));
+                    int botA = (int)Math.Round(Motion.Lerp(28f, 44f, hT) * (1f - 0.25f * pT));
+                    Theme.FillGradient(g, abr, Color.FromArgb(topA, Theme.Accent), Color.FromArgb(botA, Theme.Accent), rad);
+                    Surface.DrawSpecularRim(g, abr, rad, Color.FromArgb(145, 255, 255, 255), Color.FromArgb(40, Theme.Accent), Math.Max(1f, s));
+                    Theme.Stroke(g, new RectangleF(abr.X + 0.5f, abr.Y + 0.5f, abr.Width - 1f, abr.Height - 1f), Color.FromArgb(185, Theme.Accent), rad, Math.Max(1f, s));
+                }
+                else
+                {
+                    Surface.DrawFrostedPill(g, abr, rad, hT, pT, s, baseAlpha: 170);
+                    if (hT > 0.01f || pT > 0.01f) DrawHoverHalo(g, abr, hT, pT, rad);
+                }
+                Theme.Disc(g, new PointF(abr.X + S(13), abr.Y + abr.Height / 2f), S(3.5f), aOn ? (Comparing ? Theme.Sub : Theme.Accent) : Theme.Dim);
+                var lab = new RectangleF(abr.X + S(21), abr.Y, abr.Width - S(29), abr.Height);
+                Surface.DrawText(g, "Anime4K", fSmall, lab, aOn && !Comparing ? Theme.Text : Motion.Lerp(Theme.Sub, Theme.Text, hT), Ux.C);
+            }
             if (hits.ContainsKey("compare")) Button(g, "compare", Theme.GCompare, fIcon, Comparing, aOn);
             if (hits.ContainsKey("bars"))
             {
@@ -631,7 +687,8 @@ namespace Blend
                 var pbr = new RectangleF(pr.X, pr.Y + pT * 0.8f * s, pr.Width, pr.Height);
                 Surface.DrawFrostedPill(g, pbr, pbr.Height / 2f, hT, pT, s, baseAlpha: 180);
                 var lab = new RectangleF(pbr.X + S(12), pbr.Y, pbr.Width - S(30), pbr.Height);
-                Surface.DrawText(g, n + (n == 1 ? " part" : " parts"), fSmall, lab, Theme.Text, Ux.L);
+                string label = n > 1 ? "Sections (" + n + ")" : "Sections";
+                Surface.DrawText(g, label, fSmall, lab, Theme.Text, Ux.L);
                 Surface.DrawGlyph(g, Theme.GChevron, fIconSmall, new RectangleF(pbr.Right - S(22), pbr.Y, S(14), pbr.Height), Theme.Sub);
             }
             if (hits.ContainsKey("undo")) Button(g, "undo", Theme.GUndo, fIcon, false, History != null && History.CanUndo);
@@ -836,6 +893,7 @@ namespace Blend
                 case "skip": return With(ActiveSkip == SkipKind.Outro ? "Skip outro" : "Skip intro", "skipintro");
                 case "mute": return Muted ? "Unmute" : "Mute";
                 case "anime4k": return "Anime4K upscaling";
+                case "anime4kbar": return "Anime4K: " + Blend.Anime4K.Label(Anime4K) + " (click to toggle, right-click for presets)";
                 case "compare": return "Hold to compare with the original";
                 case "bars": return BlackBars ? "Show black bars again" : "Remove black bars";
                 case "setin": return With("Set start to the playhead", "markin");
@@ -845,7 +903,7 @@ namespace Blend
                 case "delpart": return With(Timeline != null && Timeline.CanRemove() ? "Delete this part" : "Keep at least one part", "delpart");
                 case "crop": return With(CropMode ? "Close the crop frame" : "Crop the picture", "crop");
                 case "snapkf": return With(SnapKeyframes ? "Cuts snap to keyframes (clean lossless cuts)" : "Cuts land exactly where you put them", "snapkf");
-                case "parts": return "Parts: pick, reorder or delete";
+                case "parts": return "Sections: pick, reorder or delete";
                 case "undo": return With(History?.UndoName is string u ? "Undo " + u.ToLowerInvariant() : "Nothing to undo", "undo");
                 case "redo": return With(History?.RedoName is string rd ? "Redo " + rd.ToLowerInvariant() : "Nothing to redo", "redo");
                 case "export": return With(Timeline != null && Timeline.KeptCount > 0 ? "Export or shrink" : "Keep at least one part to export", "export");
@@ -868,6 +926,16 @@ namespace Blend
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (pressed == "segdrag")
+            {
+                if (!segDragMoved && Math.Abs(e.X - segDragStartX) > S(6))
+                {
+                    segDragMoved = true;
+                    preview.HidePreview();
+                }
+                if (segDragMoved) UpdateSegmentDrag(e.X);
+                return;
+            }
             if (pressed == "seek") { hoverX = e.X; UpdateGhostTarget(e.X); SeekAt(e.X, false); UpdateSeekPreview(e.X); return; }
             if (pressed == "in" || pressed == "out") { hoverX = e.X; TrimAt(pressed == "in", e.X); return; }
             if (pressed == "volume") { VolumeAt(e.X); return; }
@@ -905,9 +973,33 @@ namespace Blend
             if (e.Button == MouseButtons.Right)
             {
                 if (h == "copy") CopyMenu?.Invoke(hits["copy"]);
+                else if (h == "anime4kbar") Anime4KMenu?.Invoke(hits["anime4kbar"]);
+                else if (h == "anime4k") Anime4KMenu?.Invoke(hits["anime4k"]);
                 return;
             }
             if (e.Button != MouseButtons.Left || h == null || h == "time") return;
+            if (h == "seek" && Editing && Duration > 0 && Timeline != null && Timeline.Segments.Count > 1)
+            {
+                var sr = SeekRect;
+                float curFrac = (float)Math.Max(0, Math.Min(1, Position / Duration));
+                float playheadX = sr.X + sr.Width * curFrac;
+                if (Math.Abs(e.X - playheadX) > S(10))
+                {
+                    int segIdx = FindSegmentIndexAt(Fraction(e.X) * Duration);
+                    if (segIdx >= 0)
+                    {
+                        pressed = "segdrag";
+                        segDragIdx = segIdx;
+                        segDragStartX = e.X;
+                        segDragMoved = false;
+                        segDragTarget = -1;
+                        segDropX = e.X;
+                        Capture = true;
+                        Invalidate();
+                        return;
+                    }
+                }
+            }
             pressed = h;
             AnimateBtnPress(h, 1f);
             AnimateSliderHovers();
@@ -933,6 +1025,13 @@ namespace Blend
             pressed = null;
             AnimateBtnPress(was, 0f);
             Capture = false;
+            if (was == "segdrag")
+            {
+                FinishSegmentDrag(e.X, commit: e.Button == MouseButtons.Left);
+                AnimateSliderHovers();
+                Invalidate();
+                return;
+            }
             if (was == "seek") FinishSeek();
             if (was == "compare") CompareUp?.Invoke();
             if (was == "in" || was == "out") TrimDone?.Invoke();
@@ -949,6 +1048,7 @@ namespace Blend
                 string was = pressed;
                 pressed = null;
                 AnimateBtnPress(was, 0f);
+                if (was == "segdrag") CancelSegmentDrag();
                 if (was == "seek") FinishSeek();
                 if (was == "compare") CompareUp?.Invoke();
                 if (was == "in" || was == "out") TrimDone?.Invoke();
@@ -973,6 +1073,7 @@ namespace Blend
                 case "skip": SkipIntro?.Invoke(); break;
                 case "mute": MuteToggle?.Invoke(); break;
                 case "anime4k": Anime4KMenu?.Invoke(r); break;
+                case "anime4kbar": Anime4KToggle?.Invoke(); break;
                 case "bars": BlackBarsToggle?.Invoke(); break;
                 case "copy": CopyFrame?.Invoke(); break;
                 case "audio": AudioMenu?.Invoke(r); break;
@@ -992,6 +1093,80 @@ namespace Blend
             if (isIn) TrimIn?.Invoke(sec);
             else TrimOut?.Invoke(sec);
             Invalidate();
+        }
+
+        int FindSegmentIndexAt(double time)
+        {
+            if (Timeline == null) return -1;
+            for (int i = 0; i < Timeline.Segments.Count; i++)
+                if (time >= Timeline.Segments[i].Start - 0.001 && time <= Timeline.Segments[i].End + 0.001) return i;
+            return -1;
+        }
+
+        void UpdateSegmentDrag(int mouseX)
+        {
+            if (Timeline == null || Duration <= 0 || Timeline.Segments.Count <= 1 || segDragIdx < 0 || segDragIdx >= Timeline.Segments.Count) return;
+            var sr = SeekRect;
+            var chrono = Timeline.Segments.Select((seg, idx) => new { seg, idx }).OrderBy(x => x.seg.Start).ToList();
+            int dropSlot = chrono.Count;
+            for (int i = 0; i < chrono.Count; i++)
+            {
+                double mid = (chrono[i].seg.Start + chrono[i].seg.End) * 0.5;
+                float midX = sr.X + sr.Width * (float)Math.Max(0, Math.Min(1, mid / Duration));
+                if (mouseX < midX) { dropSlot = i; break; }
+            }
+            float indicatorX = dropSlot >= chrono.Count
+                ? sr.X + sr.Width * (float)Math.Max(0, Math.Min(1, chrono[chrono.Count - 1].seg.End / Duration))
+                : sr.X + sr.Width * (float)Math.Max(0, Math.Min(1, chrono[dropSlot].seg.Start / Duration));
+
+            int targetIdx;
+            if (dropSlot == 0) targetIdx = 0;
+            else if (dropSlot >= chrono.Count) targetIdx = Timeline.Segments.Count - 1;
+            else
+            {
+                int anchorIdx = chrono[dropSlot].idx;
+                targetIdx = segDragIdx < anchorIdx ? Math.Max(0, anchorIdx - 1) : anchorIdx;
+            }
+            segDragTarget = Math.Max(0, Math.Min(Timeline.Segments.Count - 1, targetIdx));
+            if (!Motion.AnimationsEnabled)
+            {
+                segDropX = indicatorX;
+                Invalidate();
+            }
+            else
+            {
+                Motion.SpringTo(this, "segDropX", segDropX, indicatorX, v => { segDropX = v; Invalidate(); }, naturalFreq: 42f, dampingRatio: 0.85f, epsilon: 0.5f, allowHidden: true);
+            }
+        }
+
+        void FinishSegmentDrag(int mouseX, bool commit)
+        {
+            int from = segDragIdx;
+            int to = segDragTarget;
+            bool wasDrag = segDragMoved;
+            CancelSegmentDrag();
+            if (!wasDrag)
+            {
+                if (commit && from >= 0 && Timeline != null)
+                {
+                    Timeline.SelectIndex(from);
+                    hoverX = mouseX;
+                    UpdateGhostTarget(mouseX);
+                    SeekAt(mouseX, true);
+                    FinishSeek();
+                }
+                return;
+            }
+            if (commit && from >= 0 && to >= 0 && from != to)
+                SegmentMoved?.Invoke(from, to);
+        }
+
+        void CancelSegmentDrag()
+        {
+            segDragIdx = -1;
+            segDragTarget = -1;
+            segDragMoved = false;
+            Motion.Cancel(this, "segDropX");
         }
 
         readonly VolumeWheel wheel = new VolumeWheel();

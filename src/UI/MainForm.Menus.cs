@@ -243,7 +243,7 @@ namespace Blend
             if (file && !bar.Shows("subs")) list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
             if (file && !bar.Shows("queue")) list.Add(new PopupItem { Text = "Up next queue", Click = () => BeginInvoke((Action)(() => OpenQueuePopup(bar.Bounds))) });
             if (!bar.Shows("speed")) list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
-            if (!bar.Shows("anime4k")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
+            if (!bar.Shows("anime4k") && !bar.Shows("anime4kbar")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             if (file)
             {
                 list.Add(new PopupItem { Text = "Export or shrink...", Detail = st.Shortcuts.Text("export"), Disabled = IsStream, Click = () => BeginInvoke((Action)OpenExport) });
@@ -306,12 +306,22 @@ namespace Blend
             };
         }
 
-        public List<PopupItem> ZoomPage(Action back) => new List<PopupItem>
+        public List<PopupItem> ZoomPage(Action back) => ZoomPage(null, back);
+
+        public List<PopupItem> ZoomPage(PageTurn turn, Action back) => new List<PopupItem>
         {
             Title("Zoom", back),
             Row(ShortcutMap.LabelFor("zoomin", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomin", () => ZoomBy(1), zoom.Factor < VideoZoom.Max),
             Row(ShortcutMap.LabelFor("zoomout", st.SeekShort, st.SeekLong, st.ZoomStep), "zoomout", () => ZoomBy(-1), zoom.Factor > VideoZoom.Min),
             Row(zoom.Zoomed ? "Reset zoom (" + zoom.Percent + "%)" : "Reset zoom", "zoomreset", () => ResetZoom(), zoom.Zoomed),
+            PopupItem.Line(),
+            new PopupItem
+            {
+                Text = "Remember zoom until closed",
+                Selected = st.RememberZoomInSession,
+                KeepOpen = true,
+                Click = () => { ToggleRememberZoomInSession(); turn?.Invoke(ZoomPage(turn, back), true); },
+            },
         };
 
         public List<PopupItem> SeekPage(Action back) => new List<PopupItem>
@@ -382,7 +392,7 @@ namespace Blend
             list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
             list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
             list.Add(PopupItem.Link("Video", null, () => turn(VideoPage(turn, back))));
-            list.Add(PopupItem.Link("Zoom", zoom.Zoomed ? zoom.Percent + "%" : null, () => turn(ZoomPage(back))));
+            list.Add(PopupItem.Link("Zoom", zoom.Zoomed ? zoom.Percent + "%" : null, () => turn(ZoomPage(turn, back))));
             list.Add(PopupItem.Link("Seek", null, () => turn(SeekPage(back))));
             list.Add(PopupItem.Link("Auto-skip", null, () => turn(AutoSkipPage(turn, back))));
             list.Add(PopupItem.Line());

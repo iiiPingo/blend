@@ -73,6 +73,7 @@ namespace Blend
                     { "smoothui", On(() => st.SmoothUi, v => { st.SmoothUi = v; Motion.SmoothUi = v; }) },
                     { "showskip", On(() => st.ShowSkip, v => st.ShowSkip = v) },
                     { "showanime4k", On(() => st.ShowAnime4K, v => st.ShowAnime4K = v) },
+                    { "showanime4konbar", On(() => st.ShowAnime4KOnBar, v => st.ShowAnime4KOnBar = v) },
                     { "showcompare", On(() => st.ShowCompare, v => st.ShowCompare = v) },
                     { "showbars", On(() => st.ShowBarsButton, v => st.ShowBarsButton = v) },
                     { "showedit", On(() => st.ShowEdit, v => st.ShowEdit = v) },
@@ -85,6 +86,8 @@ namespace Blend
                     { "seekpreview", On(() => st.SeekPreview, v => st.SeekPreview = v) },
                     { "newwindow", On(() => st.NewWindow, v => st.NewWindow = v) },
                     { "taskbarbuttons", On(() => st.TaskbarButtons, v => st.TaskbarButtons = v) },
+                    { "taskbarprogress", On(() => st.ShowTaskbarProgress, v => st.ShowTaskbarProgress = v) },
+                    { "rememberzoomsession", On(() => st.RememberZoomInSession, v => st.RememberZoomInSession = v) },
                     { "lockshape", On(() => st.LockVideoShape, v => st.LockVideoShape = v) },
                     { "pinstay", On(() => st.PinStayInPlace, v => st.PinStayInPlace = v) },
                     { "screensharebar", On(() => st.ScreenShareProgressBar, v => st.ScreenShareProgressBar = v) },
@@ -213,6 +216,7 @@ namespace Blend
                         Slide("seekshort", "Short seek (Left / Right)", () => st.SeekShort + "s"),
                         Slide("seeklong", "Long seek (Shift+Left / Right, J)", () => st.SeekLong + "s"),
                         Segments("zoomstep", "Zoom step", 56, () => st.ZoomStep.ToString(CultureInfo.InvariantCulture), Pair("2", "2%"), Pair("5", "5%"), Pair("10", "10%"), Pair("25", "25%")),
+                        Toggle_("rememberzoomsession", "Remember zoom until closed", "Keep your zoom level across videos until Blend closes"),
                         Segments("osdseconds", "OSD timer", 52, () => OsdKey(st.OsdSeconds), Pair("1", "1s"), Pair("1.5", "1.5s"), Pair("2", "2s"), Pair("3", "3s"), Pair("5", "5s")));
                     yield return Card("Seek bar",
                         Toggle_("chapterticks", "Chapter marks"),
@@ -233,6 +237,7 @@ namespace Blend
                 case "video":
                     yield return Card("Video",
                         Segments("anime4k", "Anime4K preset", 84, () => Anime4K.Name(st.Anime4K), Anime4K.All.Select(m => Pair(Anime4K.Name(m), Anime4K.Label(m))).ToArray()),
+                        Toggle_("showanime4konbar", "Show Anime4K button on player bar", "Quick toggle on the bottom dock"),
                         Toggle_("blackbars", "Remove black bars", "Applies to every video"),
                         Toggle_("smoothmotion", "Smooth motion", "Blends frames to match your screen"),
                         Note(() => "Works best while Blend is focused (Windows may throttle background windows)."));
@@ -434,7 +439,8 @@ namespace Blend
                         Toggle_("newwindow", "Open each video in its own window", "Off reuses the open window"),
                         Toggle_("lockshape", "Lock window to video shape", "Keeps the window at the video's shape when resizing; hold Shift to resize freely"),
                         Toggle_("pinstay", "Keep window in place when pinning", "Stay at the current position instead of jumping to the last pinned spot"),
-                        Toggle_("taskbarbuttons", "Taskbar preview buttons", "Previous, Play/Pause and Next under Blend's taskbar preview"));
+                        Toggle_("taskbarbuttons", "Taskbar preview buttons", "Previous, Play/Pause and Next under Blend's taskbar preview"),
+                        Toggle_("taskbarprogress", "Show playback progress on taskbar", "Shows video progress and paused state on the taskbar icon"));
                     yield return Card("Screen share",
                         Toggle_("screensharebar", "Show progress bar in screen share", "Keeps the playback bar visible when sharing Blend's window"));
                     yield return Card("Player bar",
@@ -530,6 +536,7 @@ namespace Blend
             ["lockshape"] = "window shape aspect ratio lock resize",
             ["pinstay"] = "pin top mini position place stay window",
             ["taskbarbuttons"] = "taskbar preview buttons thumbnail media controls",
+            ["taskbarprogress"] = "taskbar progress bar paused icon status",
             ["screensharebar"] = "share screen screenshare stream obs discord progress bar playback",
             ["foldermenu"] = "folder context right-click menu shell explorer rename",
             ["register"] = "file association default apps open with video player mkv mp4",
@@ -541,6 +548,7 @@ namespace Blend
             ["seekshort"] = "seek skip jump short arrow left right",
             ["seeklong"] = "seek skip jump long shift j",
             ["zoomstep"] = "zoom magnify scale step percent",
+            ["rememberzoomsession"] = "zoom remember memory session keep reset",
             ["osdseconds"] = "osd toast notification overlay popup timer duration seconds message",
             ["chapterticks"] = "chapter ticks marks seek bar",
             ["seekpreview"] = "seekbar hover preview thumbnail scrub",
@@ -551,6 +559,7 @@ namespace Blend
             ["audiolang"] = "audio dub language track sound",
             ["sublang"] = "sub subs subtitle language track",
             ["anime4k"] = "anime4k upscale shader sharpness video quality",
+            ["showanime4konbar"] = "anime4k upscale bar dock button shader",
             ["blackbars"] = "black bars letterbox pillarbox crop video",
             ["smoothmotion"] = "smooth motion interpolation fps 60fps video",
             ["brightness"] = "color colour picture video image brightness",

@@ -249,10 +249,10 @@ namespace Blend
         string Tip(string key)
         {
             if (key == null) return null;
-            if (key.StartsWith("up:")) return "Move earlier in the export";
-            if (key.StartsWith("down:")) return "Move later in the export";
-            if (key.StartsWith("del:")) return int.TryParse(key.Substring(4), out int d) && timeline.CanRemove(d) ? "Delete this part" : "Keep at least one part";
-            if (key.StartsWith("keep:")) return "Keep or cut this part";
+            if (key.StartsWith("up:")) return "Move section earlier in the export";
+            if (key.StartsWith("down:")) return "Move section later in the export";
+            if (key.StartsWith("del:")) return int.TryParse(key.Substring(4), out int d) && timeline.CanRemove(d) ? "Delete this section" : "Keep at least one section";
+            if (key.StartsWith("keep:")) return "Keep or cut this section";
             return null;
         }
 
@@ -281,9 +281,9 @@ namespace Blend
             Theme.Fill(g, surface, Theme.MenuBack, S(10));
             Theme.FillGradient(g, surface, Color.FromArgb(236, Theme.GlassTop), Color.FromArgb(236, Theme.GlassBottom), S(10));
 
-            // header: Parts, and what the export will hold
+            // header: Sections, and what the export will hold
             int pad = S(14);
-            TextRenderer.DrawText(g, "Parts", fTitle, new Rectangle(pad, 0, S(120), HeaderH), Theme.Text, Ux.L);
+            TextRenderer.DrawText(g, "Sections", fTitle, new Rectangle(pad, 0, S(120), HeaderH), Theme.Text, Ux.L);
             string summary = timeline.KeptCount + " kept, " + BottomBar.Time(timeline.KeptDuration);
             TextRenderer.DrawText(g, summary, fSmall, new Rectangle(S(90), 0, Width - S(90) - pad, HeaderH), Theme.Accent, Ux.R);
 
@@ -311,6 +311,11 @@ namespace Blend
                         Theme.FillGradient(g, row, Color.FromArgb(24, Theme.Accent), Color.FromArgb(10, Theme.Accent), S(7));
                         Theme.DrawTopHighlight(g, row, S(7));
                         Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1, s));
+                    }
+                    if (dragMoved && dragPart == i)
+                    {
+                        Theme.Fill(g, row, Color.FromArgb(36, Theme.Accent), S(7));
+                        Theme.Stroke(g, row, Theme.Accent, S(7), Math.Max(1.5f, 1.5f * s));
                     }
     
 
@@ -344,19 +349,23 @@ namespace Blend
         {
             if (!hits.TryGetValue(key, out var r)) return;
             bool hot = enabled && hover == key;
-            if (warn) Theme.Fill(g, r, Color.FromArgb(60, Theme.Red), S(5));
-            else if (hot) Theme.Fill(g, r, Theme.CardHi, S(5));
-            Theme.Glyph(g, glyph, fGlyph, r, !enabled ? Theme.Track : warn ? Theme.Red : hot ? Theme.Text : Theme.Sub);
+            bool down = enabled && pressed == key;
+            var rr = down ? new Rectangle(r.X, r.Y + Math.Max(1, S(1)), r.Width, r.Height) : r;
+            if (warn) Theme.Fill(g, rr, Color.FromArgb(down ? 95 : 60, Theme.Red), S(5));
+            else if (hot || down) Theme.Fill(g, rr, down ? Theme.CardPress : Theme.CardHi, S(5));
+            Theme.Glyph(g, glyph, fGlyph, rr, !enabled ? Theme.Track : warn ? Theme.Red : hot ? Theme.Text : Theme.Sub);
         }
 
         void DrawMiniBtn(string key, string text, Graphics g, bool active, bool warn, bool enabled)
         {
             if (!hits.TryGetValue(key, out var r)) return;
             bool hot = enabled && hover == key;
-            Color bg = !enabled ? Color.Transparent : warn ? Color.FromArgb(60, Theme.Red) : active ? Theme.AccentSoft : hot ? Theme.CardHi : Theme.Card;
+            bool down = enabled && pressed == key;
+            var rr = down ? new Rectangle(r.X, r.Y + Math.Max(1, S(1)), r.Width, r.Height) : r;
+            Color bg = !enabled ? Color.Transparent : warn ? Color.FromArgb(down ? 95 : 60, Theme.Red) : active ? Theme.AccentSoft : down ? Theme.CardPress : hot ? Theme.CardHi : Theme.Card;
             Color fg = !enabled ? Theme.Track : warn ? Theme.Red : active ? Theme.Accent : hot ? Theme.Text : Theme.Sub;
-            if (bg != Color.Transparent) Theme.Fill(g, r, bg, S(5));
-            TextRenderer.DrawText(g, text, fSmall, r, fg, Ux.C);
+            if (bg != Color.Transparent) Theme.Fill(g, rr, bg, S(5));
+            TextRenderer.DrawText(g, text, fSmall, rr, fg, Ux.C);
         }
 
         // one translucent pill glides to the hovered row (its buttons count as the row) and fades in and out

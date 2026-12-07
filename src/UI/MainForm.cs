@@ -57,6 +57,7 @@ namespace Blend
         List<SkipSegment> onlineSkips = new List<SkipSegment>();
         IPlayer player;
         Anime4KController anime;
+        Anime4KMode lastAnime4KPreset = Anime4KMode.Balanced;
         BlackBars bars;
         MediaProber prober;
         ThumbCache thumbCache;
@@ -283,6 +284,7 @@ namespace Blend
             Subtitles.Apply(player, st.Subs);
             Languages.Apply(player, st.Watch, st.AudioLang, st.SubLang);
             appliedTracks = TrackPrefs;
+            if (st.Anime4K != Anime4KMode.Off) lastAnime4KPreset = st.Anime4K;
             anime = new Anime4KController(player, tools.ShaderDir, st.Anime4K);
             anime.Changed += () => { bar.Anime4K = anime.Mode; bar.Comparing = anime.Comparing; bar.Invalidate(); };
             anime.Apply();
@@ -348,6 +350,7 @@ namespace Blend
                 KeepAwake.Set(ps.Playing);
                 smtc?.SetStatus(Smtc.StatusFor(ps));
                 thumbs?.Update(ThumbNow());
+                thumbs?.UpdateProgress(ProgressNow());
                 smtc?.SetTitle(ps.HasFile
                     ? (IsStream && !string.IsNullOrEmpty(CurrentDisplayName) ? Path.GetFileNameWithoutExtension(CurrentDisplayName) : (ps.Title ?? Path.GetFileNameWithoutExtension(ps.Path)))
                     : null);
@@ -396,8 +399,11 @@ namespace Blend
             if (!wasEof && ps.Eof && ps.HasFile)
             {
                 wasEof = true;
-                SaveResumeProgress(true);
-                if (stopAfterCurrent) DisarmStopAfter(true);
+                if (!editMode)
+                {
+                    SaveResumeProgress(true);
+                    if (stopAfterCurrent) DisarmStopAfter(true);
+                }
             }
             else if (!ps.Eof) wasEof = false;
             CheckAutoSkip();
@@ -429,6 +435,7 @@ namespace Blend
                 TryCaptureRecentThumbFromPlayer(path);
             }
             lastResumeSaveMs = Now;
+            if (st.RememberZoomInSession && zoom.Zoomed) player.Set("video-zoom", zoom.Mpv);
         }
 
         async void OnFileLoaded()
@@ -443,6 +450,7 @@ namespace Blend
             bool recovered = recoveringFromLoadError;
             recoveringFromLoadError = false;
             lastResumeSaveMs = Now;
+            if (st.RememberZoomInSession && zoom.Zoomed) player.Set("video-zoom", zoom.Mpv);
             if (!IsStream)
             {
                 StartSeekThumbs(loadedPath, player.State.Duration);
@@ -644,7 +652,7 @@ namespace Blend
             catch { }
         }
 
-        void ApplyRepeatLoop() => player?.Set("loop-file", st.QueueRepeat == RepeatMode.One ? "inf" : "no");
+        void ApplyRepeatLoop() => player?.Set("loop-file", !editMode && st.QueueRepeat == RepeatMode.One ? "inf" : "no");
 
         void SetQueueOrder(QueueOrder order)
         {
@@ -678,6 +686,11 @@ namespace Blend
         void OnEndOfFile()
         {
             if (closing || player == null) return;
+            if (editMode)
+            {
+                try { player.Set("pause", "yes"); } catch { }
+                return;
+            }
             string cur = player.State.Path;
             if (!string.IsNullOrEmpty(cur) && (player.State.Eof || player.State.Duration > 0 && player.State.Position >= player.State.Duration * ResumeStore.FinishedFraction))
                 SaveResumeProgress(true);
@@ -821,7 +834,7 @@ namespace Blend
             player.Set("audio-delay", "0");
             player.Set("sub-delay", "0");
             player.Set("video-rotate", "0");
-            ResetZoom(false);                // every video starts unzoomed
+            ApplySessionZoom();              // keep session zoom when enabled, otherwise start at 100%
             ApplyPicture();                  // the picture settings hold for every video
             player.Load(path);
             player.Set("pause", "no");
@@ -854,7 +867,8 @@ namespace Blend
             pendingSpeed = null;
             autoSkip.Disarm();
             skipToast.Dismiss();
-            ResetZoom(false);
+            if (!st.RememberZoomInSession) ResetZoom(false);
+            else player?.Set("video-zoom", "0");
             SetSecondarySub(null);
             lastLockedVideoShape = Size.Empty;
             shownPath = null;
@@ -1122,6 +1136,22 @@ namespace Blend
             if (show && player?.State.HasFile == true) ShowZoom();
         }
 
+        void ApplySessionZoom()
+        {
+            zoomWheel.Notches(0);
+            if (zoom.OnVideoSwitch(st.RememberZoomInSession))
+                player?.Set("video-zoom", "0");
+            else
+                player?.Set("video-zoom", zoom.Mpv);
+        }
+
+        void ToggleRememberZoomInSession()
+        {
+            st.RememberZoomInSession = !st.RememberZoomInSession;
+            st.Save();
+            ShowToast(st.RememberZoomInSession ? "Remembering zoom until closed" : "Zoom resets on each video");
+        }
+
         void WheelZoom(int delta)
         {
             if (player == null || setupShowing || modal) return;
@@ -1210,10 +1240,22 @@ namespace Blend
         void SetAnime4K(Anime4KMode m)
         {
             st.Anime4K = m;
+            if (m != Anime4KMode.Off) lastAnime4KPreset = m;
             SaveSoon();
             if (anime == null) { bar.Anime4K = m; bar.Invalidate(); return; }
             if (m != Anime4KMode.Off && PlayerFactory == null && !tools.ShadersReady) { ShowToast("Anime4K shaders are missing, restart Blend to get them"); return; }
             anime.SetMode(m);
+        }
+
+        void ToggleAnime4K()
+        {
+            var cur = anime?.Mode ?? st.Anime4K;
+            var preset = anime != null ? anime.LastPreset : lastAnime4KPreset;
+            if (preset == Anime4KMode.Off) preset = Anime4KMode.Balanced;
+            var next = cur == Anime4KMode.Off ? preset : Anime4KMode.Off;
+            SetAnime4K(next);
+            if ((anime?.Mode ?? st.Anime4K) == next)
+                ShowToast("Anime4K: " + Anime4K.Label(next));
         }
 
         void ToggleBlackBars()
@@ -1304,7 +1346,14 @@ namespace Blend
             bar.SeekMove += f => { if (player != null && player.State.Duration > 0) scrubber.Move(player, f, Now); };
             bar.SeekEnd += f => { if (player != null && player.State.Duration > 0) scrubber.End(player, f, Now); };
             bar.OpenFile += OpenPicker;
+            bar.Anime4KToggle += ToggleAnime4K;
             bar.Anime4KMenu += a => OpenMenu("anime4k", a, go => Anime4KPage(go, null), 160);
+            bar.SegmentMoved += (from, to) =>
+            {
+                if (!editMode) return;
+                if (history.Do("Move section", () => timeline.Move(from, to)))
+                    EditChanged();
+            };
             bar.CompareDown += () => anime?.BeginCompare();
             bar.CompareUp += () => anime?.EndCompare();
             bar.BlackBarsToggle += ToggleBlackBars;
@@ -1614,6 +1663,7 @@ namespace Blend
                 history.End();
             }
             bar.EditMode = editMode;     // the row under the seek bar slides over to the editor's controls (or back)
+            ApplyRepeatLoop();
             ApplyLiveCrop();
             LayoutOverlays();
             bar.Invalidate();

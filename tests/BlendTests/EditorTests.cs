@@ -389,7 +389,8 @@ namespace Blend
             SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
             KeepAwake.SetOverride = flags => 0;
             var fake = new FakePlayer();
-            var f = new MainForm(new Settings { Window = new Rectangle(120, 90, 1100, 680) }, null) { PlayerFactory = h => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) };
+            var st = new Settings { Window = new Rectangle(120, 90, 1100, 680) };
+            var f = new MainForm(st, null) { PlayerFactory = h => fake, ClipboardSink = b => true, CursorSource = () => new Point(-4000, -4000) };
             try
             {
                 f.Show(); Pump(150);
@@ -413,7 +414,11 @@ namespace Blend
                 f.HandleKey(Keys.Control | Keys.Oemplus);
                 fake.Log.Clear();
                 f.Open(@"C:\v\b.mkv");
-                Ok(fake.Log.Contains("set video-zoom=0") && f.ZoomForTest.Percent == 100, "a new video starts unzoomed");
+                Ok(f.ZoomForTest.Percent == 110 && fake.Get("video-zoom") == z(110), "remembered session zoom stays across videos by default");
+                st.RememberZoomInSession = false;
+                fake.Log.Clear();
+                f.Open(@"C:\v\c.mkv");
+                Ok(fake.Log.Contains("set video-zoom=0") && f.ZoomForTest.Percent == 100, "with session zoom off, a new video starts unzoomed");
             }
             finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
         }
