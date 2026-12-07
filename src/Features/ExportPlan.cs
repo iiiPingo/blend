@@ -28,7 +28,21 @@ namespace Blend
         public int SourceWidth, SourceHeight;
         public bool HasAudio = true;
         public bool MuteAudio;                          // Remove audio: -an, and the whole size budget goes to the picture
-        public bool KeepsAudio => HasAudio && !MuteAudio;
+        public EditAudio Audio;                         // Multi-layer editor audio model (null or untouched => pure stream copy)
+        public bool HasCustomAudio => !MuteAudio && Audio != null && Audio.HasCustomAudioEdits;
+        public bool KeepsAudio
+        {
+            get
+            {
+                if (MuteAudio) return false;
+                if (Audio != null && Audio.HasCustomAudioEdits)
+                {
+                    if (Audio.IsAllMuted(Segments)) return false;
+                    return HasAudio || Audio.HasExternalLayers;
+                }
+                return HasAudio;
+            }
+        }
         public CropRect? Crop;
         public int RotateDegrees;                       // 0, 90, 180, 270 clockwise
         public ResolutionCap ResolutionCap = ResolutionCap.Original;
@@ -253,19 +267,51 @@ namespace Blend
             {
                 plan.IsLosslessCopy = true;
                 plan.CodecUsed = "copy";
+                bool customAudio = req.HasCustomAudio;
                 if (segs.Count == 1)
                 {
                     var seg = segs[0];
                     string ss = !isSingleFull ? "-ss " + Fmt(seg.Start) + " " : "";
                     string t = !isSingleFull && seg.Duration > 0 ? "-t " + Fmt(seg.Duration) + " " : "";
-                    string map = outExt == ".mkv" ? (req.MuteAudio ? "-map 0 -map -0:a -an " : "-map 0 ") : Video(req) + Audio(req) + Subs(req);
-                    plan.Steps.Add(new ExportStep
+                    if (!customAudio)
                     {
-                        Description = isSingleFull ? "Writing lossless copy" : "Trimming clip",
-                        DurationSec = Math.Max(1, seg.Duration > 0 ? seg.Duration : req.SourceDuration),
-                        Args = "-nostdin -hide_banner -loglevel warning -stats -y " + rotPrefix + ss + "-i " + Q(req.SourcePath) + " " +
-                            t + map + "-c copy -avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
-                    });
+                        string map = outExt == ".mkv" ? (req.MuteAudio ? "-map 0 -map -0:a -an " : "-map 0 ") : Video(req) + Audio(req) + Subs(req);
+                        plan.Steps.Add(new ExportStep
+                        {
+                            Description = isSingleFull ? "Writing lossless copy" : "Trimming clip",
+                            DurationSec = Math.Max(1, seg.Duration > 0 ? seg.Duration : req.SourceDuration),
+                            Args = "-nostdin -hide_banner -loglevel warning -stats -y " + rotPrefix + ss + "-i " + Q(req.SourcePath) + " " +
+                                t + map + "-c copy -avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                        });
+                    }
+                    else
+                    {
+                        var graph = EditAudio.BuildFilterGraph(req.Audio, segs, req.HasAudio, 1, false, 0);
+                        if (graph.AllMuted || !graph.HasAudioOutput)
+                        {
+                            string map = outExt == ".mkv" ? "-map 0 -map -0:a -an " : Video(req) + "-an " + Subs(req);
+                            plan.Steps.Add(new ExportStep
+                            {
+                                Description = isSingleFull ? "Writing lossless copy" : "Trimming clip",
+                                DurationSec = Math.Max(1, seg.Duration > 0 ? seg.Duration : req.SourceDuration),
+                                Args = "-nostdin -hide_banner -loglevel warning -stats -y " + rotPrefix + ss + "-i " + Q(req.SourcePath) + " " +
+                                    t + map + "-c copy -avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                            });
+                        }
+                        else
+                        {
+                            string srcIn = ss + t + "-i " + Q(req.SourcePath);
+                            string extIns = string.Concat(graph.ExtraInputPaths.Select(p => " -i " + Q(p)));
+                            plan.Steps.Add(new ExportStep
+                            {
+                                Description = isSingleFull ? "Writing video copy with custom audio" : "Trimming clip with custom audio",
+                                DurationSec = Math.Max(1, seg.Duration > 0 ? seg.Duration : req.SourceDuration),
+                                Args = "-nostdin -hide_banner -loglevel warning -stats -y " + rotPrefix + srcIn + extIns +
+                                    " -filter_complex " + Q(graph.FilterComplex) + " " + Video(req) + "-map " + Q(graph.OutputLabel) + " " + Subs(req) +
+                                    "-c:v copy -c:a aac -b:a 192k -avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                            });
+                        }
+                    }
                 }
                 else
                 {
@@ -274,6 +320,7 @@ namespace Blend
                     if (string.IsNullOrEmpty(srcExt)) srcExt = outExt.Length > 0 ? outExt : ".mp4";
                     var partFiles = new List<string>();
                     double totalDur = Math.Max(1, segs.Sum(x => x.Duration));
+                    string partAudio = customAudio ? "-an " : Audio(req);
                     for (int i = 0; i < segs.Count; i++)
                     {
                         var seg = segs[i];
@@ -286,19 +333,51 @@ namespace Blend
                             DurationSec = Math.Max(0.5, seg.Duration),
                             Weight = Math.Max(0.1, seg.Duration / totalDur) * 0.7,
                             Args = "-nostdin -hide_banner -loglevel warning -stats -y " + rotPrefix + "-ss " + Fmt(seg.Start) + " -i " + Q(req.SourcePath) +
-                                " -t " + Fmt(seg.Duration) + " " + Video(req) + Audio(req) + Subs(req) + "-c copy -avoid_negative_ts make_zero " + Q(part),
+                                " -t " + Fmt(seg.Duration) + " " + Video(req) + partAudio + Subs(req) + "-c copy -avoid_negative_ts make_zero " + Q(part),
                         });
                     }
                     string concatList = Path.Combine(tempDir, "concat.txt");
                     plan.TempPaths.Add(concatList);
-                    plan.Steps.Add(new ExportStep
+                    if (!customAudio)
                     {
-                        Description = "Merging " + segs.Count + " parts",
-                        DurationSec = totalDur,
-                        Weight = 0.3,
-                        Args = "-nostdin -hide_banner -loglevel warning -stats -y -f concat -safe 0 -i " + Q(concatList) +
-                            " -c copy " + (req.MuteAudio ? "-an " : "") + (req.ForClip ? "-sn " : "") + "-avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
-                    });
+                        plan.Steps.Add(new ExportStep
+                        {
+                            Description = "Merging " + segs.Count + " parts",
+                            DurationSec = totalDur,
+                            Weight = 0.3,
+                            Args = "-nostdin -hide_banner -loglevel warning -stats -y -f concat -safe 0 -i " + Q(concatList) +
+                                " -c copy " + (req.MuteAudio ? "-an " : "") + (req.ForClip ? "-sn " : "") + "-avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                        });
+                    }
+                    else
+                    {
+                        var graph = EditAudio.BuildFilterGraph(req.Audio, segs, req.HasAudio, 1 + segs.Count, true, 1);
+                        if (graph.AllMuted || !graph.HasAudioOutput)
+                        {
+                            plan.Steps.Add(new ExportStep
+                            {
+                                Description = "Merging " + segs.Count + " parts",
+                                DurationSec = totalDur,
+                                Weight = 0.3,
+                                Args = "-nostdin -hide_banner -loglevel warning -stats -y -f concat -safe 0 -i " + Q(concatList) +
+                                    " -c copy -an " + (req.ForClip ? "-sn " : "") + "-avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                            });
+                        }
+                        else
+                        {
+                            string segIns = string.Concat(segs.Select(seg => " -ss " + Fmt(seg.Start) + " -t " + Fmt(seg.Duration) + " -i " + Q(req.SourcePath)));
+                            string extIns = string.Concat(graph.ExtraInputPaths.Select(p => " -i " + Q(p)));
+                            plan.Steps.Add(new ExportStep
+                            {
+                                Description = "Merging " + segs.Count + " parts with custom audio",
+                                DurationSec = totalDur,
+                                Weight = 0.3,
+                                Args = "-nostdin -hide_banner -loglevel warning -stats -y -f concat -safe 0 -i " + Q(concatList) + segIns + extIns +
+                                    " -filter_complex " + Q(graph.FilterComplex) + " -map 0:v:0 -map " + Q(graph.OutputLabel) + " " + (req.ForClip ? "-sn " : "-map 0:s? ") +
+                                    "-c:v copy -c:a aac -b:a 192k -avoid_negative_ts make_zero" + mp4Flags + " " + Q(req.OutputPath),
+                            });
+                        }
+                    }
                 }
                 return plan;
             }
@@ -306,16 +385,48 @@ namespace Blend
             plan.CodecUsed = string.IsNullOrEmpty(codec) ? "libx264" : codec;
             double outDur = Math.Max(0.5, segs.Sum(x => x.Duration));
             string vf = VideoFilter(req.Crop, req.RotateDegrees, req.ResolutionCap, req.SourceWidth, req.SourceHeight);
-            string inputArgs, mapArgs, filterArgs = "";
+            string inputArgs, pass1InputArgs, mapArgs, filterArgs = "", pass1FilterArgs = "";
+            bool customReencAudio = req.HasCustomAudio;
 
             if (segs.Count == 1)
             {
                 var seg = segs[0];
                 string ss = !isSingleFull ? "-ss " + Fmt(seg.Start) + " " : "";
                 string t = !isSingleFull && seg.Duration > 0 ? "-t " + Fmt(seg.Duration) + " " : "";
-                inputArgs = ss + "-i " + Q(req.SourcePath) + " " + t;
-                if (!string.IsNullOrEmpty(vf)) filterArgs = "-vf " + Q(vf) + " ";
-                mapArgs = "-map 0:v:0 " + (req.KeepsAudio ? "-map 0:a:0? " : "-an ");
+                if (!customReencAudio)
+                {
+                    inputArgs = pass1InputArgs = ss + "-i " + Q(req.SourcePath) + " " + t;
+                    if (!string.IsNullOrEmpty(vf)) filterArgs = pass1FilterArgs = "-vf " + Q(vf) + " ";
+                    mapArgs = "-map 0:v:0 " + (req.KeepsAudio ? "-map 0:a:0? " : "-an ");
+                }
+                else
+                {
+                    string baseIn = ss + t + "-i " + Q(req.SourcePath);
+                    pass1InputArgs = baseIn + " ";
+                    pass1FilterArgs = !string.IsNullOrEmpty(vf) ? "-vf " + Q(vf) + " " : "";
+                    var graph = EditAudio.BuildFilterGraph(req.Audio, segs, req.HasAudio, 1, false, 0);
+                    if (graph.AllMuted || !graph.HasAudioOutput)
+                    {
+                        inputArgs = pass1InputArgs;
+                        filterArgs = pass1FilterArgs;
+                        mapArgs = "-map 0:v:0 -an ";
+                    }
+                    else
+                    {
+                        string extIns = string.Concat(graph.ExtraInputPaths.Select(p => " -i " + Q(p)));
+                        inputArgs = baseIn + extIns + " ";
+                        if (!string.IsNullOrEmpty(vf))
+                        {
+                            filterArgs = "-filter_complex " + Q("[0:v:0]" + vf + "[vout];" + graph.FilterComplex) + " ";
+                            mapArgs = "-map \"[vout]\" -map " + Q(graph.OutputLabel) + " ";
+                        }
+                        else
+                        {
+                            filterArgs = "-filter_complex " + Q(graph.FilterComplex) + " ";
+                            mapArgs = "-map 0:v:0 -map " + Q(graph.OutputLabel) + " ";
+                        }
+                    }
+                }
             }
             else
             {
@@ -327,13 +438,38 @@ namespace Blend
                     ins.Add("-ss " + Fmt(seg.Start) + " -t " + Fmt(seg.Duration) + " -i " + Q(req.SourcePath));
                     string vLabel = "[v" + i + "]";
                     fc.Add(string.IsNullOrEmpty(vf) ? "[" + i + ":v]null" + vLabel : "[" + i + ":v]" + vf + vLabel);
-                    if (req.KeepsAudio) fc.Add("[" + i + ":a]anull[a" + i + "]");
+                    if (!customReencAudio && req.KeepsAudio) fc.Add("[" + i + ":a]anull[a" + i + "]");
                 }
-                string concatIn = string.Concat(Enumerable.Range(0, segs.Count).Select(i => req.KeepsAudio ? "[v" + i + "][a" + i + "]" : "[v" + i + "]"));
-                fc.Add(concatIn + "concat=n=" + segs.Count + ":v=1:a=" + (req.KeepsAudio ? "1" : "0") + (req.KeepsAudio ? "[vout][aout]" : "[vout]"));
-                inputArgs = string.Join(" ", ins) + " ";
-                filterArgs = "-filter_complex " + Q(string.Join(";", fc)) + " ";
-                mapArgs = "-map \"[vout]\" " + (req.KeepsAudio ? "-map \"[aout]\" " : "-an ");
+                pass1InputArgs = string.Join(" ", ins) + " ";
+                pass1FilterArgs = BuildVideoOnlyConcatFilter(segs.Count, vf);
+
+                if (!customReencAudio)
+                {
+                    string concatIn = string.Concat(Enumerable.Range(0, segs.Count).Select(i => req.KeepsAudio ? "[v" + i + "][a" + i + "]" : "[v" + i + "]"));
+                    fc.Add(concatIn + "concat=n=" + segs.Count + ":v=1:a=" + (req.KeepsAudio ? "1" : "0") + (req.KeepsAudio ? "[vout][aout]" : "[vout]"));
+                    inputArgs = pass1InputArgs;
+                    filterArgs = "-filter_complex " + Q(string.Join(";", fc)) + " ";
+                    mapArgs = "-map \"[vout]\" " + (req.KeepsAudio ? "-map \"[aout]\" " : "-an ");
+                }
+                else
+                {
+                    string vConcatIn = string.Concat(Enumerable.Range(0, segs.Count).Select(i => "[v" + i + "]"));
+                    fc.Add(vConcatIn + "concat=n=" + segs.Count + ":v=1:a=0[vout]");
+                    var graph = EditAudio.BuildFilterGraph(req.Audio, segs, req.HasAudio, segs.Count, true, 0);
+                    if (graph.AllMuted || !graph.HasAudioOutput)
+                    {
+                        inputArgs = pass1InputArgs;
+                        filterArgs = "-filter_complex " + Q(string.Join(";", fc)) + " ";
+                        mapArgs = "-map \"[vout]\" -an ";
+                    }
+                    else
+                    {
+                        string extIns = string.Concat(graph.ExtraInputPaths.Select(p => " -i " + Q(p)));
+                        inputArgs = string.Join(" ", ins) + extIns + " ";
+                        filterArgs = "-filter_complex " + Q(string.Join(";", fc) + ";" + graph.FilterComplex) + " ";
+                        mapArgs = "-map \"[vout]\" -map " + Q(graph.OutputLabel) + " ";
+                    }
+                }
             }
 
             // clear input display matrix rotation if we baked pixel changes / re-encoded with transpose
@@ -367,16 +503,13 @@ namespace Blend
                 plan.TempPaths.Add(passLog + "-0.log.mbtree");
                 // Pass 1 omits audio for speed and writes to NUL
                 string pass1Map = segs.Count > 1 ? "-map \"[vout]\" -an " : "-map 0:v:0 -an ";
-                string pass1Filter = segs.Count > 1
-                    ? BuildVideoOnlyConcatFilter(segs.Count, vf)
-                    : filterArgs;
                 plan.Steps.Add(new ExportStep
                 {
                     Description = "Pass 1 of 2 (analyzing)",
                     DurationSec = outDur,
                     Weight = 0.42,
                     IsPass1 = true,
-                    Args = "-nostdin -hide_banner -loglevel warning -stats -y " + inputArgs + pass1Filter + pass1Map +
+                    Args = "-nostdin -hide_banner -loglevel warning -stats -y " + pass1InputArgs + pass1FilterArgs + pass1Map +
                         videoArgs + " -pix_fmt yuv420p -pass 1 -passlogfile " + Q(passLog) + " -f null NUL",
                 });
                 plan.Steps.Add(new ExportStep

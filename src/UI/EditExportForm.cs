@@ -22,6 +22,7 @@ namespace Blend
         readonly Settings st;
         readonly string sourcePath;
         readonly EditTimeline timeline;
+        readonly EditAudio editAudio;
         readonly MediaInfo info;
         readonly double[] keyframes;
         readonly Func<Task<string>> ensureFfmpeg;
@@ -80,12 +81,14 @@ namespace Blend
             Func<string, CancellationToken, Task<MediaInfo>> probeTemp = null,
             Action unloadOriginal = null,
             Action<SafeReplaceResult, List<EditSegment>> onSaved = null,
-            Action onSaveFailedAfterUnload = null)
+            Action onSaveFailedAfterUnload = null,
+            EditAudio editAudio = null)
         {
             s = scale;
             st = settings;
             this.sourcePath = sourcePath;
             this.timeline = timeline;
+            this.editAudio = editAudio ?? timeline?.Audio;
             info = mediaInfo ?? new MediaInfo { Path = sourcePath };
             this.keyframes = keyframes ?? new double[0];
             blackBarCrop = activeBlackBars;
@@ -117,7 +120,7 @@ namespace Blend
             encoder = ParseEncoder(st.ExportEncoder);
             copyClipboard = st.ExportCopyFile;
             exportFolder = st.ExportFolder ?? "";
-            if (!timeline.IsTrimmed && !initialEditCrop.HasValue && !activeBlackBars.HasValue && rotateDeg == 0)
+            if (!timeline.IsTrimmed && !initialEditCrop.HasValue && !activeBlackBars.HasValue && rotateDeg == 0 && (this.editAudio == null || !this.editAudio.HasCustomAudioEdits))
             {
                 mode = ExportMode.TargetSize;   // opened directly to shrink when nothing is cut/cropped yet
                 autoDefaultedMode = true;
@@ -256,6 +259,7 @@ namespace Blend
             || MediaProbe.NormalizeRotation(rotateDeg) != 0
             || resCap != ResolutionCap.Original
             || muteAudio
+            || (editAudio != null && editAudio.HasCustomAudioEdits)
             || (mode != ExportMode.LosslessCopy && !autoDefaultedMode);
         public bool MuteAudio { get => muteAudio; set { muteAudio = value && info.HasAudio; UpdateSaveEnabled(); surface.Invalidate(); } }
         public void Press(string key) => surface.Press(key);
@@ -367,6 +371,7 @@ namespace Blend
                 SourceHeight = frame.Height,
                 HasAudio = info.HasVideo ? info.HasAudio : true,
                 MuteAudio = muteAudio,
+                Audio = editAudio,
                 Crop = ActiveCrop(),
                 RotateDegrees = rotateDeg,
                 ResolutionCap = resCap,
@@ -1023,13 +1028,21 @@ namespace Blend
                     if (d.HasValue && d.Value > 0.35)
                         kfWarn = "Start is " + d.Value.ToString("0.0", CultureInfo.InvariantCulture) + "s past a keyframe (copy cuts from nearest keyframe).";
                 }
-                int c1H = S(kfWarn != null ? 82 : 62);
+                string audioNote = req.HasCustomAudio ? f.editAudio.SummaryText(kept) : null;
+                int extraLines = (kfWarn != null ? 1 : 0) + (audioNote != null ? 1 : 0);
+                int c1H = S(62 + extraLines * 20);
                 Card(g, pad, y, w, c1H, () =>
                 {
                     if (g == null) return;
                     TextRenderer.DrawText(g, Path.GetFileName(f.sourcePath ?? "Video"), f.fTitle, new Rectangle(pad + S(14), y + S(9), w - S(28), S(22)), Theme.Text, Ux.L);
                     TextRenderer.DrawText(g, segText + "   |   " + streamText, f.fSmall, new Rectangle(pad + S(14), y + S(33), w - S(28), S(20)), Theme.Sub, Ux.L);
-                    if (kfWarn != null) TextRenderer.DrawText(g, kfWarn, f.fSmall, new Rectangle(pad + S(14), y + S(54), w - S(28), S(20)), Theme.Accent, Ux.L);
+                    int ny = y + S(54);
+                    if (audioNote != null)
+                    {
+                        TextRenderer.DrawText(g, audioNote, f.fSmall, new Rectangle(pad + S(14), ny, w - S(28), S(20)), Theme.Accent, Ux.L);
+                        ny += S(20);
+                    }
+                    if (kfWarn != null) TextRenderer.DrawText(g, kfWarn, f.fSmall, new Rectangle(pad + S(14), ny, w - S(28), S(20)), Theme.Accent, Ux.L);
                 });
                 y += c1H + S(8);
 
@@ -1045,7 +1058,7 @@ namespace Blend
                         ("mode:crf", "Quality", f.mode == ExportMode.Quality),
                     });
                     string note = f.mode == ExportMode.LosslessCopy
-                        ? (reencode ? "Crop or resize is on, so frames will re-encode cleanly." : f.muteAudio ? "Fast stream copy with zero quality loss, without the audio." : "Fast stream copy with zero quality loss (rotation uses metadata).")
+                        ? (reencode ? "Crop or resize is on, so frames will re-encode cleanly." : f.muteAudio ? "Fast stream copy with zero quality loss, without the audio." : req.HasCustomAudio ? "Fast video copy with custom audio levels re-encoded to AAC." : "Fast stream copy with zero quality loss (rotation uses metadata).")
                         : f.mode == ExportMode.TargetSize ? "Two-pass CPU or VBR GPU compression sized to fit your MB target."
                         : "Balanced H.264 quality encode without a hard MB limit.";
                     if (g != null) TextRenderer.DrawText(g, note, f.fSmall, new Rectangle(pad + S(14), y + S(66), w - S(28), S(20)), Theme.Dim, Ux.L);

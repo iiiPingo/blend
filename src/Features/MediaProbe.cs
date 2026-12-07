@@ -10,6 +10,18 @@ using System.Threading.Tasks;
 
 namespace Blend
 {
+    sealed class AudioStreamInfo
+    {
+        public int StreamIndex;
+        public int AudioIndex;
+        public string Codec;
+        public int Channels;
+        public int BitrateKbps;
+        public string Language;
+        public string Title;
+        public string Label;
+    }
+
     sealed class MediaInfo
     {
         public string Path;
@@ -19,13 +31,31 @@ namespace Blend
         public string VideoCodec, AudioCodec, FormatName;
         public int AudioBitrateKbps;
         public bool HasVideo, HasAudio, HasSubs;
+        public readonly List<AudioStreamInfo> AudioStreams = new List<AudioStreamInfo>();
     }
 
     // Reads container/stream metadata and packet keyframe timestamps via ffprobe (pure parsers + thin async cache).
     static class MediaProbe
     {
         public static string InfoArgs(string path) =>
-            "-v error -show_entries format=duration,size,format_name:stream=codec_type,codec_name,width,height,bit_rate:stream_side_data=rotation -of default=noprint_wrappers=0 \"" + path + "\"";
+            "-v error -show_entries format=duration,size,format_name:stream=index,codec_type,codec_name,width,height,channels,bit_rate:stream_tags=language,title:stream_side_data=rotation -of default=noprint_wrappers=0 \"" + path + "\"";
+
+        public static string AudioStreamsArgs(string path) =>
+            "-v error -select_streams a -show_entries stream=index,codec_type,codec_name,channels,bit_rate:stream_tags=language,title -of default=noprint_wrappers=0 \"" + path + "\"";
+
+        public static string AudioStreamLabel(int audioIndex, string title, string language, int channels = 0)
+        {
+            int num = Math.Max(0, audioIndex) + 1;
+            string t = (title ?? "").Trim();
+            if (t.Length > 0) return "Track " + num + " (" + t + ")";
+            string lang = (language ?? "").Trim();
+            if (lang.Length > 0 && !string.Equals(lang, "und", StringComparison.OrdinalIgnoreCase))
+                return "Track " + num + " (" + lang + ")";
+            return "Audio " + num;
+        }
+
+        public static List<AudioStreamInfo> ParseAudioStreams(string ffprobeOutput) =>
+            ParseMediaInfo(null, ffprobeOutput).AudioStreams;
 
         public static string KeyframeArgs(string path) =>
             "-v error -select_streams v:0 -show_entries packet=pts_time,dts_time,flags -of csv=p=0 \"" + path + "\"";
@@ -36,8 +66,8 @@ namespace Blend
             try { if (!string.IsNullOrEmpty(path) && File.Exists(path)) info.SizeBytes = new FileInfo(path).Length; } catch { }
             if (string.IsNullOrEmpty(ffprobeOutput)) return info;
 
-            string block = null, streamType = null, streamCodec = null;
-            int streamW = 0, streamH = 0, streamBps = 0, streamRot = 0;
+            string block = null, streamType = null, streamCodec = null, streamLang = null, streamTitle = null;
+            int streamIdx = -1, streamW = 0, streamH = 0, streamChannels = 0, streamBps = 0, streamRot = 0;
 
             void FlushStream()
             {
@@ -49,22 +79,46 @@ namespace Blend
                     info.Height = streamH;
                     info.SourceRotation = NormalizeRotation(streamRot);
                 }
-                else if (streamType == "audio" && !info.HasAudio)
+                else if (streamType == "audio")
                 {
-                    info.HasAudio = true;
-                    info.AudioCodec = streamCodec;
-                    if (streamBps > 0) info.AudioBitrateKbps = Math.Max(1, streamBps / 1000);
+                    int audioIdx = info.AudioStreams.Count;
+                    int kbps = streamBps > 0 ? Math.Max(1, streamBps / 1000) : 0;
+                    info.AudioStreams.Add(new AudioStreamInfo
+                    {
+                        StreamIndex = streamIdx >= 0 ? streamIdx : audioIdx,
+                        AudioIndex = audioIdx,
+                        Codec = streamCodec,
+                        Channels = streamChannels,
+                        BitrateKbps = kbps,
+                        Language = streamLang,
+                        Title = streamTitle,
+                        Label = AudioStreamLabel(audioIdx, streamTitle, streamLang, streamChannels),
+                    });
+                    if (!info.HasAudio)
+                    {
+                        info.HasAudio = true;
+                        info.AudioCodec = streamCodec;
+                        if (kbps > 0) info.AudioBitrateKbps = kbps;
+                    }
                 }
                 else if (streamType == "subtitle") info.HasSubs = true;
-                streamType = streamCodec = null;
-                streamW = streamH = streamBps = streamRot = 0;
+                streamType = streamCodec = streamLang = streamTitle = null;
+                streamIdx = -1;
+                streamW = streamH = streamChannels = streamBps = streamRot = 0;
             }
 
             foreach (var raw in ffprobeOutput.Split('\n'))
             {
                 string line = raw.Trim();
                 if (line.Length == 0) continue;
-                if (line == "[STREAM]") { block = "stream"; streamType = streamCodec = null; streamW = streamH = streamBps = streamRot = 0; continue; }
+                if (line == "[STREAM]")
+                {
+                    block = "stream";
+                    streamType = streamCodec = streamLang = streamTitle = null;
+                    streamIdx = -1;
+                    streamW = streamH = streamChannels = streamBps = streamRot = 0;
+                    continue;
+                }
                 if (line == "[/STREAM]") { FlushStream(); block = null; continue; }
                 if (line == "[FORMAT]") { block = "format"; continue; }
                 if (line == "[/FORMAT]") { block = null; continue; }
@@ -82,12 +136,16 @@ namespace Blend
                 }
                 else if (block == "stream")
                 {
-                    if (k == "codec_type") streamType = v;
+                    if (k == "index" && int.TryParse(v, out int idx)) streamIdx = idx;
+                    else if (k == "codec_type") streamType = v;
                     else if (k == "codec_name") streamCodec = v;
                     else if (k == "width" && int.TryParse(v, out int w)) streamW = w;
                     else if (k == "height" && int.TryParse(v, out int h)) streamH = h;
+                    else if (k == "channels" && int.TryParse(v, out int ch)) streamChannels = ch;
                     else if (k == "bit_rate" && int.TryParse(v, out int bps)) streamBps = bps;
                     else if (k == "rotation" && Dbl(v, out double rot)) streamRot = (int)Math.Round(rot);
+                    else if (string.Equals(k, "TAG:language", StringComparison.OrdinalIgnoreCase)) streamLang = v;
+                    else if (string.Equals(k, "TAG:title", StringComparison.OrdinalIgnoreCase)) streamTitle = v;
                 }
             }
             return info;

@@ -16,6 +16,7 @@ namespace Blend
             public List<EditSegment> Segments;
             public int Selected;
             public RectangleF? Crop;
+            public EditAudio Audio;
             public string Name;
         }
 
@@ -38,6 +39,7 @@ namespace Blend
             Segments = timeline.Segments.Select(s => s.Clone()).ToList(),
             Selected = timeline.Selected,
             Crop = Crop,
+            Audio = timeline.Audio.Clone(),
             Name = name,
         };
 
@@ -45,6 +47,7 @@ namespace Blend
         {
             if (a.Crop.HasValue != b.Crop.HasValue) return false;
             if (a.Crop.HasValue && !Near(a.Crop.Value, b.Crop.Value)) return false;
+            if (!EditAudio.ContentEquals(a.Audio, b.Audio)) return false;
             if (a.Segments.Count != b.Segments.Count) return false;
             for (int i = 0; i < a.Segments.Count; i++)
             {
@@ -60,6 +63,7 @@ namespace Blend
         void Restore(Snapshot s)
         {
             timeline.Restore(s.Segments.Select(x => x.Clone()), s.Selected);
+            timeline.Audio.RestoreFrom(s.Audio);
             Crop = s.Crop;
         }
 

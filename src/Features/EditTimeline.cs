@@ -6,10 +6,12 @@ namespace Blend
 {
     sealed class EditSegment
     {
+        static int nextId;
+        public int Id = System.Threading.Interlocked.Increment(ref nextId);
         public double Start, End;
         public bool Keep = true;
         public double Duration => Math.Max(0, End - Start);
-        public EditSegment Clone() => new EditSegment { Start = Start, End = End, Keep = Keep };
+        public EditSegment Clone() => new EditSegment { Id = Id, Start = Start, End = End, Keep = Keep };
     }
 
     // Timeline trim, split, keep/cut, delete and reorder model (pure, tested).
@@ -20,6 +22,7 @@ namespace Blend
 
         public double TotalDuration { get; private set; }
         public readonly List<EditSegment> Segments = new List<EditSegment>();
+        public readonly EditAudio Audio = new EditAudio();
         public int Selected { get; private set; } = -1;
 
         public EditSegment Current => Selected >= 0 && Selected < Segments.Count ? Segments[Selected] : null;
@@ -44,6 +47,7 @@ namespace Blend
             TotalDuration = Math.Max(0, double.IsNaN(duration) ? 0 : duration);
             Segments.Clear();
             Selected = -1;
+            Audio.ResetDefault(true);
             if (TotalDuration >= MinSegmentSec)
             {
                 Segments.Add(new EditSegment { Start = 0, End = TotalDuration, Keep = true });
@@ -111,6 +115,8 @@ namespace Blend
             var seg = Segments[idx];
             var first = new EditSegment { Start = seg.Start, End = time, Keep = seg.Keep };
             var second = new EditSegment { Start = time, End = seg.End, Keep = seg.Keep };
+            Audio.CopySectionGain(seg.Id, first.Id);
+            Audio.CopySectionGain(seg.Id, second.Id);
             Segments[idx] = first;
             Segments.Insert(idx + 1, second);
             Selected = idx + 1;
