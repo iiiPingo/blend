@@ -22,6 +22,7 @@ namespace Blend
         public static string StreamHistory => Path.Combine(Dir, "stream-history.json");
         public static string Trackers => Path.Combine(Dir, "trackers.dat");
         public static string TrackQueue => Path.Combine(Dir, "trackqueue.ini");
+        public static string EditAudio => Path.Combine(Dir, "editaudio.ini");
         public static string CrashLog => Path.Combine(Dir, "crash.log");
         public static string LibMpv => Path.Combine(Tools, "libmpv-2.dll");
         public static string Shaders => Path.Combine(Tools, "anime4k");

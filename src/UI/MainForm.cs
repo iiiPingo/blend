@@ -73,7 +73,9 @@ namespace Blend
         AudioLanesDrawer audioDrawer;
         readonly AudioWaveformScanner waveformScanner = new AudioWaveformScanner();
         readonly EditAudioPreview editAudioPreview = new EditAudioPreview();
+        readonly EditAudioStore editAudioStore = new EditAudioStore();
         readonly Dictionary<string, float[]> layerWaveforms = new Dictionary<string, float[]>(StringComparer.Ordinal);
+        string editAudioPath;
         Icon ownedIcon;
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
         bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
@@ -1370,11 +1372,6 @@ namespace Blend
                 if (history.Do("Move section", () => timeline.Move(from, to)))
                     EditChanged();
             };
-            bar.AudioChanged += () =>
-            {
-                if (!editMode) return;
-                EditChanged();
-            };
             bar.CompareDown += () => anime?.BeginCompare();
             bar.CompareUp += () => anime?.EndCompare();
             bar.BlackBarsToggle += ToggleBlackBars;
@@ -1628,11 +1625,12 @@ namespace Blend
         // video they were made on and start fresh with the next one.
         void ResetTimelineForPath(double duration)
         {
+            if (editMode) SaveEditAudioForCurrent();
             probeCts?.Cancel();
             thumbCts?.Cancel();
             waveformScanner.CancelAll();
             layerWaveforms.Clear();
-            bar.ClearWaveforms();
+            editAudioPath = null;
             CloseAudioDrawer(instant: true);
             if (editAudioPreview.Active)
             {
@@ -1689,12 +1687,12 @@ namespace Blend
             }
             else
             {
+                SaveEditAudioForCurrent();
                 CloseCropMode();
                 partsPop?.ClosePopup();
                 CloseAudioDrawer(instant: false);
                 waveformScanner.CancelAll();
                 layerWaveforms.Clear();
-                bar.ClearWaveforms();
                 if (editAudioPreview.Active)
                 {
                     editAudioPreview.Exit(player);
@@ -1726,7 +1724,11 @@ namespace Blend
             if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed) audioDrawer.RefreshView(animateHeight: true);
             if (cropMode && cropOverlay != null) cropOverlay.SetCrop(FrameToShown(history.Crop ?? EditCrop.Full));
             ApplyLiveCrop();
-            if (editMode && player != null) SyncEditAudioPreview(player.State.Position);
+            if (editMode && player != null)
+            {
+                SyncEditAudioPreview(player.State.Position);
+                if (!history.InGesture) SaveEditAudioForCurrent();
+            }
         }
 
         // one press in the editor's row of the bar
@@ -1751,10 +1753,20 @@ namespace Blend
             }
         }
 
+        void SaveEditAudioForCurrent()
+        {
+            if (IsStream) return;
+            string path = !string.IsNullOrEmpty(editAudioPath) ? editAudioPath : player?.State.Path;
+            if (string.IsNullOrWhiteSpace(path)) return;
+            double dur = timeline.TotalDuration > 0 ? timeline.TotalDuration : (player?.State.Duration ?? 0);
+            editAudioStore.Save(path, dur, timeline.Audio, timeline.Segments);
+        }
+
         void InitEditAudioOnEnter()
         {
             if (player == null) return;
             string path = player.State.Path;
+            editAudioPath = path;
             bool hasCustom = timeline.Audio.HasCustomAudioEdits;
             if (!hasCustom)
             {
@@ -1789,6 +1801,8 @@ namespace Blend
                         timeline.Audio.ResetDefault(true);
                     }
                 }
+                if (!IsStream && !string.IsNullOrEmpty(path))
+                    editAudioStore.TryRestore(path, player.State.Duration, timeline.Audio, timeline.Segments, FileExists);
             }
 
             editAudioPreview.Enter(player);
@@ -1818,6 +1832,8 @@ namespace Blend
                     {
                         int prevCount = timeline.Audio.Layers.Count;
                         timeline.Audio.ResetFromStreams(info.AudioStreams);
+                        if (!IsStream && !string.IsNullOrEmpty(path))
+                            editAudioStore.TryRestore(path, info.Duration > 0 ? info.Duration : (player?.State.Duration ?? 0), timeline.Audio, timeline.Segments, FileExists);
                         if (timeline.Audio.Layers.Count > 1 && prevCount <= 1) OpenAudioDrawer();
                         EditChanged();
                     }
@@ -1845,11 +1861,6 @@ namespace Blend
             int streamIdx = layer.Kind == AudioLayerKind.External ? 0 : layer.EmbeddedStreamIndex;
             if (string.IsNullOrEmpty(srcPath) || !File.Exists(srcPath)) return;
 
-            if (timeline.Audio.Layers.Count > 0 && timeline.Audio.Layers[0].Id == layer.Id)
-            {
-                bar.WaveformScanning = true;
-                bar.Invalidate();
-            }
             if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed)
                 audioDrawer.SetLayerScanning(layer.Id, true);
 
@@ -1860,7 +1871,6 @@ namespace Blend
                 if (layer.Kind == AudioLayerKind.External && wf.DurationSec > 0.05 && layer.SourceDurationSec <= 0.05)
                     layer.SourceDurationSec = wf.DurationSec;
                 layerWaveforms[layer.Id] = wf.Peaks;
-                bar.SetWaveform(layer.Id, wf.Peaks);
                 if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed)
                 {
                     audioDrawer.SetWaveform(layer.Id, wf.Peaks);

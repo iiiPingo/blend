@@ -393,6 +393,129 @@ format_name=matroska,webm
             Eq("2", fp.Props["aid"], "exit restores saved aid");
             Ok(fp.Log.Any(l => l == "af remove @blendedit"), "exit removes @blendedit filter");
             Ok(fp.Log.Any(l => l == "audio-remove 3"), "exit removes added external audio track");
+
+            // 10. Cutting timeline bar NEVER hits or edits audio envelope points
+            var cutTl = new EditTimeline();
+            cutTl.Reset(60.0);
+            cutTl.Audio.AddOrUpdateEnvelopePoint(cutTl.Audio.Layers[0].Id, 30.0, 1.0);
+            var cutHist = new EditHistory(cutTl);
+            using (var cutBar = new BottomBar(1f) { Width = 960, HasFile = true, Duration = 60.0, Timeline = cutTl, History = cutHist, EditMode = true })
+            {
+                var sr = cutBar.SeekRect;
+                int cutMidX = sr.X + sr.Width / 2;
+                int cutMidY = sr.Y + sr.Height / 2;
+                Eq("seek", cutBar.HitAtForTest(new Point(cutMidX, cutMidY)), "cutting bar center always routes to seek, never audio envelope");
+                Eq("seek", cutBar.HitAtForTest(new Point(sr.X + sr.Width / 4, cutMidY)), "cutting bar quarter routes to seek");
+                Eq(1, cutTl.Audio.Layers[0].Envelope.Count, "cutting bar hit-test never alters envelope");
+            }
+
+            // 11. AudioLanesDrawer waveform lane handles add, drag, right-click delete, and Reset with undo
+            var drwTl = new EditTimeline();
+            drwTl.Reset(60.0);
+            var drwHist = new EditHistory(drwTl);
+            using (var drawer = new AudioLanesDrawer(1f, drwTl, drwHist))
+            {
+                drawer.SetPlayback(10.0, 60.0);
+                var tr = drawer.GetLaneTrackRectForTest(0);
+                Ok(tr.Width > 100 && tr.Height > 16, "drawer lane 0 track rect valid");
+
+                int x1 = tr.X + tr.Width / 3;
+                int yMid = tr.Y + tr.Height / 2;
+                int yLow = tr.Bottom - 4;
+                drawer.SimulateEnvelopeAddAndDragForTest(new Point(x1, yMid), new Point(x1 + 20, yLow));
+                Eq(1, drwTl.Audio.Layers[0].Envelope.Count, "drawer lane drag adds 1 envelope point");
+                Ok(drwTl.Audio.Layers[0].Envelope[0].Gain < 0.4, "drawer lane vertical drag lowers gain");
+                Eq(1, drwHist.UndoCount, "drawer lane drag batches into 1 undo step");
+
+                // Right-click on the added point removes it
+                var pt = drwTl.Audio.Layers[0].Envelope[0];
+                int px = (int)Math.Round(AudioEnvelopeMath.TimeToX(pt.TimeSec, 60.0, tr));
+                int py = (int)Math.Round(AudioEnvelopeMath.GainToY(pt.Gain, tr, 2f));
+                drawer.SimulateRightClickForTest(new Point(px, py));
+                Eq(0, drwTl.Audio.Layers[0].Envelope.Count, "right-click removes envelope point in drawer");
+
+                // Undo restores point, then Reset pill clears all audio edits with undo support
+                Ok(drwHist.Undo(), "undo restores removed point");
+                drwTl.Audio.AddExternalLayer(@"C:\music\bgm.mp3", startOffsetSec: 3.0);
+                Ok(drwTl.Audio.HasCustomAudioEdits, "custom edits active before Reset");
+                drawer.SimulateResetClickForTest();
+                Ok(!drwTl.Audio.HasCustomAudioEdits && drwTl.Audio.Layers.Count == 1, "Reset clears external layers and envelope");
+                Ok(drwHist.Undo(), "Reset is undoable via EditHistory");
+                Eq(2, drwTl.Audio.Layers.Count, "undoing Reset restores external layer and envelope");
+            }
+
+            // 12. EditAudioStore save/load round-trip, missing external file guard, reset removal, 200-cap, corrupt safety
+            string storeDir = Path.Combine(sandbox, "editaudio-store");
+            Directory.CreateDirectory(storeDir);
+            string storeFile = Path.Combine(storeDir, "editaudio.ini");
+            string fakeVideo = Path.Combine(storeDir, "clip.mp4");
+            string fakeBgm = Path.Combine(storeDir, "bgm.mp3");
+            string missingBgm = Path.Combine(storeDir, "deleted.wav");
+            File.WriteAllText(fakeBgm, "fake");
+
+            var store = new EditAudioStore(storeFile);
+            var saveTl = new EditTimeline();
+            saveTl.Reset(90.0);
+            saveTl.Audio.ResetFromStreams(new[]
+            {
+                new AudioStreamInfo { AudioIndex = 0, StreamIndex = 1, Label = "Track 1 (Game)" },
+                new AudioStreamInfo { AudioIndex = 1, StreamIndex = 2, Label = "Track 2 (Mic)" },
+            });
+            saveTl.Audio.SetMuted(saveTl.Audio.Layers[1].Id, true);
+            saveTl.Audio.SetGain(saveTl.Audio.Layers[0].Id, 1.35);
+            saveTl.Audio.AddOrUpdateEnvelopePoint(saveTl.Audio.Layers[0].Id, 12.5, 0.5);
+            saveTl.Audio.AddOrUpdateEnvelopePoint(saveTl.Audio.Layers[0].Id, 45.0, 1.8);
+            saveTl.Audio.AddExternalLayer(fakeBgm, startOffsetSec: 4.5, trimStartSec: 1.0, trimEndSec: 20.0, sourceDurationSec: 30.0);
+            saveTl.Audio.AddExternalLayer(missingBgm, startOffsetSec: 2.0);
+            saveTl.Audio.SetSectionGain(saveTl.Segments[0].Id, 0.75);
+
+            store.Save(fakeVideo, 90.0, saveTl.Audio, saveTl.Segments);
+            Eq(1, store.EntryCount, "store saves 1 entry");
+
+            // Reload from disk in a fresh EditAudioStore instance
+            var storeReload = new EditAudioStore(storeFile);
+            var restoredTl = new EditTimeline();
+            restoredTl.Reset(90.0);
+            restoredTl.Audio.ResetFromStreams(new[]
+            {
+                new AudioStreamInfo { AudioIndex = 0, StreamIndex = 1, Label = "Track 1 (Game)" },
+                new AudioStreamInfo { AudioIndex = 1, StreamIndex = 2, Label = "Track 2 (Mic)" },
+            });
+            Ok(storeReload.TryRestore(fakeVideo, 90.0, restoredTl.Audio, restoredTl.Segments), "store restores saved audio edits");
+            Eq(3, restoredTl.Audio.Layers.Count, "restores 2 embedded + 1 existing external layer (skips missing file)");
+            Ok(Math.Abs(restoredTl.Audio.Layers[0].Gain - 1.35) < 1e-4, "restores embedded layer base gain");
+            Ok(restoredTl.Audio.Layers[1].Muted, "restores embedded layer mute state");
+            Eq(2, restoredTl.Audio.Layers[0].Envelope.Count, "restores envelope points");
+            Ok(Math.Abs(restoredTl.Audio.Layers[0].Envelope[0].TimeSec - 12.5) < 1e-3 && Math.Abs(restoredTl.Audio.Layers[0].Envelope[0].Gain - 0.5) < 1e-3, "restores envelope point values");
+            Eq(AudioLayerKind.External, restoredTl.Audio.Layers[2].Kind, "restores external layer");
+            Ok(Math.Abs(restoredTl.Audio.Layers[2].StartOffsetSec - 4.5) < 1e-3, "restores external offset");
+            Ok(Math.Abs(restoredTl.Audio.GetSectionGain(restoredTl.Segments[0].Id) - 0.75) < 1e-3, "restores section volume");
+
+            // Resetting back to default removes entry from store
+            restoredTl.Audio.ResetAllEdits();
+            storeReload.Save(fakeVideo, 90.0, restoredTl.Audio, restoredTl.Segments);
+            Eq(0, storeReload.EntryCount, "saving untouched audio removes entry from store");
+
+            // 200-entry cap & dedupe
+            var capStore = new EditAudioStore(Path.Combine(storeDir, "cap.ini"));
+            for (int i = 0; i < 205; i++)
+            {
+                var a = new EditAudio();
+                a.ResetDefault(true);
+                a.SetGain(a.Layers[0].Id, 0.8);
+                capStore.Save(Path.Combine(storeDir, "v" + i + ".mp4"), 30.0, a);
+            }
+            Eq(EditAudioStore.MaxEntries, capStore.EntryCount, "store caps entries at 200");
+
+            // Corrupt & missing file safety
+            string corruptFile = Path.Combine(storeDir, "corrupt.ini");
+            File.WriteAllText(corruptFile, "[entry]\nkey=\nbad|garbage|||\nemb=notanumber\n\0\0");
+            var corruptStore = new EditAudioStore(corruptFile);
+            var safeAudio = new EditAudio();
+            safeAudio.ResetDefault(true);
+            Ok(!corruptStore.TryRestore(fakeVideo, 90.0, safeAudio), "corrupt store fails safely without throwing");
+            var missingStore = new EditAudioStore(Path.Combine(storeDir, "does-not-exist.ini"));
+            Ok(!missingStore.TryRestore(fakeVideo, 90.0, safeAudio), "missing store file fails safely without throwing");
         }
     }
 }

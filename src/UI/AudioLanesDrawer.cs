@@ -27,7 +27,7 @@ namespace Blend
         readonly HashSet<string> scanningLayers = new HashSet<string>(StringComparer.Ordinal);
         readonly List<AudioLaneRowRects> laneRects = new List<AudioLaneRowRects>();
 
-        Rectangle addBtnRect, closeBtnRect;
+        Rectangle addBtnRect, resetBtnRect, closeBtnRect;
         Rectangle barAnchorScreen;
         Point restLoc;
         bool closing;
@@ -314,6 +314,15 @@ namespace Blend
             int addW = TextRenderer.MeasureText("+ Add audio", fBold, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(20);
             int addH = S(22);
             addBtnRect = new Rectangle(closeBtnRect.Left - S(6) - addW, (HeaderH - addH) / 2, addW, addH);
+            if (timeline?.Audio?.HasCustomAudioEdits == true)
+            {
+                int resW = TextRenderer.MeasureText("Reset", fBold, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(18);
+                resetBtnRect = new Rectangle(addBtnRect.Left - S(6) - resW, (HeaderH - addH) / 2, resW, addH);
+            }
+            else
+            {
+                resetBtnRect = Rectangle.Empty;
+            }
 
             var lr = ListRect();
             bool hasBar = ContentH > lr.Height;
@@ -332,6 +341,7 @@ namespace Blend
             envPtIdx = -1;
             if (closeBtnRect.Contains(p)) return "close";
             if (addBtnRect.Contains(p)) return "add";
+            if (!resetBtnRect.IsEmpty && resetBtnRect.Contains(p)) return "reset";
 
             var lr = ListRect();
             if (!lr.Contains(p)) return null;
@@ -381,7 +391,18 @@ namespace Blend
             // Header
             int pad = S(12);
             string title = LayerCount == 1 ? "Audio layer" : "Audio layers (" + LayerCount + ")";
-            TextRenderer.DrawText(g, title, fTitle, new Rectangle(pad, 0, Math.Max(S(80), addBtnRect.Left - pad - S(8)), HeaderH), Theme.Text, Ux.L | TextFormatFlags.PreserveGraphicsClipping);
+            int headerRight = !resetBtnRect.IsEmpty ? resetBtnRect.Left : addBtnRect.Left;
+            TextRenderer.DrawText(g, title, fTitle, new Rectangle(pad, 0, Math.Max(S(80), headerRight - pad - S(8)), HeaderH), Theme.Text, Ux.L | TextFormatFlags.PreserveGraphicsClipping);
+
+            // Subtle "Reset" pill (shown only when custom audio edits exist)
+            if (!resetBtnRect.IsEmpty)
+            {
+                float rH = hoverKey == "reset" ? 1f : 0f;
+                float rP = pressedKey == "reset" ? 1f : 0f;
+                var rbr = new RectangleF(resetBtnRect.X, resetBtnRect.Y + rP * 0.8f * s, resetBtnRect.Width, resetBtnRect.Height);
+                Surface.DrawFrostedPill(g, rbr, rbr.Height / 2f, rH, rP, s, baseAlpha: 155);
+                Surface.DrawText(g, "Reset", fBold, rbr, hoverKey == "reset" ? Theme.Text : Theme.Sub, Ux.C | TextFormatFlags.PreserveGraphicsClipping);
+            }
 
             // "+ Add audio" pill
             float addH = hoverKey == "add" ? 1f : 0f;
@@ -683,6 +704,7 @@ namespace Blend
             {
                 hoverEnvActive = false;
                 if (h == "add") hint.Point(this, addBtnRect, "Add external audio (.mp3, .wav, .m4a, .flac)", true);
+                else if (h == "reset") hint.Point(this, resetBtnRect, "Reset all audio edits for this video", true);
                 else if (h != null && h.StartsWith("mute:") && laneIdx >= 0) hint.Point(this, laneRects[laneIdx].Mute, "Mute this layer", true);
                 else if (h != null && h.StartsWith("solo:") && laneIdx >= 0) hint.Point(this, laneRects[laneIdx].Solo, "Solo this layer", true);
                 else if (h != null && h.StartsWith("gain:") && laneIdx >= 0) hint.Point(this, laneRects[laneIdx].Gain, "Drag or scroll to adjust volume (double-click resets)", true);
@@ -774,6 +796,15 @@ namespace Blend
         {
             if (key == "close") { CloseDrawer(); return; }
             if (key == "add") { AddAudioRequested?.Invoke(); return; }
+            if (key == "reset")
+            {
+                if (history.Do("Reset audio", () => timeline.Audio.ResetAllEdits()))
+                {
+                    AudioChanged?.Invoke();
+                    RefreshView(animateHeight: true);
+                }
+                return;
+            }
             if (laneIdx < 0 || laneIdx >= LayerCount) return;
             var layer = timeline.Audio.Layers[laneIdx];
             if (key.StartsWith("mute:"))
@@ -883,6 +914,29 @@ namespace Blend
             {
                 history.End();
             }
+        }
+
+        // Test helpers for direct lane envelope interaction without touching real UI/AppData
+        internal Rectangle GetLaneTrackRectForTest(int laneIndex)
+        {
+            ComputeLayout();
+            return laneIndex >= 0 && laneIndex < laneRects.Count ? laneRects[laneIndex].Track : Rectangle.Empty;
+        }
+
+        internal void SimulateEnvelopeAddAndDragForTest(Point downPt, Point movePt)
+        {
+            OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, downPt.X, downPt.Y, 0));
+            OnMouseMove(new MouseEventArgs(MouseButtons.Left, 0, movePt.X, movePt.Y, 0));
+            OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, movePt.X, movePt.Y, 0));
+        }
+
+        internal void SimulateRightClickForTest(Point pt) =>
+            OnMouseDown(new MouseEventArgs(MouseButtons.Right, 1, pt.X, pt.Y, 0));
+
+        internal void SimulateResetClickForTest()
+        {
+            ComputeLayout();
+            if (!resetBtnRect.IsEmpty) HandleClick("reset", -1);
         }
 
         protected override void Dispose(bool disposing)

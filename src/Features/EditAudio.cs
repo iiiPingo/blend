@@ -392,6 +392,21 @@ namespace Blend
             return l != null && l.ResetEnvelope();
         }
 
+        public bool ResetAllEdits()
+        {
+            if (!HasCustomAudioEdits) return false;
+            Layers.RemoveAll(l => l.Kind == AudioLayerKind.External);
+            foreach (var l in Layers)
+            {
+                l.Muted = false;
+                l.Solo = false;
+                l.Gain = DefaultGain;
+                l.Envelope.Clear();
+            }
+            SectionGains.Clear();
+            return true;
+        }
+
         public double GetSectionGain(int sectionId) =>
             SectionGains.TryGetValue(sectionId, out double g) ? ClampGain(g) : DefaultGain;
 

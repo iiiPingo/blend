@@ -30,23 +30,13 @@ namespace Blend
         int segDragIdx = -1, segDragStartX, segDragTarget = -1;
         bool segDragMoved;
         float segDropX;
-        readonly Dictionary<string, float[]> waveforms = new Dictionary<string, float[]>(StringComparer.Ordinal);
-        float wfAlpha;
-        int envHoverPt = -1;
-        int envDragPt = -1;
-        AudioEnvelopePoint envDragRef;
-        double envHoverTime;
-        double envHoverGain = EditAudio.DefaultGain;
-        bool envHoverActive;
 
         public bool IsLayeredHosted { get; set; }
         public float DpiScale => s;
         public float CornerRadiusPx => !IsLayeredHosted ? 0f : (Width < S(520) ? S(14f) : S(18f));
         public bool AudioDrawerOpen { get; set; }
-        public bool WaveformScanning { get; set; }
 
         public event Action LayeredInvalidated;
-        public event Action AudioChanged;
 
         // what the bar shows (set by the window, then Invalidate)
         public double Position, Duration, Volume = 100, Speed = 1;
@@ -91,7 +81,6 @@ namespace Blend
                 var before = onScreen ? RenderRow() : null;
                 editMode = value;
                 CancelSegmentDrag();
-                CancelEnvelopeDrag(commit: false);
                 hover = pressed = null;
                 hint.Cancel();
                 swapFrom?.Dispose();
@@ -151,45 +140,7 @@ namespace Blend
         int S(float v) => (int)Math.Round(v * s);
 
         public bool Seeking => pressed == "seek";
-        public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare" || pressed == "in" || pressed == "out" || pressed == "segdrag" || pressed == "envpt";
-
-        public void SetWaveform(string layerId, float[] peaks)
-        {
-            if (string.IsNullOrEmpty(layerId)) return;
-            waveforms[layerId] = peaks ?? new float[0];
-            if (PrimaryAudioLayer != null && string.Equals(PrimaryAudioLayer.Id, layerId, StringComparison.Ordinal))
-            {
-                WaveformScanning = false;
-                if (peaks != null && peaks.Length > 0)
-                {
-                    if (!Motion.AnimationsEnabled) { wfAlpha = 1f; Invalidate(); }
-                    else Motion.To(this, "wfAlpha", wfAlpha, 1f, 260, v => { wfAlpha = v; Invalidate(); }, Motion.EaseOutQuint, allowHidden: true);
-                }
-                else
-                {
-                    wfAlpha = 0f;
-                    Invalidate();
-                }
-            }
-        }
-
-        public void ClearWaveforms()
-        {
-            waveforms.Clear();
-            WaveformScanning = false;
-            wfAlpha = 0f;
-            Motion.Cancel(this, "wfAlpha");
-            Invalidate();
-        }
-
-        AudioLayer PrimaryAudioLayer => Timeline?.Audio?.Layers != null && Timeline.Audio.Layers.Count > 0 ? Timeline.Audio.Layers[0] : null;
-
-        RectangleF EditTrackRect()
-        {
-            var sr = SeekRect;
-            float th = EditMode ? S(16) : Motion.Lerp(4f * s, 7f * s, HasFile ? Motion.Clamp01(seekHotT) : 0f);
-            return new RectangleF(sr.X, sr.Y + (sr.Height - th) / 2f, sr.Width, th);
-        }
+        public bool Dragging => pressed == "seek" || pressed == "volume" || pressed == "compare" || pressed == "in" || pressed == "out" || pressed == "segdrag";
 
         // ---------------------------------------------------------------- layout (also used by the tests)
         public Rectangle SeekRect => new Rectangle(S(18), S(8), Math.Max(S(40), Width - S(36)), S(EditMode ? 20 : 18));
@@ -432,7 +383,7 @@ namespace Blend
             var sr = SeekRect;
             float frac = Seeking ? (float)seekFrac : (Duration > 0 ? (float)Math.Max(0, Math.Min(1, Position / Duration)) : 0);
             float hot = HasFile ? Motion.Clamp01(seekHotT) : 0f;
-            float th = EditMode ? S(16) : Motion.Lerp(4f * s, 7f * s, hot);
+            float th = EditMode ? S(8) : Motion.Lerp(4f * s, 7f * s, hot);
             var track = new RectangleF(sr.X, sr.Y + (sr.Height - th) / 2f, sr.Width, th);
 
             // Sleek translucent unplayed track
@@ -454,23 +405,22 @@ namespace Blend
                         : new RectangleF(sx, track.Y, sw, track.Height);
                     if (seg.Keep)
                     {
-                        Color fill = lifting ? Theme.AccentHover : item.sel ? Color.FromArgb(175, Theme.Accent) : Color.FromArgb(125, Theme.Mix(Theme.Accent, Theme.CardHi, 0.35f));
-                        Theme.Fill(g, segRect, fill, S(4f));
+                        Color fill = lifting ? Theme.AccentHover : item.sel ? Theme.Accent : Theme.Mix(Theme.Accent, Theme.CardHi, 0.25f);
+                        Theme.Fill(g, segRect, fill, th / 2f);
                     }
                     else
                     {
-                        using (var path = Theme.Round(segRect, S(4f)))
-                        using (var hb = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(lifting ? 140 : 85, Theme.Dim), Color.FromArgb(140, Theme.CardSoft)))
+                        using (var path = Theme.Round(segRect, th / 2f))
+                        using (var hb = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(lifting ? 150 : 95, Theme.Dim), Theme.CardSoft))
                             g.FillPath(hb, path);
                     }
                     if (lifting)
                     {
-                        Theme.Fill(g, segRect, Color.FromArgb(46, 255, 255, 255), S(4f));
-                        Theme.Stroke(g, segRect, Theme.Text, S(4f), Math.Max(1.6f, 1.8f * s));
+                        Theme.Fill(g, segRect, Color.FromArgb(46, 255, 255, 255), th / 2f);
+                        Theme.Stroke(g, segRect, Theme.Text, th / 2f, Math.Max(1.6f, 1.8f * s));
                     }
-                    else if (item.sel) Theme.Stroke(g, segRect, Color.FromArgb(200, Theme.Text), S(4f), Math.Max(1.2f, 1.25f * s));
+                    else if (item.sel) Theme.Stroke(g, segRect, Theme.Text, th / 2f, Math.Max(1.5f, 1.5f * s));
                 }
-                PaintTimelineWaveformAndEnvelope(g, track);
                 for (int i = 0; i < chrono.Count - 1; i++)
                 {
                     double boundary = chrono[i].seg.End;
@@ -618,7 +568,6 @@ namespace Blend
                 else if (hover == "seek" && Duration > 0 && hoverX >= 0) { clock = Time(Duration * Fraction(hoverX)); cc = Theme.Accent; }
                 else if ((hover == "in" || pressed == "in") && Timeline?.Current != null) { clock = "Start " + Time(Timeline.Current.Start); cc = Theme.Accent; }
                 else if ((hover == "out" || pressed == "out") && Timeline?.Current != null) { clock = "End " + Time(Timeline.Current.End); cc = Theme.Accent; }
-                else if (pressed == "envpt" || hover == "envpt" || hover == "envline") { clock = AudioEnvelopeMath.FormatTooltip(envHoverTime, envHoverGain); cc = Theme.Accent; }
                 else if (hover == "volume" || pressed == "volume" || hover == "mute") { clock = "Volume " + (int)Math.Round(Volume) + "%"; cc = Theme.Sub; }
                 Surface.DrawText(g, clock, fText, new RectangleF(tr.X + S(8), tr.Y, tr.Width - S(8), tr.Height), cc, Ux.L);
             }
@@ -737,8 +686,10 @@ namespace Blend
             Pill(g, "crop", CropMode || HasEditCrop ? "Crop on" : "Crop", CropMode || HasEditCrop, false, true);
             Pill(g, "snapkf", "Snap KF", SnapKeyframes, false, true);
             int audioCount = Timeline?.Audio?.Layers?.Count ?? 0;
-            bool audioActive = AudioDrawerOpen || (Timeline?.Audio?.HasCustomAudioEdits == true);
-            Pill(g, "edaudio", audioCount > 1 ? "Audio (" + audioCount + ")" : "Audio", audioActive, false, true);
+            bool audioEdited = Timeline?.Audio?.HasCustomAudioEdits == true;
+            Pill(g, "edaudio", audioCount > 1 ? "Audio (" + audioCount + ")" : "Audio", AudioDrawerOpen || audioEdited, false, true);
+            if (!AudioDrawerOpen && audioEdited && hits.TryGetValue("edaudio", out var edr))
+                Theme.Disc(g, new PointF(edr.Right - S(6), edr.Y + S(6)), S(2.8f), Theme.Accent);
             Pill(g, "addaudio", "+ Audio", false, false, true);
             if (hits.TryGetValue("parts", out var pr))
             {
@@ -815,108 +766,6 @@ namespace Blend
                 g.FillPath(Theme.Brush(Theme.Text), path);
             }
             PlayheadRect = RectangleF.FromLTRB(x - capW / 2 - S(1.75f), top - S(1.75f), x + capW / 2 + S(1.75f), bottom + S(1.75f));
-        }
-
-        void PaintTimelineWaveformAndEnvelope(Graphics g, RectangleF track)
-        {
-            var layer = PrimaryAudioLayer;
-            if (layer == null || Duration <= 0 || track.Width < 8f) return;
-
-            // 1. Audio level lines (waveform) or subtle scanning baseline
-            float[] peaks = null;
-            if (!string.IsNullOrEmpty(layer.Id)) waveforms.TryGetValue(layer.Id, out peaks);
-            float midY = track.Y + track.Height * 0.5f;
-
-            if (peaks != null && peaks.Length > 0 && wfAlpha > 0.01f)
-            {
-                float step = Math.Max(2f * s, 2.4f * s);
-                int bars = Math.Max(1, (int)Math.Floor(track.Width / step));
-                float barW = Math.Max(1f, 1.25f * s);
-                float maxHalfH = Math.Max(1.5f, track.Height * 0.42f);
-                bool muted = layer.Muted || (Timeline.Audio.Layers.Any(l => l.Solo) && !layer.Solo);
-
-                int keepA = (int)Math.Round((muted ? 34 : 112) * wfAlpha);
-                int cutA = (int)Math.Round((muted ? 18 : 42) * wfAlpha);
-                using (var keepPen = new Pen(Color.FromArgb(Math.Max(1, Math.Min(255, keepA)), 255, 255, 255), barW) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                using (var cutPen = new Pen(Color.FromArgb(Math.Max(1, Math.Min(255, cutA)), 220, 224, 232), barW) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                {
-                    for (int i = 0; i < bars; i++)
-                    {
-                        float x = track.X + (i + 0.5f) * (track.Width / bars);
-                        double t = ((i + 0.5) / bars) * Duration;
-                        int pIdx = Math.Max(0, Math.Min(peaks.Length - 1, (int)((i / (double)bars) * peaks.Length)));
-                        float amp = Math.Max(0.06f, peaks[pIdx]);
-                        float halfH = Math.Max(1f, amp * maxHalfH);
-                        bool inKept = IsTimeInKeptSegment(t);
-                        g.DrawLine(inKept ? keepPen : cutPen, x, midY - halfH, x, midY + halfH);
-                    }
-                }
-            }
-            else if (WaveformScanning)
-            {
-                using (var scanPen = new Pen(Color.FromArgb(44, 255, 255, 255), Math.Max(1f, 0.9f * s)))
-                    g.DrawLine(scanPen, track.X + S(2), midY, track.Right - S(2), midY);
-            }
-
-            // 2. Area-specific volume envelope line (100% center baseline)
-            float pad = Math.Max(1.5f, 1.5f * s);
-            var pts = new List<PointF>(layer.Envelope.Count + 2);
-            pts.Add(new PointF(track.X, AudioEnvelopeMath.GainToY(layer.EvaluateGain(0), track, pad)));
-            for (int i = 0; i < layer.Envelope.Count; i++)
-            {
-                var ep = layer.Envelope[i];
-                pts.Add(new PointF(AudioEnvelopeMath.TimeToX(ep.TimeSec, Duration, track), AudioEnvelopeMath.GainToY(ep.Gain, track, pad)));
-            }
-            pts.Add(new PointF(track.Right, AudioEnvelopeMath.GainToY(layer.EvaluateGain(Duration), track, pad)));
-
-            bool hotLine = hover == "envline" || hover == "envpt" || pressed == "envpt";
-            bool hasEdits = layer.HasEnvelopeEdits;
-            Color lineCol = hotLine
-                ? Color.FromArgb(245, 255, 255, 255)
-                : hasEdits
-                    ? Color.FromArgb(220, Color.White)
-                    : Color.FromArgb(128, 232, 236, 244);
-
-            if (pts.Count >= 2)
-            {
-                using (var shadowPen = new Pen(Color.FromArgb(hotLine ? 120 : 75, 0, 0, 0), Math.Max(2.2f, 2.6f * s)) { LineJoin = LineJoin.Round })
-                using (var envPen = new Pen(lineCol, Math.Max(1.2f, (hotLine ? 1.85f : 1.35f) * s)) { LineJoin = LineJoin.Round })
-                {
-                    g.DrawLines(shadowPen, pts.ToArray());
-                    g.DrawLines(envPen, pts.ToArray());
-                }
-            }
-
-            // Control point dots
-            for (int i = 0; i < layer.Envelope.Count; i++)
-            {
-                var ep = layer.Envelope[i];
-                var pt = new PointF(AudioEnvelopeMath.TimeToX(ep.TimeSec, Duration, track), AudioEnvelopeMath.GainToY(ep.Gain, track, pad));
-                bool isHot = (pressed == "envpt" && envDragPt == i) || (hover == "envpt" && envHoverPt == i);
-                float r = (isHot ? 4.2f : 3.0f) * s;
-                if (isHot) Theme.Disc(g, pt, r + 3.2f * s, Color.FromArgb(90, Theme.Accent));
-                Theme.Disc(g, pt, r + 0.8f * s, Color.FromArgb(165, 10, 10, 14));
-                Theme.Disc(g, pt, r, isHot ? Color.White : Theme.Accent);
-            }
-
-            // Subtle blooming handle when hovering the envelope line (not on an existing point)
-            if (hover == "envline" && pressed == null && envHoverActive)
-            {
-                var hp = new PointF(AudioEnvelopeMath.TimeToX(envHoverTime, Duration, track), AudioEnvelopeMath.GainToY(envHoverGain, track, pad));
-                Theme.Disc(g, hp, 6.2f * s, Color.FromArgb(72, Theme.Accent));
-                Theme.Disc(g, hp, 3.0f * s, Color.White);
-            }
-        }
-
-        bool IsTimeInKeptSegment(double t)
-        {
-            if (Timeline == null || Timeline.Segments.Count == 0) return true;
-            for (int i = 0; i < Timeline.Segments.Count; i++)
-            {
-                var seg = Timeline.Segments[i];
-                if (t >= seg.Start - 0.001 && t <= seg.End + 0.001) return seg.Keep;
-            }
-            return true;
         }
 
         void DrawHandle(Graphics g, Rectangle hit, bool isIn, bool hot)
@@ -1032,18 +881,12 @@ namespace Blend
             DoLayout();
             if (Editing)
             {
-                Rectangle? ri = hits.TryGetValue("in", out var inR) ? inR : (Rectangle?)null;
-                Rectangle? ro = hits.TryGetValue("out", out var outR) ? outR : (Rectangle?)null;
-                var sr = SeekRect;
-                var track = EditTrackRect();
-                var layer = PrimaryAudioLayer;
-                var hit = AudioEnvelopeMath.HitTest(p, sr, track, ri, ro, layer, Duration, s, allowEnvelope: layer != null && Duration > 0);
-                if (hit.Kind == TimelineHitKind.TrimIn) return "in";
-                if (hit.Kind == TimelineHitKind.TrimOut) return "out";
-                if (hit.Kind == TimelineHitKind.EnvelopePoint) { envHoverPt = hit.PointIndex; return "envpt"; }
-                if (hit.Kind == TimelineHitKind.EnvelopeLine) { envHoverPt = -1; return "envline"; }
+                bool hitIn = hits.TryGetValue("in", out var ri) && ri.Contains(p);
+                bool hitOut = hits.TryGetValue("out", out var ro) && ro.Contains(p);
+                if (hitIn && hitOut) return Math.Abs(p.X - (ri.X + ri.Width / 2)) <= Math.Abs(p.X - (ro.X + ro.Width / 2)) ? "in" : "out";
+                if (hitIn) return "in";
+                if (hitOut) return "out";
             }
-            envHoverPt = -1;
             foreach (var kv in hits)
                 if (kv.Key != "in" && kv.Key != "out" && kv.Value.Contains(p)) return kv.Key;
             return null;
@@ -1075,8 +918,6 @@ namespace Blend
                 case "snapkf": return With(SnapKeyframes ? "Cuts snap to keyframes (clean lossless cuts)" : "Cuts land exactly where you put them", "snapkf");
                 case "edaudio": return "Audio layers, volume curve and mute/solo";
                 case "addaudio": return "Add an external audio file (.mp3, .wav, .m4a, .flac)";
-                case "envpt": return AudioEnvelopeMath.FormatTooltip(envHoverTime, envHoverGain);
-                case "envline": return AudioEnvelopeMath.FormatTooltip(envHoverTime, envHoverGain);
                 case "parts": return "Sections: pick, reorder or delete";
                 case "undo": return With(History?.UndoName is string u ? "Undo " + u.ToLowerInvariant() : "Nothing to undo", "undo");
                 case "redo": return With(History?.RedoName is string rd ? "Redo " + rd.ToLowerInvariant() : "Nothing to redo", "redo");
@@ -1100,11 +941,6 @@ namespace Blend
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (pressed == "envpt")
-            {
-                UpdateEnvelopeDrag(e.Location);
-                return;
-            }
             if (pressed == "segdrag")
             {
                 if (!segDragMoved && Math.Abs(e.X - segDragStartX) > S(6))
@@ -1119,27 +955,14 @@ namespace Blend
             if (pressed == "in" || pressed == "out") { hoverX = e.X; TrimAt(pressed == "in", e.X); return; }
             if (pressed == "volume") { VolumeAt(e.X); return; }
             string h = HitAt(e.Location);
-            if (h == "envpt" || h == "envline")
-            {
-                preview.HidePreview();
-                UpdateEnvelopeHover(e.Location, h == "envpt" ? envHoverPt : -1);
-                var tipAnchor = new Rectangle(e.X - S(6), SeekRect.Y, S(12), SeekRect.Height);
-                hint.Point(this, tipAnchor, AudioEnvelopeMath.FormatTooltip(envHoverTime, envHoverGain), true);
-                Invalidate();
-            }
-            else
-            {
-                envHoverActive = false;
-                if (h == "seek") { hoverX = e.X; UpdateGhostTarget(e.X); UpdateSeekPreview(e.X); Invalidate(); }
-                else preview.HidePreview();
-            }
+            if (h == "seek") { hoverX = e.X; UpdateGhostTarget(e.X); UpdateSeekPreview(e.X); Invalidate(); }
+            else preview.HidePreview();
             if (h != hover)
             {
                 SetHoverKey(h);
-                Cursor = (h == "in" || h == "out") ? Cursors.SizeWE : h == "envpt" ? Cursors.SizeNS : h != null && h != "time" ? Cursors.Hand : Cursors.Default;
+                Cursor = (h == "in" || h == "out") ? Cursors.SizeWE : h != null && h != "time" ? Cursors.Hand : Cursors.Default;
                 Invalidate();
-                if (h != null && h != "envpt" && h != "envline" && pressed == null && hits.TryGetValue(h, out var hr)) hint.Point(this, hr, Tip(h), true);
-                else if (h != "envpt" && h != "envline") hint.Cancel();
+                if (h != null && pressed == null && hits.TryGetValue(h, out var hr)) hint.Point(this, hr, Tip(h), true); else hint.Cancel();
             }
         }
 
@@ -1164,14 +987,6 @@ namespace Blend
             Pressed?.Invoke(h);
             if (e.Button == MouseButtons.Right)
             {
-                if (h == "envpt" && Editing && PrimaryAudioLayer != null && envHoverPt >= 0)
-                {
-                    var layer = PrimaryAudioLayer;
-                    int idx = envHoverPt;
-                    bool changed = History != null ? History.Do("Remove audio point", () => layer.RemovePoint(idx)) : layer.RemovePoint(idx);
-                    if (changed) { AudioChanged?.Invoke(); Invalidate(); }
-                    return;
-                }
                 if (h == "edaudio" && Editing)
                 {
                     EditorAction?.Invoke("addaudio", hits.TryGetValue("edaudio", out var er) ? er : ClientRectangle);
@@ -1183,11 +998,6 @@ namespace Blend
                 return;
             }
             if (e.Button != MouseButtons.Left || h == null || h == "time") return;
-            if ((h == "envpt" || h == "envline") && Editing && PrimaryAudioLayer != null && Duration > 0)
-            {
-                StartEnvelopeDrag(e.Location, h == "envpt" ? envHoverPt : -1);
-                return;
-            }
             if (h == "seek" && Editing && Duration > 0 && Timeline != null && Timeline.Segments.Count > 1)
             {
                 var sr = SeekRect;
@@ -1235,13 +1045,6 @@ namespace Blend
             pressed = null;
             AnimateBtnPress(was, 0f);
             Capture = false;
-            if (was == "envpt")
-            {
-                CancelEnvelopeDrag(commit: true);
-                AnimateSliderHovers();
-                Invalidate();
-                return;
-            }
             if (was == "segdrag")
             {
                 FinishSegmentDrag(e.X, commit: e.Button == MouseButtons.Left);
@@ -1265,7 +1068,6 @@ namespace Blend
                 string was = pressed;
                 pressed = null;
                 AnimateBtnPress(was, 0f);
-                if (was == "envpt") CancelEnvelopeDrag(commit: true);
                 if (was == "segdrag") CancelSegmentDrag();
                 if (was == "seek") FinishSeek();
                 if (was == "compare") CompareUp?.Invoke();
@@ -1377,121 +1179,6 @@ namespace Blend
             }
             if (commit && from >= 0 && to >= 0 && from != to)
                 SegmentMoved?.Invoke(from, to);
-        }
-
-        protected override void OnMouseDoubleClick(MouseEventArgs e)
-        {
-            base.OnMouseDoubleClick(e);
-            if (e.Button != MouseButtons.Left || !Editing || PrimaryAudioLayer == null) return;
-            string h = HitAt(e.Location);
-            if (h == "envpt" || h == "envline")
-            {
-                var layer = PrimaryAudioLayer;
-                bool changed = History != null ? History.Do("Reset audio levels", () => layer.ResetEnvelope()) : layer.ResetEnvelope();
-                if (changed) { AudioChanged?.Invoke(); Invalidate(); }
-            }
-        }
-
-        void UpdateEnvelopeHover(Point p, int ptIdx)
-        {
-            var layer = PrimaryAudioLayer;
-            if (layer == null || Duration <= 0) { envHoverActive = false; return; }
-            var track = EditTrackRect();
-            envHoverActive = true;
-            if (ptIdx >= 0 && ptIdx < layer.Envelope.Count)
-            {
-                envHoverTime = layer.Envelope[ptIdx].TimeSec;
-                envHoverGain = layer.Envelope[ptIdx].Gain;
-            }
-            else
-            {
-                envHoverTime = AudioEnvelopeMath.XToTime(p.X, Duration, track);
-                envHoverGain = layer.EvaluateGain(envHoverTime);
-            }
-        }
-
-        void StartEnvelopeDrag(Point p, int existingIdx)
-        {
-            var layer = PrimaryAudioLayer;
-            if (layer == null || Duration <= 0) return;
-            var track = EditTrackRect();
-            float pad = Math.Max(1.5f, 1.5f * s);
-            History?.Begin("Audio levels");
-
-            if (existingIdx >= 0 && existingIdx < layer.Envelope.Count)
-            {
-                envDragPt = existingIdx;
-                envDragRef = layer.Envelope[existingIdx];
-            }
-            else
-            {
-                double t = AudioEnvelopeMath.XToTime(p.X, Duration, track);
-                double g = AudioEnvelopeMath.YToGain(p.Y, track, pad, softSnap: true);
-                layer.AddOrUpdatePoint(t, g, mergeToleranceSec: 0.01);
-                int idx = 0;
-                double best = double.MaxValue;
-                for (int i = 0; i < layer.Envelope.Count; i++)
-                {
-                    double d = Math.Abs(layer.Envelope[i].TimeSec - t);
-                    if (d < best) { best = d; idx = i; }
-                }
-                envDragPt = idx;
-                envDragRef = idx < layer.Envelope.Count ? layer.Envelope[idx] : null;
-                AudioChanged?.Invoke();
-            }
-
-            if (envDragRef != null)
-            {
-                envHoverTime = envDragRef.TimeSec;
-                envHoverGain = envDragRef.Gain;
-                envHoverActive = true;
-            }
-            pressed = "envpt";
-            Capture = true;
-            preview.HidePreview();
-            var tipAnchor = new Rectangle(p.X - S(6), SeekRect.Y, S(12), SeekRect.Height);
-            hint.Point(this, tipAnchor, AudioEnvelopeMath.FormatTooltip(envHoverTime, envHoverGain), true);
-            Invalidate();
-        }
-
-        void UpdateEnvelopeDrag(Point p)
-        {
-            var layer = PrimaryAudioLayer;
-            if (layer == null || envDragRef == null || Duration <= 0) return;
-            var track = EditTrackRect();
-            float pad = Math.Max(1.5f, 1.5f * s);
-            double t = AudioEnvelopeMath.XToTime(p.X, Duration, track);
-            double g = AudioEnvelopeMath.YToGain(p.Y, track, pad, softSnap: true);
-            envDragRef.TimeSec = Math.Max(0, Math.Min(Duration, t));
-            envDragRef.Gain = g;
-            layer.Envelope.Sort((a, b) => a.TimeSec.CompareTo(b.TimeSec));
-            envDragPt = layer.Envelope.IndexOf(envDragRef);
-            envHoverTime = envDragRef.TimeSec;
-            envHoverGain = envDragRef.Gain;
-            envHoverActive = true;
-            var tipAnchor = new Rectangle(Math.Max(SeekRect.X, Math.Min(SeekRect.Right, p.X)) - S(6), SeekRect.Y, S(12), SeekRect.Height);
-            hint.Point(this, tipAnchor, AudioEnvelopeMath.FormatTooltip(envHoverTime, envHoverGain), true);
-            AudioChanged?.Invoke();
-            Invalidate();
-        }
-
-        void CancelEnvelopeDrag(bool commit)
-        {
-            bool wasDragging = envDragRef != null;
-            envDragPt = -1;
-            envDragRef = null;
-            if (wasDragging)
-            {
-                hint.Cancel();
-                if (commit && History != null)
-                {
-                    if (History.End()) AudioChanged?.Invoke();
-                }
-                else
-                {
-                    History?.End();
-                }
-            }
         }
 
         void CancelSegmentDrag()
