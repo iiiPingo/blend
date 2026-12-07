@@ -70,6 +70,10 @@ namespace Blend
         bool fileLoadedForCurrent, playbackRestartedForCurrent, recoveringFromLoadError, pendingResumeFromSave, pendingSaveReopenPaused;
         List<string> pendingSubs = new List<string>();
         PartsPopup partsPop;
+        AudioLanesDrawer audioDrawer;
+        readonly AudioWaveformScanner waveformScanner = new AudioWaveformScanner();
+        readonly EditAudioPreview editAudioPreview = new EditAudioPreview();
+        readonly Dictionary<string, float[]> layerWaveforms = new Dictionary<string, float[]>(StringComparer.Ordinal);
         Icon ownedIcon;
         bool closing, setupShowing, assTrack, swallowPress, editMode, cropMode, liveCrop;
         bool appliedSmoothMotion, lastPaused = true, markedFinishedForCurrent, stopAfterCurrent, wasEof;
@@ -358,6 +362,18 @@ namespace Blend
                 {
                     var skipTo = timeline.PreviewSkipTarget(prevEditPos, ps.Position);
                     if (skipTo.HasValue) player.Command("seek", skipTo.Value.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
+                }
+                if (editMode)
+                {
+                    if (editAudioPreview.Active)
+                    {
+                        if (editAudioPreview.MultiLayerGraphActive)
+                            SyncEditAudioPreview(ps.Position);
+                        else
+                            editAudioPreview.UpdatePositionGain(player, timeline, ps.Position);
+                    }
+                    if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed)
+                        audioDrawer.SetPlayback(ps.Position, ps.Duration);
                 }
                 prevEditPos = ps.Position;
             }
@@ -1354,6 +1370,11 @@ namespace Blend
                 if (history.Do("Move section", () => timeline.Move(from, to)))
                     EditChanged();
             };
+            bar.AudioChanged += () =>
+            {
+                if (!editMode) return;
+                EditChanged();
+            };
             bar.CompareDown += () => anime?.BeginCompare();
             bar.CompareUp += () => anime?.EndCompare();
             bar.BlackBarsToggle += ToggleBlackBars;
@@ -1609,6 +1630,15 @@ namespace Blend
         {
             probeCts?.Cancel();
             thumbCts?.Cancel();
+            waveformScanner.CancelAll();
+            layerWaveforms.Clear();
+            bar.ClearWaveforms();
+            CloseAudioDrawer(instant: true);
+            if (editAudioPreview.Active)
+            {
+                editAudioPreview.Exit(player);
+                ApplyAudioFx();
+            }
             CloseCropMode();
             partsPop?.ClosePopup();
             history.Clear();
@@ -1654,12 +1684,22 @@ namespace Blend
             {
                 PopupMenu.CloseCurrent();
                 EnsureTimelineInitialized();
+                InitEditAudioOnEnter();
                 _ = LoadKeyframesAsync(player.State.Path);
             }
             else
             {
                 CloseCropMode();
                 partsPop?.ClosePopup();
+                CloseAudioDrawer(instant: false);
+                waveformScanner.CancelAll();
+                layerWaveforms.Clear();
+                bar.ClearWaveforms();
+                if (editAudioPreview.Active)
+                {
+                    editAudioPreview.Exit(player);
+                    ApplyAudioFx();
+                }
                 history.End();
             }
             bar.EditMode = editMode;     // the row under the seek bar slides over to the editor's controls (or back)
@@ -1680,10 +1720,13 @@ namespace Blend
         void EditChanged()
         {
             bar.HasEditCrop = history.Crop.HasValue;
+            bar.AudioDrawerOpen = audioDrawer != null && !audioDrawer.IsClosingOrDisposed && audioDrawer.Visible;
             bar.Invalidate();
             if (partsPop != null && !partsPop.IsClosingOrDisposed) partsPop.RefreshView();
+            if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed) audioDrawer.RefreshView(animateHeight: true);
             if (cropMode && cropOverlay != null) cropOverlay.SetCrop(FrameToShown(history.Crop ?? EditCrop.Full));
             ApplyLiveCrop();
+            if (editMode && player != null) SyncEditAudioPreview(player.State.Position);
         }
 
         // one press in the editor's row of the bar
@@ -1698,11 +1741,219 @@ namespace Blend
                 case "delpart": DeleteSelectedPart(); break;
                 case "crop": ToggleCropMode(); break;
                 case "snapkf": ToggleSnapKeyframes(); break;
+                case "edaudio": ToggleAudioDrawer(); break;
+                case "addaudio": BeginInvoke((Action)AddExternalAudioFile); break;
                 case "parts": OpenPartsPopup(anchor); break;
                 case "undo": UndoEdit(); break;
                 case "redo": RedoEdit(); break;
                 case "export": BeginInvoke((Action)OpenExport); break;
                 case "done": SetEditMode(false); break;
+            }
+        }
+
+        void InitEditAudioOnEnter()
+        {
+            if (player == null) return;
+            string path = player.State.Path;
+            bool hasCustom = timeline.Audio.HasCustomAudioEdits;
+            if (!hasCustom)
+            {
+                var cached = prober?.TryCachedInfo(path);
+                if (cached != null && cached.AudioStreams != null && cached.AudioStreams.Count > 0)
+                {
+                    timeline.Audio.ResetFromStreams(cached.AudioStreams);
+                }
+                else
+                {
+                    var embTracks = Tracks("audio").Where(t => !t.External).OrderBy(t => t.Id).ToList();
+                    if (embTracks.Count > 0)
+                    {
+                        var streams = new List<AudioStreamInfo>();
+                        for (int i = 0; i < embTracks.Count; i++)
+                        {
+                            var tr = embTracks[i];
+                            streams.Add(new AudioStreamInfo
+                            {
+                                StreamIndex = tr.FfIndex >= 0 ? tr.FfIndex : i,
+                                AudioIndex = i,
+                                Codec = tr.Codec,
+                                Title = tr.Title,
+                                Language = tr.Lang,
+                                Label = MediaProbe.AudioStreamLabel(i, tr.Title, tr.Lang, 0),
+                            });
+                        }
+                        timeline.Audio.ResetFromStreams(streams);
+                    }
+                    else
+                    {
+                        timeline.Audio.ResetDefault(true);
+                    }
+                }
+            }
+
+            editAudioPreview.Enter(player);
+            SyncEditAudioPreview(player.State.Position);
+            if (timeline.Audio.Layers.Count > 1) OpenAudioDrawer();
+            _ = ProbeAndScanWaveformsAsync(path);
+        }
+
+        void SyncEditAudioPreview(double posSec)
+        {
+            if (!editMode || player == null || !editAudioPreview.Active) return;
+            editAudioPreview.Sync(player, timeline, posSec, out string fallbackToast);
+            if (!string.IsNullOrEmpty(fallbackToast)) ShowToast(fallbackToast);
+        }
+
+        async Task ProbeAndScanWaveformsAsync(string path)
+        {
+            if (string.IsNullOrEmpty(path) || PlayerFactory != null || closing || !editMode) return;
+            try
+            {
+                // Probe embedded audio streams if not yet cached, and refresh untouched layer labels
+                if (prober != null && prober.TryCachedInfo(path) == null)
+                {
+                    var info = await prober.ProbeInfoAsync(path, CancellationToken.None);
+                    if (closing || !editMode || !string.Equals(player?.State.Path, path, StringComparison.OrdinalIgnoreCase)) return;
+                    if (info != null && info.AudioStreams != null && info.AudioStreams.Count > 0 && !timeline.Audio.HasCustomAudioEdits)
+                    {
+                        int prevCount = timeline.Audio.Layers.Count;
+                        timeline.Audio.ResetFromStreams(info.AudioStreams);
+                        if (timeline.Audio.Layers.Count > 1 && prevCount <= 1) OpenAudioDrawer();
+                        EditChanged();
+                    }
+                }
+
+                string ffmpeg = tools.FindFfmpeg();
+                if (string.IsNullOrEmpty(ffmpeg))
+                    ffmpeg = await tools.EnsureFfmpegAsync(p => { }, CancellationToken.None);
+                if (string.IsNullOrEmpty(ffmpeg) || closing || !editMode || !string.Equals(player?.State.Path, path, StringComparison.OrdinalIgnoreCase)) return;
+
+                var layersSnapshot = timeline.Audio.Layers.ToList();
+                foreach (var layer in layersSnapshot)
+                {
+                    if (closing || !editMode) return;
+                    _ = ScanLayerWaveformAsync(ffmpeg, path, layer);
+                }
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        async Task ScanLayerWaveformAsync(string ffmpegExe, string videoPath, AudioLayer layer)
+        {
+            if (layer == null || string.IsNullOrEmpty(ffmpegExe) || closing || !editMode) return;
+            string srcPath = layer.Kind == AudioLayerKind.External ? layer.FilePath : videoPath;
+            int streamIdx = layer.Kind == AudioLayerKind.External ? 0 : layer.EmbeddedStreamIndex;
+            if (string.IsNullOrEmpty(srcPath) || !File.Exists(srcPath)) return;
+
+            if (timeline.Audio.Layers.Count > 0 && timeline.Audio.Layers[0].Id == layer.Id)
+            {
+                bar.WaveformScanning = true;
+                bar.Invalidate();
+            }
+            if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed)
+                audioDrawer.SetLayerScanning(layer.Id, true);
+
+            try
+            {
+                var wf = await waveformScanner.ScanAsync(ffmpegExe, srcPath, streamIdx, AudioWaveform.DefaultBuckets);
+                if (closing || !editMode || timeline.Audio.FindLayer(layer.Id) == null) return;
+                if (layer.Kind == AudioLayerKind.External && wf.DurationSec > 0.05 && layer.SourceDurationSec <= 0.05)
+                    layer.SourceDurationSec = wf.DurationSec;
+                layerWaveforms[layer.Id] = wf.Peaks;
+                bar.SetWaveform(layer.Id, wf.Peaks);
+                if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed)
+                {
+                    audioDrawer.SetWaveform(layer.Id, wf.Peaks);
+                    audioDrawer.Invalidate();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void ToggleAudioDrawer()
+        {
+            if (!editMode) return;
+            if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed && audioDrawer.Visible)
+                CloseAudioDrawer(instant: false);
+            else
+                OpenAudioDrawer();
+        }
+
+        void OpenAudioDrawer()
+        {
+            if (!editMode || closing) return;
+            EnsureTimelineInitialized();
+            if (audioDrawer == null || audioDrawer.IsClosingOrDisposed)
+            {
+                var drawer = new AudioLanesDrawer(s, timeline, history);
+                drawer.AudioChanged += EditChanged;
+                drawer.AddAudioRequested += () => BeginInvoke((Action)AddExternalAudioFile);
+                drawer.RemoveLayerRequested += RemoveExternalAudioLayer;
+                drawer.DrawerClosed += () =>
+                {
+                    if (audioDrawer == drawer) audioDrawer = null;
+                    bar.AudioDrawerOpen = false;
+                    bar.Invalidate();
+                };
+                foreach (var kv in layerWaveforms) drawer.SetWaveform(kv.Key, kv.Value);
+                audioDrawer = drawer;
+            }
+            if (player != null) audioDrawer.SetPlayback(player.State.Position, player.State.Duration);
+            audioDrawer.OpenAbove(this, BarScreenBounds);
+            bar.AudioDrawerOpen = true;
+            bar.Invalidate();
+        }
+
+        void CloseAudioDrawer(bool instant)
+        {
+            var d = audioDrawer;
+            audioDrawer = null;
+            bar.AudioDrawerOpen = false;
+            if (d != null && !d.IsClosingOrDisposed) d.CloseDrawer(instant);
+            bar.Invalidate();
+        }
+
+        void AddExternalAudioFile()
+        {
+            if (!editMode || closing || player?.State.HasFile != true) return;
+            using (var ofd = new OpenFileDialog
+            {
+                Title = "Add audio layer",
+                Filter = "Audio files|*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg;*.opus|All files|*.*",
+                CheckFileExists = true,
+            })
+            {
+                modal = true;
+                DialogResult res;
+                try { res = ofd.ShowDialog(this); }
+                finally { modal = false; }
+                if (res != DialogResult.OK || string.IsNullOrWhiteSpace(ofd.FileName)) return;
+                if (!EditAudio.IsSupportedAudioFile(ofd.FileName))
+                {
+                    ShowToast("Unsupported audio format");
+                    return;
+                }
+                AudioLayer added = null;
+                if (history.Do("Add audio", () => { added = timeline.Audio.AddExternalLayer(ofd.FileName); return added != null; }) && added != null)
+                {
+                    OpenAudioDrawer();
+                    EditChanged();
+                    ShowToast("Added " + added.DisplayName);
+                    string ffmpeg = tools.FindFfmpeg();
+                    if (!string.IsNullOrEmpty(ffmpeg) && PlayerFactory == null)
+                        _ = ScanLayerWaveformAsync(ffmpeg, player.State.Path, added);
+                }
+            }
+        }
+
+        void RemoveExternalAudioLayer(string layerId)
+        {
+            if (!editMode || string.IsNullOrEmpty(layerId)) return;
+            if (history.Do("Remove audio", () => timeline.Audio.RemoveLayer(layerId)))
+            {
+                layerWaveforms.Remove(layerId);
+                EditChanged();
             }
         }
 
@@ -2537,6 +2788,8 @@ namespace Blend
             CancelAniSkip();
             bars?.Dispose();
             SetEditMode(false);      // never saved: Blend always opens as the player
+            waveformScanner.Dispose();
+            CloseAudioDrawer(instant: true);
             CloseCropMode();
             PopupMenu.CloseCurrent();
             toast.Dismiss(); skipToast.Dismiss(); streamToast?.Dismiss(); volumeHud.Dismiss(); playbackGlyph?.Dismiss();
@@ -2574,6 +2827,8 @@ namespace Blend
                 CancelAndDispose(ref aniSkipCts);
                 DisposeBlankCursor();
                 bars?.Dispose();
+                waveformScanner.Dispose();
+                audioDrawer?.Dispose();
                 streamFrames?.Dispose();
                 thumbCache?.Dispose();
                 setupAnim.Dispose(); ticker.Dispose(); toast.Dispose(); skipToast.Dispose(); streamToast?.Dispose(); volumeHud.Dispose(); playbackGlyph?.Dispose(); topWin.Dispose(); barWin.Dispose(); cropOverlay?.Dispose(); seekThumbs?.Dispose();

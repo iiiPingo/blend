@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 
@@ -276,6 +277,122 @@ format_name=matroska,webm
             Eq(2, planShrink.Steps.Count, "TargetSize x264 uses 2 passes");
             Ok(planShrink.Steps[0].Args.Contains("-an") && !planShrink.Steps[0].Args.Contains("track.mp3"), "Pass 1 omits audio and external input");
             Ok(planShrink.Steps[1].Args.Contains("track.mp3") && planShrink.Steps[1].Args.Contains("-filter_complex"), "Pass 2 includes external audio filter graph");
+
+            // 6. Stage 3B: Envelope hit-test priority over scrub (Trim > Point > Line > Scrub) & 100% soft snap
+            var hitLayer = new AudioLayer { Id = "emb:0", Kind = AudioLayerKind.Embedded, Gain = 1.0 };
+            hitLayer.AddOrUpdatePoint(30.0, 1.5);
+            var seekRect = new RectangleF(18, 8, 600, 20);
+            var trackRect = new RectangleF(18, 10, 600, 16);
+            var trimIn = new Rectangle(11, 6, 14, 24);
+            var trimOut = new Rectangle(611, 6, 14, 24);
+            float padPx = 1.5f;
+            float ptX = AudioEnvelopeMath.TimeToX(30.0, 60.0, trackRect);
+            float ptY = AudioEnvelopeMath.GainToY(1.5, trackRect, padPx);
+
+            var hitPt = AudioEnvelopeMath.HitTest(new PointF(ptX, ptY), seekRect, trackRect, trimIn, trimOut, hitLayer, 60.0, 1f);
+            Eq(TimelineHitKind.EnvelopePoint, hitPt.Kind, "existing envelope point wins over scrub");
+            Eq(0, hitPt.PointIndex, "hit envelope point index matches");
+
+            float lineX = AudioEnvelopeMath.TimeToX(10.0, 60.0, trackRect);
+            float lineY = AudioEnvelopeMath.GainToY(hitLayer.EvaluateGain(10.0), trackRect, padPx);
+            var hitLine = AudioEnvelopeMath.HitTest(new PointF(lineX, lineY), seekRect, trackRect, trimIn, trimOut, hitLayer, 60.0, 1f);
+            Eq(TimelineHitKind.EnvelopeLine, hitLine.Kind, "envelope line wins over scrub");
+
+            // Far from the 1.5 gain line (near bottom of track) falls through to scrub
+            var hitScrub = AudioEnvelopeMath.HitTest(new PointF(lineX, trackRect.Bottom - 1f), seekRect, trackRect, trimIn, trimOut, hitLayer, 60.0, 1f);
+            Eq(TimelineHitKind.Scrub, hitScrub.Kind, "off-line click falls through to timeline scrub");
+
+            // Trim handle wins over envelope line near start
+            var hitTrim = AudioEnvelopeMath.HitTest(new PointF(18, lineY), seekRect, trackRect, trimIn, trimOut, hitLayer, 60.0, 1f);
+            Eq(TimelineHitKind.TrimIn, hitTrim.Kind, "trim handle keeps priority over envelope line");
+
+            // Soft snap near 100%
+            float midY = AudioEnvelopeMath.GainToY(1.0, trackRect, padPx);
+            Eq(1.0, AudioEnvelopeMath.YToGain(midY + 0.2f, trackRect, padPx, softSnap: true), "soft snap locks near 100%");
+            Eq("1:14 \u00B7 65%", AudioEnvelopeMath.FormatTooltip(74.0, 0.65), "envelope tooltip formats time and percent");
+
+            // 7. Stage 3B: Undo-batching per drag (many pixel moves -> 1 undo step)
+            var dragTl = new EditTimeline();
+            dragTl.Reset(60.0);
+            var dragHist = new EditHistory(dragTl);
+            var dragLayer = dragTl.Audio.Layers[0];
+            dragHist.Begin("Audio levels");
+            dragLayer.AddOrUpdatePoint(15.0, 1.0, mergeToleranceSec: 0.01);
+            var ptRef = dragLayer.Envelope[0];
+            for (int step = 1; step <= 20; step++)
+            {
+                ptRef.TimeSec = 15.0 + step * 0.5;
+                ptRef.Gain = EditAudio.ClampGain(1.0 - step * 0.03);
+            }
+            Ok(dragHist.End(), "batched envelope drag commits one undo step");
+            Eq(1, dragHist.UndoCount, "20 drag moves collapse into exactly 1 undo step");
+            Ok(dragHist.Undo(), "single undo reverts entire envelope drag");
+            Eq(0, dragTl.Audio.Layers[0].Envelope.Count, "envelope restored to empty after single undo");
+
+            // 8. Stage 3B: Multi-layer lane layout/bounds math
+            var barRect = new Rectangle(200, 900, 960, 78);
+            var workArea = new Rectangle(0, 0, 1920, 1040);
+            var b1 = AudioLaneLayout.ComputeDrawerBounds(barRect, workArea, 1, 1f);
+            var b3 = AudioLaneLayout.ComputeDrawerBounds(barRect, workArea, 3, 1f);
+            var b6 = AudioLaneLayout.ComputeDrawerBounds(barRect, workArea, 6, 1f);
+            Ok(b1.Bottom <= barRect.Top, "drawer anchors cleanly above edit dock");
+            Ok(b3.Height > b1.Height, "3-layer drawer is taller than 1-layer drawer");
+            Eq(AudioLaneLayout.ComputeDrawerHeight(AudioLaneLayout.MaxVisibleLanes, 1f), b6.Height, "drawer caps visible height at MaxVisibleLanes");
+            Ok(!AudioLaneLayout.NeedsScroll(4) && AudioLaneLayout.NeedsScroll(5), "scroll activates above MaxVisibleLanes");
+            Ok(b6.Left >= workArea.Left && b6.Right <= workArea.Right && b6.Top >= workArea.Top, "drawer bounds stay inside screen working area");
+
+            var extLayer = new AudioLayer { Id = "ext:1", Kind = AudioLayerKind.External, DisplayName = "bgm.mp3", StartOffsetSec = 10.0, SourceDurationSec = 20.0 };
+            var listRect = new Rectangle(8, 34, 944, 192);
+            var rowRects = AudioLaneLayout.ComputeLaneRects(listRect, 0, 0, false, extLayer, 60.0, 1f);
+            Ok(!rowRects.Mute.IntersectsWith(rowRects.Solo) && !rowRects.Solo.IntersectsWith(rowRects.Gain), "Mute/Solo/Gain controls do not overlap");
+            Ok(!rowRects.Gain.IntersectsWith(rowRects.Track) && !rowRects.Remove.IsEmpty, "External layer has remove button and non-overlapping track");
+            Ok(rowRects.ClipBar.X > rowRects.Track.X && rowRects.ClipBar.Right < rowRects.Track.Right, "External offset clip bar sits inside track proportionally");
+
+            // 9. Stage 3B: Live preview & Edit-exit audio state restore
+            var fp = new FakePlayer();
+            fp.Props["aid"] = "2";
+            fp.State.Tracks.Add(new MediaTrack { Id = 1, Type = "audio", Title = "Game", Selected = false });
+            fp.State.Tracks.Add(new MediaTrack { Id = 2, Type = "audio", Title = "Mic", Selected = true });
+            var prevTl = new EditTimeline();
+            prevTl.Reset(60.0);
+            prevTl.Audio.ResetFromStreams(new[]
+            {
+                new AudioStreamInfo { AudioIndex = 0, StreamIndex = 1, Label = "Track 1 (Game)" },
+                new AudioStreamInfo { AudioIndex = 1, StreamIndex = 2, Label = "Track 2 (Mic)" },
+            });
+
+            var preview = new EditAudioPreview();
+            preview.Enter(fp);
+            Eq("2", preview.SavedAid, "captures pre-edit aid on enter");
+
+            // Multi-layer embedded mix wires lavfi-complex
+            Ok(preview.Sync(fp, prevTl, 5.0, out string fb), "multi-layer embedded sync succeeds");
+            Ok(fb == null && preview.MultiLayerGraphActive, "multi-layer graph activates without fallback");
+            Ok(fp.Props.TryGetValue("lavfi-complex", out string lavfi) && lavfi.Contains("[aid1]") && lavfi.Contains("[aid2]") && lavfi.Contains("amix=inputs=2"), "lavfi-complex mixes active embedded tracks");
+
+            // Adding external audio triggers audio-add and mixes when track appears
+            var addedExt = prevTl.Audio.AddExternalLayer(@"C:\music\sfx.mp3", startOffsetSec: 2.0);
+            preview.Sync(fp, prevTl, 5.0, out _);
+            Ok(fp.Log.Any(l => l.StartsWith("audio-add ") && l.Contains("sfx.mp3")), "external audio calls libmpv audio-add");
+            fp.State.Tracks.Add(new MediaTrack { Id = 3, Type = "audio", External = true, ExternalFile = @"C:\music\sfx.mp3" });
+            Ok(preview.Sync(fp, prevTl, 5.0, out _), "sync with external track present builds 3-input graph");
+            Ok(fp.Props["lavfi-complex"].Contains("[aid3]") && fp.Props["lavfi-complex"].Contains("adelay=2000:all=1"), "external track delay wired into lavfi-complex");
+
+            // Mute layers 1 & 2 -> single-track preview clears lavfi-complex and applies @blendedit volume filter
+            prevTl.Audio.SetMuted(prevTl.Audio.Layers[1].Id, true);
+            prevTl.Audio.SetMuted(addedExt.Id, true);
+            prevTl.Audio.SetGain(prevTl.Audio.Layers[0].Id, 0.5);
+            preview.Sync(fp, prevTl, 5.0, out _);
+            Ok(!preview.MultiLayerGraphActive && fp.Props["lavfi-complex"] == "", "single-track mode clears lavfi-complex");
+            Ok(fp.Log.Any(l => l.Contains("af add @blendedit:lavfi=[volume=0.5]")), "single-track mode applies @blendedit volume filter");
+
+            // Exit edit mode restores original aid, removes @blendedit, clears lavfi-complex, and removes added external audio track
+            fp.Log.Clear();
+            preview.Exit(fp);
+            Ok(!preview.Active, "preview inactive after exit");
+            Eq("2", fp.Props["aid"], "exit restores saved aid");
+            Ok(fp.Log.Any(l => l == "af remove @blendedit"), "exit removes @blendedit filter");
+            Ok(fp.Log.Any(l => l == "audio-remove 3"), "exit removes added external audio track");
         }
     }
 }

@@ -650,6 +650,8 @@ namespace Blend
                 ConfigureCropOverlay();
                 RaiseBarsAboveCrop();
             }
+            if (editMode && audioDrawer != null && !audioDrawer.IsClosingOrDisposed && audioDrawer.Visible)
+                audioDrawer.Reposition(BarScreenBounds, animateHeight: false);
         }
 
         void UpdateBars(long now)
@@ -658,14 +660,16 @@ namespace Blend
             var mouse = CursorSource();
             bool over = OverBlend(mouse);
             var menu = PopupMenu.CurrentAny;
+            bool drawerShown = editMode && audioDrawer != null && !audioDrawer.IsClosingOrDisposed && audioDrawer.Visible;
+            bool onDrawer = drawerShown && audioDrawer.Bounds.Contains(mouse);
             var see = new BarSight
             {
-                Over = over,
+                Over = over || onDrawer,
                 Moved = lastMouse.HasValue && mouse != lastMouse.Value,     // the first look is not a movement
-                OnBar = over && (BottomBarShown && DockStripScreenBounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse)),
-                Dragging = bar.Dragging,
+                OnBar = onDrawer || (over && (BottomBarShown && DockStripScreenBounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse))),
+                Dragging = bar.Dragging || (drawerShown && audioDrawer.Dragging),
                 // the queue (with its dropdown) holds the bars up for as long as it is open, wherever the mouse is
-                Menu = menu != null && (menu is QueuePopup || over || menu.Bounds.Contains(mouse)),
+                Menu = drawerShown || (menu != null && (menu is QueuePopup || over || menu.Bounds.Contains(mouse))),
             };
             lastMouse = mouse;
             bool show = autoHide.Visible(now, see) && !modal && WindowState != FormWindowState.Minimized;
@@ -832,6 +836,7 @@ namespace Blend
                 dockBar.BackColor = Theme.Bar;
                 dockBar.Invalidate();
                 bar.Invalidate();
+                if (audioDrawer != null && !audioDrawer.IsClosingOrDisposed) audioDrawer.Retheme();
                 ApplyIcon();
             }
             zoom.StepPercent = st.ZoomStep;

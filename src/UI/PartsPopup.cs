@@ -81,7 +81,7 @@ namespace Blend
         }
 
         int S(float v) => (int)Math.Round(v * s);
-        int PopupWidth => S(372);
+        int PopupWidth => S(424);
         int HeaderH => S(38);
         int RowH => S(40);
         int ListContentH => Math.Max(1, timeline.Segments.Count) * RowH;
@@ -228,6 +228,7 @@ namespace Blend
                     bx -= S(3) + bw; hits["down:" + i] = new Rectangle(bx, by, bw, bh);
                     bx -= S(2) + bw; hits["up:" + i] = new Rectangle(bx, by, bw, bh);
                     bx -= S(6) + S(44); hits["keep:" + i] = new Rectangle(bx, by, S(44), bh);
+                    bx -= S(4) + S(46); hits["vol:" + i] = new Rectangle(bx, by, S(46), bh);
                     hits["part:" + i] = new Rectangle(row.X, row.Y, bx - S(4) - row.X, row.Height);
                 }
                 py += RowH;
@@ -253,6 +254,7 @@ namespace Blend
             if (key.StartsWith("down:")) return "Move section later in the export";
             if (key.StartsWith("del:")) return int.TryParse(key.Substring(4), out int d) && timeline.CanRemove(d) ? "Delete this section" : "Keep at least one section";
             if (key.StartsWith("keep:")) return "Keep or cut this section";
+            if (key.StartsWith("vol:")) return "Click to mute section, scroll to adjust volume, right-click to reset";
             return null;
         }
 
@@ -262,6 +264,11 @@ namespace Blend
             bool changed = false;
             if (key.StartsWith("part:") && int.TryParse(key.Substring(5), out int pi)) SelectPart?.Invoke(pi);
             else if (key.StartsWith("keep:") && int.TryParse(key.Substring(5), out int ki)) changed = history.Do("Keep or cut", () => timeline.ToggleKeep(ki));
+            else if (key.StartsWith("vol:") && int.TryParse(key.Substring(4), out int vi) && vi >= 0 && vi < timeline.Segments.Count)
+            {
+                int segId = timeline.Segments[vi].Id;
+                changed = history.Do("Section mute", () => timeline.Audio.ToggleSectionMute(segId));
+            }
             else if (key.StartsWith("up:") && int.TryParse(key.Substring(3), out int ui)) changed = history.Do("Move part", () => timeline.Move(ui, ui - 1));
             else if (key.StartsWith("down:") && int.TryParse(key.Substring(5), out int di)) changed = history.Do("Move part", () => timeline.Move(di, di + 1));
             else if (key.StartsWith("del:") && int.TryParse(key.Substring(4), out int xi)) changed = history.Do("Delete part", () => timeline.RemoveSegment(xi));
@@ -326,12 +333,17 @@ namespace Blend
 
                     string times = BottomBar.Time(seg.Start) + " to " + BottomBar.Time(seg.End);
                     int tx = badgeR.Right + S(8);
-                    int tw = hits.TryGetValue("keep:" + i, out var kr) ? kr.Left - tx - S(4) : S(140);
+                    int tw = hits.TryGetValue("vol:" + i, out var vr) ? vr.Left - tx - S(4) : hits.TryGetValue("keep:" + i, out var kr) ? kr.Left - tx - S(4) : S(140);
                     var tr = new Rectangle(tx, row.Y + S(3), Math.Max(20, tw), row.Height / 2 - S(2));
                     TextRenderer.DrawText(g, times, fBody, tr, seg.Keep ? Theme.Text : Theme.Dim, Ux.L);
                     TextRenderer.DrawText(g, BottomBar.Time(seg.Duration) + (seg.Keep ? "" : ", cut"), fSmall,
                         new Rectangle(tx, row.Y + row.Height / 2, Math.Max(20, tw), row.Height / 2 - S(3)), Theme.Sub, Ux.L);
 
+                    double secGain = timeline.Audio.GetSectionGain(seg.Id);
+                    bool secMuted = timeline.Audio.IsSectionMuted(seg.Id);
+                    bool secCustom = !secMuted && Math.Abs(secGain - EditAudio.DefaultGain) > 0.005;
+                    string volLabel = secMuted ? "Muted" : ((int)Math.Round(secGain * 100.0)) + "%";
+                    DrawMiniBtn("vol:" + i, volLabel, g, secCustom, secMuted, true);
                     DrawMiniBtn("keep:" + i, seg.Keep ? "Keep" : "Cut", g, seg.Keep, !seg.Keep, true);
                     DrawMiniGlyph("up:" + i, Theme.GChevronUp, g, i > 0);
                     DrawMiniGlyph("down:" + i, Theme.GChevronDown, g, i < timeline.Segments.Count - 1);
@@ -383,7 +395,26 @@ namespace Blend
             else Motion.To(this, "hra", hoverRowAlpha, 0f, Motion.HoverMs, v => { hoverRowAlpha = v; Invalidate(); }, Motion.EaseOut, allowHidden: true);
         }
 
-        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(48)); }
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            string h = HitAt(e.Location);
+            if (h != null && h.StartsWith("vol:") && int.TryParse(h.Substring(4), out int vi) && vi >= 0 && vi < timeline.Segments.Count)
+            {
+                int segId = timeline.Segments[vi].Id;
+                double cur = timeline.Audio.GetSectionGain(segId);
+                double step = e.Delta > 0 ? 0.1 : -0.1;
+                double next = EditAudio.ClampGain(Math.Round((cur + step) * 10.0) / 10.0);
+                if (Math.Abs(next - EditAudio.DefaultGain) <= 0.04) next = EditAudio.DefaultGain;
+                if (history.Do("Section volume", () => timeline.Audio.SetSectionGain(segId, next)))
+                {
+                    TimelineChanged?.Invoke();
+                    Invalidate();
+                }
+                return;
+            }
+            sc.Wheel(e.Delta, S(48));
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -391,6 +422,20 @@ namespace Blend
             Focus();
             hint.Cancel();
             if (sc.MouseDown(e)) return;
+            if (e.Button == MouseButtons.Right)
+            {
+                string rh = HitAt(e.Location);
+                if (rh != null && rh.StartsWith("vol:") && int.TryParse(rh.Substring(4), out int rvi) && rvi >= 0 && rvi < timeline.Segments.Count)
+                {
+                    int segId = timeline.Segments[rvi].Id;
+                    if (history.Do("Reset section volume", () => timeline.Audio.SetSectionGain(segId, EditAudio.DefaultGain)))
+                    {
+                        TimelineChanged?.Invoke();
+                        Invalidate();
+                    }
+                }
+                return;
+            }
             if (e.Button != MouseButtons.Left) return;
             string h = HitAt(e.Location);
             pressed = h;
