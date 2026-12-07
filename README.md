@@ -3,6 +3,12 @@
 <p align="center">A fast, minimal video player for Windows 11 with a built-in editor. Beta.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
+## New in 1.6.0
+- Saved originals vault: optionally keep the uncut original when saving edits, with a storage limit (5 GB, 10 GB, 25 GB, or Unlimited), one-click Revert to original, and Edit original again with your saved handles restored.
+- Multi-layer editor audio: open the Audio drawer to view waveforms, draw smooth volume curves, mute/solo tracks, adjust per-section volume, and add external audio files (.mp3, .wav, .m4a, .flac).
+- Live audio enhancement: Dialogue boost (Light, Medium, Strong), Night mode loudness normalizer, 6-band equalizer with presets, Stereo/Mono output, and Left/Right balance in Settings and the Audio menu.
+- Timeline section drag-to-reorder and Sections dropdown, optional Anime4K quick button on the player bar, session zoom memory, and Windows taskbar playback progress.
+
 ## Features
 - Plays local videos with hardware decoding, HDR tone mapping and volume up to 150%. The controls hide while you watch.
 - Anime4K upscaling, smooth motion, dialogue boost, skip intro and outro (chapters first, optional AniSkip lookup), Sub or Dub track picking and auto-sync for subtitles.
