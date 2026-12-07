@@ -42,7 +42,7 @@ namespace Blend
         public double Position, Duration, Volume = 100, Speed = 1;
         public bool Paused = true, Muted, HasFile, Fullscreen, StopAfterCurrent;
         public Anime4KMode Anime4K;
-        public bool Comparing, BlackBars, BlackBarsBusy, CropMode, HasEditCrop, SnapKeyframes = true;
+        public bool Comparing, BlackBars, BlackBarsBusy, CropMode, HasEditCrop, SnapKeyframes = true, HasSavedOriginal, EditingOriginal;
         public EditHistory History;                            // Undo and Redo show whether there is a step to take
         public List<double> Chapters = new List<double>();
         public List<SkipSegment> SkipMarkers = new List<SkipSegment>();
@@ -148,7 +148,7 @@ namespace Blend
         public bool Shows(string key) { DoLayout(); return hits.ContainsKey(key); }
 
         static readonly string[] DropOrder = { "volume", "duration", "skiptext", "compare", "copy", "queue", "bars", "speed", "mute", "anime4k", "anime4kbar", "skip", "audio", "subs" };
-        static readonly string[] EditDropOrder = { "addaudio", "edtext", "duration", "snapkf", "redo", "volume", "delpart", "keep", "split", "crop", "undo", "mute", "edaudio", "parts", "time", "setout", "setin" };
+        static readonly string[] EditDropOrder = { "addaudio", "edtext", "duration", "snapkf", "redo", "volume", "delpart", "keep", "split", "crop", "undo", "mute", "original", "edaudio", "parts", "time", "setout", "setin" };
 
         sealed class Slot { public string Key; public int W, Gap; }
         bool shortTime, shortSkip, shortEdit;
@@ -192,7 +192,7 @@ namespace Blend
             }
         }
 
-        static readonly HashSet<string> PillKeys = new HashSet<string> { "setin", "setout", "split", "keep", "crop", "snapkf", "edaudio", "addaudio", "parts", "export", "done" };
+        static readonly HashSet<string> PillKeys = new HashSet<string> { "setin", "setout", "split", "keep", "crop", "snapkf", "edaudio", "addaudio", "original", "parts", "export", "done" };
 
         Rectangle Place(string key, int x, int y, int w, int h) =>
             key == "anime4k" || key == "anime4kbar" || key == "open" || (key == "skip" && !shortSkip) || (Editing && PillKeys.Contains(key)) ? new Rectangle(x, y + S(4), w, h - S(8)) : new Rectangle(x, y, w, h);
@@ -210,6 +210,7 @@ namespace Blend
             int segCount = Timeline?.Segments?.Count ?? 0;
             Add("done", PillW("Done"), S(4));
             Add("export", PillW("Export"), S(6));
+            if (HasSavedOriginal) Add("original", PillW("Original"), S(4));
             Add("redo", S(32), S(2));
             Add("undo", S(32), S(6));
             Add("parts", PillW(segCount > 1 ? "Sections (" + segCount + ")" : "Sections") + S(10), S(4));
@@ -704,6 +705,7 @@ namespace Blend
             }
             if (hits.ContainsKey("undo")) Button(g, "undo", Theme.GUndo, fIcon, false, History != null && History.CanUndo);
             if (hits.ContainsKey("redo")) Button(g, "redo", Theme.GRedo, fIcon, false, History != null && History.CanRedo);
+            if (HasSavedOriginal) Pill(g, "original", "Original", EditingOriginal, false, true);
             if (hits.TryGetValue("export", out var er))
             {
                 bool ok = Timeline != null && Timeline.KeptCount > 0;
@@ -919,6 +921,7 @@ namespace Blend
                 case "edaudio": return "Audio layers, volume curve and mute/solo";
                 case "addaudio": return "Add an external audio file (.mp3, .wav, .m4a, .flac)";
                 case "parts": return "Sections: pick, reorder or delete";
+                case "original": return "Revert or re-edit the saved original video";
                 case "undo": return With(History?.UndoName is string u ? "Undo " + u.ToLowerInvariant() : "Nothing to undo", "undo");
                 case "redo": return With(History?.RedoName is string rd ? "Redo " + rd.ToLowerInvariant() : "Nothing to redo", "redo");
                 case "export": return With(Timeline != null && Timeline.KeptCount > 0 ? "Export or shrink" : "Keep at least one part to export", "export");

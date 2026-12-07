@@ -18,8 +18,8 @@ namespace Blend
 
     sealed class SafeReplaceResult
     {
-        public bool Ok, Canceled, ExtensionChanged, UsedFallback, CopiedToClipboard, UnloadedOriginal;
-        public string FinalPath, Error, CodecUsed, BackupLeft;
+        public bool Ok, Canceled, ExtensionChanged, UsedFallback, CopiedToClipboard, UnloadedOriginal, OriginalKept;
+        public string FinalPath, Error, CodecUsed, BackupLeft, VaultEntryId;
         public double NewDuration;
         public long OutputBytes;
     }
@@ -169,17 +169,36 @@ namespace Blend
             CancellationToken ct,
             int maxRetries = 8,
             int retryDelayMs = 120,
-            Action<string> deleteFile = null)
+            Action<string> deleteFile = null,
+            bool keepOriginalInVault = false,
+            OriginalsVault originalsVault = null,
+            int originalsMaxGb = 10,
+            EditRecipe editRecipe = null,
+            string replaceTargetPath = null,
+            string existingVaultEntryId = null)
         {
             if (req == null || string.IsNullOrEmpty(req.SourcePath))
                 return new SafeReplaceResult { Error = "Missing source file." };
             if (!File.Exists(req.SourcePath))
                 return new SafeReplaceResult { Error = "Original file wasn't found." };
 
-            var target = PlanTarget(req.SourcePath, req);
+            bool editingFromOriginal = !string.IsNullOrEmpty(replaceTargetPath);
+            string targetBasePath = editingFromOriginal ? replaceTargetPath : req.SourcePath;
+            var target = PlanTarget(targetBasePath, req);
             bool copyClip = req.CopyToClipboard;
             req.OutputPath = target.TempPath;
             req.CopyToClipboard = false;
+
+            OriginalsVaultEntry existingEntry = null;
+            if (originalsVault != null)
+            {
+                if (!string.IsNullOrEmpty(existingVaultEntryId))
+                    existingEntry = originalsVault.FindById(existingVaultEntryId);
+                else if (keepOriginalInVault && !editingFromOriginal)
+                    existingEntry = originalsVault.FindForVideo(req.SourcePath);
+            }
+
+            bool stashFirstOriginal = keepOriginalInVault && originalsVault != null && !editingFromOriginal && existingEntry == null;
 
             var res = new SafeReplaceResult { ExtensionChanged = target.ExtensionChanged };
             bool keepTemp = false, committed = false;
@@ -246,53 +265,126 @@ namespace Blend
                     res.UnloadedOriginal = true;
                 }
 
-                // 4. Rename the original to a backup name (brief retries while mpv/Windows releases its handle).
+                // 4. Rename the original to a backup name (or move into the originals vault).
                 //    From here on the cancel token is ignored and the temp file is never deleted in finally.
                 keepTemp = true;
                 var mover = moveFile ?? File.Move;
                 int attempts = Math.Max(1, maxRetries);
-                Exception backupErr = await TryWithRetries(() => mover(req.SourcePath, target.BackupPath), attempts, retryDelayMs);
-                if (backupErr != null)
-                {
-                    // Original never moved: nothing to roll back, the verified temp copy isn't needed
-                    keepTemp = false;
-                    res.Error = "Couldn't replace the original file (" + backupErr.Message + "). It may be open in another app. Original file left untouched.";
-                    return res;
-                }
 
-                // 5. Move the verified temp file into place; on failure put the original back
-                Exception moveErr = await TryWithRetries(() => mover(target.TempPath, target.FinalPath), attempts, retryDelayMs);
-                if (moveErr != null)
+                if (stashFirstOriginal)
                 {
-                    Exception rollbackErr = await TryWithRetries(() => mover(target.BackupPath, req.SourcePath), attempts, retryDelayMs);
-                    if (rollbackErr == null)
+                    string origExt = Path.GetExtension(req.SourcePath ?? "");
+                    string vaultBackupPath = originalsVault.ReserveBackupPath(origExt, out string vaultId, out string vaultBackupName);
+                    Exception stashErr = await TryWithRetries(() => OriginalsVault.MoveFileSafe(req.SourcePath, vaultBackupPath), attempts, retryDelayMs);
+                    if (stashErr != null)
                     {
                         keepTemp = false;
-                        res.Error = "Couldn't put the new file in place (" + moveErr.Message + "). Original file restored.";
+                        res.Error = "Couldn't keep the original file (" + stashErr.Message + "). It may be open in another app. Original file left untouched.";
+                        return res;
                     }
-                    else
-                    {
-                        res.Error = "Couldn't put the new file in place (" + moveErr.Message + ") or restore the original (" + rollbackErr.Message +
-                            "). Both copies kept: original at " + Path.GetFileName(target.BackupPath) + ", new video at " + Path.GetFileName(target.TempPath) + ".";
-                    }
-                    return res;
-                }
-                committed = true;
 
-                // 6. New file is safely in place: send the backup to the Recycle Bin, or delete it if that fails
-                var recycle = recycleOriginal ?? Native.SendToRecycleBin;
-                bool recycled = false;
-                for (int i = 0; i < attempts && !recycled; i++)
-                {
-                    try { recycled = recycle(target.BackupPath); } catch (Exception ex) { Log.Crash(ex); }
-                    if (!recycled && i + 1 < attempts && retryDelayMs > 0)
-                        await Task.Delay(retryDelayMs);
+                    Exception moveErr = await TryWithRetries(() => mover(target.TempPath, target.FinalPath), attempts, retryDelayMs);
+                    if (moveErr != null)
+                    {
+                        Exception rollbackErr = await TryWithRetries(() => OriginalsVault.MoveFileSafe(vaultBackupPath, req.SourcePath), attempts, retryDelayMs);
+                        if (rollbackErr == null)
+                        {
+                            keepTemp = false;
+                            res.Error = "Couldn't put the new file in place (" + moveErr.Message + "). Original file restored.";
+                        }
+                        else
+                        {
+                            res.Error = "Couldn't put the new file in place (" + moveErr.Message + ") or restore the original (" + rollbackErr.Message +
+                                "). Original copy is safely stored in Blend's originals vault, new video at " + Path.GetFileName(target.TempPath) + ".";
+                        }
+                        return res;
+                    }
+                    committed = true;
+
+                    try
+                    {
+                        string newFp = OriginalsVault.ComputeFingerprint(target.FinalPath);
+                        originalsVault.RegisterNew(vaultId, vaultBackupName, origExt, target.FinalPath, newFp, editRecipe);
+                        originalsVault.EnforceCap(originalsMaxGb, protectEntryId: vaultId);
+                        res.OriginalKept = true;
+                        res.VaultEntryId = vaultId;
+                    }
+                    catch { }
                 }
-                if (!recycled)
+                else
                 {
-                    var del = deleteFile ?? File.Delete;
-                    if (await TryWithRetries(() => { if (File.Exists(target.BackupPath)) del(target.BackupPath); }, attempts, retryDelayMs) != null)
-                        res.BackupLeft = target.BackupPath;
+                    bool hadTargetToBackup = File.Exists(targetBasePath);
+                    if (hadTargetToBackup)
+                    {
+                        Exception backupErr = await TryWithRetries(() => mover(targetBasePath, target.BackupPath), attempts, retryDelayMs);
+                        if (backupErr != null)
+                        {
+                            // Original never moved: nothing to roll back, the verified temp copy isn't needed
+                            keepTemp = false;
+                            res.Error = "Couldn't replace the original file (" + backupErr.Message + "). It may be open in another app. Original file left untouched.";
+                            return res;
+                        }
+                    }
+
+                    // 5. Move the verified temp file into place; on failure put the previous file back
+                    Exception moveErr = await TryWithRetries(() => mover(target.TempPath, target.FinalPath), attempts, retryDelayMs);
+                    if (moveErr != null)
+                    {
+                        if (hadTargetToBackup)
+                        {
+                            Exception rollbackErr = await TryWithRetries(() => mover(target.BackupPath, targetBasePath), attempts, retryDelayMs);
+                            if (rollbackErr == null)
+                            {
+                                keepTemp = false;
+                                res.Error = "Couldn't put the new file in place (" + moveErr.Message + "). Original file restored.";
+                            }
+                            else
+                            {
+                                res.Error = "Couldn't put the new file in place (" + moveErr.Message + ") or restore the original (" + rollbackErr.Message +
+                                    "). Both copies kept: original at " + Path.GetFileName(target.BackupPath) + ", new video at " + Path.GetFileName(target.TempPath) + ".";
+                            }
+                        }
+                        else
+                        {
+                            res.Error = "Couldn't put the new file in place (" + moveErr.Message + ").";
+                        }
+                        return res;
+                    }
+                    committed = true;
+
+                    // 6. New file is safely in place: send the old copy to the Recycle Bin, or delete it if that fails
+                    if (hadTargetToBackup)
+                    {
+                        var recycle = recycleOriginal ?? Native.SendToRecycleBin;
+                        bool recycled = false;
+                        for (int i = 0; i < attempts && !recycled; i++)
+                        {
+                            try { recycled = recycle(target.BackupPath); } catch (Exception ex) { Log.Crash(ex); }
+                            if (!recycled && i + 1 < attempts && retryDelayMs > 0)
+                                await Task.Delay(retryDelayMs);
+                        }
+                        if (!recycled)
+                        {
+                            var del = deleteFile ?? File.Delete;
+                            if (await TryWithRetries(() => { if (File.Exists(target.BackupPath)) del(target.BackupPath); }, attempts, retryDelayMs) != null)
+                                res.BackupLeft = target.BackupPath;
+                        }
+                    }
+
+                    // Repeat edit on an already-vaulted video or saving from "Edit original again":
+                    // keep the first uncut original untouched and only update fingerprint, path, timestamp, and recipe.
+                    if (originalsVault != null && existingEntry != null)
+                    {
+                        try
+                        {
+                            string newFp = OriginalsVault.ComputeFingerprint(target.FinalPath);
+                            originalsVault.UpdateExisting(existingEntry.Id, target.FinalPath, newFp, editRecipe);
+                            originalsVault.EnforceCap(originalsMaxGb, protectEntryId: existingEntry.Id);
+                            res.OriginalKept = true;
+                            res.VaultEntryId = existingEntry.Id;
+                        }
+                        catch { }
+                    }
                 }
 
                 res.Ok = true;

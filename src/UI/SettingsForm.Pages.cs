@@ -77,6 +77,7 @@ namespace Blend
                     { "showcompare", On(() => st.ShowCompare, v => st.ShowCompare = v) },
                     { "showbars", On(() => st.ShowBarsButton, v => st.ShowBarsButton = v) },
                     { "showedit", On(() => st.ShowEdit, v => st.ShowEdit = v) },
+                    { "keeporiginalonsave", On(() => st.KeepOriginalOnSave, v => st.KeepOriginalOnSave = v) },
                     { "showqueue", On(() => st.ShowQueue, v => st.ShowQueue = v) },
                     { "showcopy", On(() => st.ShowCopy, v => st.ShowCopy = v) },
                     { "showspeed", On(() => st.ShowSpeed, v => st.ShowSpeed = v) },
@@ -483,6 +484,12 @@ namespace Blend
                         Toggle_("showcopy", "Copy frame"),
                         Toggle_("showspeed", "Speed"),
                         Slide("hidedelay", "Hide the bars after the mouse rests", () => Seconds(st.HideDelay)));
+                    yield return Card("Saved originals",
+                        Toggle_("keeporiginalonsave", "Keep original when saving edits", "Lets you revert or re-edit saved videos later"),
+                        Segments("originalsvaultmaxgb", "Storage limit", 76, () => st.OriginalsVaultMaxGb.ToString(CultureInfo.InvariantCulture),
+                            Pair("5", "5 GB"), Pair("10", "10 GB"), Pair("25", "25 GB"), Pair("0", "Unlimited")),
+                        Note(() => originalsStatusText, "originals:status"),
+                        Buttons(new Button_ { Key = "originals:clear", Text = originalsClearing ? "Clearing..." : "Clear originals", Enabled = () => !originalsClearing && originalsVideoCount > 0 }));
                     bool on = isRegistered();
                     var player = Card("File associations & menus",
                         Note(() => note ?? "Blend lists itself in Open with and in Default apps for mkv, mp4, webm and other video files. Only for your account, and Unregister undoes it.", "playernote"),
@@ -664,6 +671,10 @@ namespace Blend
             ["update:whatsnew"] = "update updates version whats new what's release notes changelog",
             ["autocheckupdates"] = "auto automatic update updates whats new what's version check startup daily",
             ["update:status"] = "update updates version download latest upgrade check",
+            ["keeporiginalonsave"] = "original originals revert undo backup vault save editor storage clear",
+            ["originalsvaultmaxgb"] = "original originals revert undo backup vault save editor storage clear limit gb unlimited",
+            ["originals:status"] = "original originals revert undo backup vault save editor storage clear",
+            ["originals:clear"] = "original originals revert undo backup vault save editor storage clear delete",
         };
 
         public static bool SearchMatches(string query, string haystack)

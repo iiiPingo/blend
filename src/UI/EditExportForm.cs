@@ -16,7 +16,7 @@ namespace Blend
     // cut/merge, permanent crop/rotate, target MB / CRF compression, GPU probe/fallback and cancelable progress.
     sealed class EditExportForm : Form
     {
-        public const int FormWidth = 600, FormHeight = 740, FooterHeight = 86;
+        public const int FormWidth = 600, FormHeight = 740, FooterHeight = 112;
 
         float s;
         readonly Settings st;
@@ -32,8 +32,14 @@ namespace Blend
         readonly Action unloadOriginal;
         readonly Action<SafeReplaceResult, List<EditSegment>> onSaved;
         readonly Action onSaveFailedAfterUnload;
+        readonly OriginalsVault originalsVault;
+        readonly Func<EditRecipe> captureRecipe;
+        readonly string replaceTargetPath;
+        readonly string existingVaultEntryId;
         readonly CropRect? editCropRect;
         readonly VideoExporter exporter = new VideoExporter();
+        Rectangle keepOrigRect;
+        bool hoverKeepOrig;
 
         readonly Surface surface;
         readonly Panel footer;
@@ -82,7 +88,11 @@ namespace Blend
             Action unloadOriginal = null,
             Action<SafeReplaceResult, List<EditSegment>> onSaved = null,
             Action onSaveFailedAfterUnload = null,
-            EditAudio editAudio = null)
+            EditAudio editAudio = null,
+            OriginalsVault originalsVault = null,
+            Func<EditRecipe> captureRecipe = null,
+            string replaceTargetPath = null,
+            string existingVaultEntryId = null)
         {
             s = scale;
             st = settings;
@@ -100,6 +110,10 @@ namespace Blend
             this.unloadOriginal = unloadOriginal;
             this.onSaved = onSaved;
             this.onSaveFailedAfterUnload = onSaveFailedAfterUnload;
+            this.originalsVault = originalsVault;
+            this.captureRecipe = captureRecipe;
+            this.replaceTargetPath = replaceTargetPath;
+            this.existingVaultEntryId = existingVaultEntryId;
 
             rotateDeg = MediaProbe.NormalizeRotation(currentRotation);
             frame = EditCrop.FrameSize(info.Width, info.Height, info.SourceRotation);
@@ -165,6 +179,9 @@ namespace Blend
             surface = new Surface(this) { Dock = DockStyle.Fill };
             footer = new Panel { Dock = DockStyle.Bottom, Height = S(FooterHeight), BackColor = Theme.Bar };
             footer.Paint += PaintFooter;
+            footer.MouseMove += FooterMouseMove;
+            footer.MouseLeave += (o, e) => { if (hoverKeepOrig) { hoverKeepOrig = false; footer.Cursor = Cursors.Default; footer.Invalidate(); } };
+            footer.MouseUp += FooterMouseUp;
 
             btnExport = new FlatBtn("Export", s, true) { Width = S(104), Height = S(32) };
             btnSave = new FlatBtn("Save", s, false) { Width = S(80), Height = S(32) };
@@ -293,7 +310,37 @@ namespace Blend
             btnClipSize.Location = new Point(btnClip.Left - S(4) - btnClipSize.Width, y);
             btnCancel.Location = new Point(S(16), y);
             btnExtra.Location = new Point(btnCancel.Right + S(8), y);
+
+            int toggleW = S(196), toggleH = S(22);
+            keepOrigRect = new Rectangle(Math.Max(S(16), right - toggleW), S(82), toggleW, toggleH);
         }
+
+        void FooterMouseMove(object sender, MouseEventArgs e)
+        {
+            bool hot = !busy && keepOrigRect.Contains(e.Location);
+            if (hot != hoverKeepOrig)
+            {
+                hoverKeepOrig = hot;
+                footer.Cursor = hot ? Cursors.Hand : Cursors.Default;
+                footer.Invalidate();
+            }
+        }
+
+        void FooterMouseUp(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && !busy && keepOrigRect.Contains(e.Location))
+                ToggleKeepOriginal();
+        }
+
+        void ToggleKeepOriginal()
+        {
+            st.KeepOriginalOnSave = !st.KeepOriginalOnSave;
+            st.Save();
+            footer.Invalidate();
+        }
+
+        public bool KeepOriginalForTest => st.KeepOriginalOnSave;
+        public void ToggleKeepOriginalForTest() => ToggleKeepOriginal();
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -382,8 +429,9 @@ namespace Blend
                 CopyToClipboard = copyClipboard,
             };
             bool reenc = FfmpegArgs.RequiresReencode(req);
-            string ext = OutputNamer.DefaultExtension(req.Mode, sourcePath, reenc);
-            req.OutputPath = OutputNamer.FreePath(sourcePath, exportFolder, OutputNamer.Tag(req), ext);
+            string nameSource = !string.IsNullOrEmpty(replaceTargetPath) ? replaceTargetPath : sourcePath;
+            string ext = OutputNamer.DefaultExtension(req.Mode, nameSource, reenc);
+            req.OutputPath = OutputNamer.FreePath(nameSource, exportFolder, OutputNamer.Tag(req), ext);
             return req;
         }
 
@@ -581,6 +629,9 @@ namespace Blend
                     return await p.ProbeInfoAsync(path, token);
                 });
 
+                EditRecipe recipe = null;
+                try { recipe = captureRecipe?.Invoke(); } catch { }
+
                 var result = await SafeReplace.ExecuteAsync(
                     req,
                     (tempReq, token) => exporter.ExportAsync(ffmpeg, tempReq, detectedGpu, reportProgress, null, token),
@@ -590,7 +641,13 @@ namespace Blend
                     File.Move,
                     clipboardFileSink,
                     reportStatus,
-                    ct);
+                    ct,
+                    keepOriginalInVault: st.KeepOriginalOnSave,
+                    originalsVault: originalsVault,
+                    originalsMaxGb: st.OriginalsVaultMaxGb,
+                    editRecipe: recipe,
+                    replaceTargetPath: replaceTargetPath,
+                    existingVaultEntryId: existingVaultEntryId);
 
                 if (IsDisposed) return;
                 if (result.Canceled)
@@ -607,7 +664,7 @@ namespace Blend
                     if (result.CopiedToClipboard) extra += " · Copied to clipboard";
                     if (result.UsedFallback) extra += " (used CPU x264 fallback)";
                     if (!string.IsNullOrEmpty(result.BackupLeft)) extra += " · old copy kept as " + Path.GetFileName(result.BackupLeft);
-                    statusText = "Saved" + extra;
+                    statusText = (result.OriginalKept ? "Saved (original kept)" : "Saved") + extra;
                     progressFrac = 1;
                     btnExtra.Visible = true;
                     onSaved?.Invoke(result, keptSnapshot);
@@ -876,6 +933,16 @@ namespace Blend
             string msg = errorText ?? statusText;
             Color col = errorText != null ? Theme.Red : progressFrac >= 1 ? Theme.Accent : Theme.Sub;
             TextRenderer.DrawText(g, msg, fSmall, new Rectangle(S(16), S(17), Math.Max(S(60), footer.Width - S(32)), S(24)), col, Ux.L);
+
+            if (keepOrigRect.Width > 0 && keepOrigRect.Height > 0)
+            {
+                var pill = new RectangleF(keepOrigRect.X, keepOrigRect.Y + S(2), S(34), S(18));
+                Blend.Surface.DrawTogglePill(g, pill, st.KeepOriginalOnSave ? 1f : 0f, hoverKeepOrig && !busy ? 1f : 0f, 0f, 0f, !busy, s);
+                Color lblCol = busy ? Theme.Dim : (st.KeepOriginalOnSave || hoverKeepOrig ? Theme.Text : Theme.Sub);
+                TextRenderer.DrawText(g, "Keep original for undo", fSmall,
+                    new Rectangle(keepOrigRect.X + S(42), keepOrigRect.Y, Math.Max(S(40), keepOrigRect.Width - S(42)), keepOrigRect.Height),
+                    lblCol, Ux.L);
+            }
         }
 
         static ResolutionCap ParseCap(int c) => c == 1080 ? ResolutionCap.P1080 : c == 720 ? ResolutionCap.P720 : c == 480 ? ResolutionCap.P480 : ResolutionCap.Original;

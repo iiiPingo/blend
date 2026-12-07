@@ -90,6 +90,9 @@ namespace Blend
         public bool QueueShuffle;                        // queueshuffle=1: play Up Next in random order
         public RepeatMode QueueRepeat = RepeatMode.Off;  // queuerepeat=off|all|one
         public bool SnapKeyframes = true;                // snapkeyframes=0: free trim without snapping to keyframes
+        public bool KeepOriginalOnSave;                  // keeporiginalonsave=1: keep uncut original in vault when saving edits
+        public int OriginalsVaultMaxGb = 10;             // originalsvaultmaxgb=5|10|25|0 (0 = Unlimited)
+        public static int ClampOriginalsVaultMaxGb(int gb) => (gb == 5 || gb == 10 || gb == 25 || gb == 0) ? gb : 10;
         public bool ExportCopyFile;                      // exportcopy=1: copy finished export file to clipboard
         public string ExportFolder = "";                 // exportfolder: empty = next to source video
         public int ExportTargetMb = 25;                  // exportmb: last picked target file size in MB
@@ -250,6 +253,7 @@ namespace Blend
                 EqBands = AudioFx.PresetBands(EqPreset);
             AudioBalance = AudioFx.ClampBalance(AudioBalance);
             ExportTargetMb = Math.Max(1, Math.Min(4096, ExportTargetMb));
+            OriginalsVaultMaxGb = ClampOriginalsVaultMaxGb(OriginalsVaultMaxGb);
             if (ExportResCap != 0 && ExportResCap != 480 && ExportResCap != 720 && ExportResCap != 1080) ExportResCap = 0;
             if (!ClipMath.IsPreset(ClipSizeMb)) ClipSizeMb = ClipMath.DefaultPreset;
             StreamCacheMb = ClampStreamCacheMb(StreamCacheMb);
@@ -370,6 +374,8 @@ namespace Blend
                         case "queueshuffle": s.QueueShuffle = v == "1"; break;
                         case "queuerepeat": s.QueueRepeat = QueueMeta.ParseRepeat(v); break;
                         case "snapkeyframes": s.SnapKeyframes = v != "0"; break;
+                        case "keeporiginalonsave": s.KeepOriginalOnSave = v == "1"; break;
+                        case "originalsvaultmaxgb": if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ovg)) s.OriginalsVaultMaxGb = ovg; break;
                         case "exportcopy": s.ExportCopyFile = v == "1"; break;
                         case "exportfolder": s.ExportFolder = v; break;
                         case "lastfolder": s.LastFolder = v; break;
@@ -604,6 +610,8 @@ namespace Blend
                 ["autocheckupdates"] = Flag(AutoCheckUpdates),
                 ["queuerepeat"] = QueueMeta.RepeatName(QueueRepeat),
                 ["snapkeyframes"] = Flag(SnapKeyframes),
+                ["keeporiginalonsave"] = Flag(KeepOriginalOnSave),
+                ["originalsvaultmaxgb"] = OriginalsVaultMaxGb.ToString(CultureInfo.InvariantCulture),
                 ["exportcopy"] = Flag(ExportCopyFile),
                 ["exportmb"] = ExportTargetMb.ToString(CultureInfo.InvariantCulture),
                 ["exportcap"] = ExportResCap.ToString(CultureInfo.InvariantCulture),
@@ -666,7 +674,7 @@ namespace Blend
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "showrecent", "showrecentthumbs", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "rememberzoomsession", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "taskbarprogress", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
-            "smoothmotion", "dialogueboost", "nightmode", "eqpreset", "eqbands", "audiochannels", "audiobalance", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "exportcopy",
+            "smoothmotion", "dialogueboost", "nightmode", "eqpreset", "eqbands", "audiochannels", "audiobalance", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "keeporiginalonsave", "originalsvaultmaxgb", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "libraryfolders", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",
         };

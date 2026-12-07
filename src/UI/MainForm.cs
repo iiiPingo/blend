@@ -74,6 +74,11 @@ namespace Blend
         readonly AudioWaveformScanner waveformScanner = new AudioWaveformScanner();
         readonly EditAudioPreview editAudioPreview = new EditAudioPreview();
         readonly EditAudioStore editAudioStore = new EditAudioStore();
+        readonly OriginalsVault originalsVault = new OriginalsVault();
+        OriginalsVaultEntry activeOriginalEntry;
+        CancellationTokenSource originalLookupCts;
+        string editingOriginalReturnPath, editingOriginalEntryId;
+        EditRecipe pendingOriginalRecipe;
         readonly Dictionary<string, float[]> layerWaveforms = new Dictionary<string, float[]>(StringComparer.Ordinal);
         string editAudioPath;
         Icon ownedIcon;
@@ -480,7 +485,28 @@ namespace Blend
             streamFrames.Attach();
             RefreshQueuePopup();
             ReopenQueueIfAsked();
-            if (editMode && !IsStream) _ = LoadKeyframesAsync(loadedPath);
+            if (editMode && !IsStream)
+            {
+                _ = LoadKeyframesAsync(loadedPath);
+                if (pendingOriginalRecipe != null && !string.IsNullOrEmpty(editingOriginalEntryId))
+                {
+                    var recipe = pendingOriginalRecipe;
+                    pendingOriginalRecipe = null;
+                    InitEditAudioOnEnter();
+                    recipe.ApplyTo(timeline, out var restoredCrop, out int restoredRot, FileExists);
+                    history.Clear();
+                    history.Crop = restoredCrop;
+                    player.Set("video-rotate", restoredRot.ToString(CultureInfo.InvariantCulture));
+                    bar.HasSavedOriginal = true;
+                    bar.EditingOriginal = true;
+                    EditChanged();
+                    ShowToast("Loaded original with saved edits");
+                }
+                else
+                {
+                    _ = RefreshSavedOriginalForCurrentAsync(loadedPath);
+                }
+            }
             autoSkip.Arm(loadedPath);
             var subs = pendingSubs;
             pendingSubs = new List<string>();
@@ -1678,12 +1704,15 @@ namespace Blend
             if (editMode == on) return;
             if (on && player?.State.HasFile != true) return;
             editMode = on;
+            string returnToEditedPath = null;
             if (editMode)
             {
                 PopupMenu.CloseCurrent();
                 EnsureTimelineInitialized();
                 InitEditAudioOnEnter();
                 _ = LoadKeyframesAsync(player.State.Path);
+                if (string.IsNullOrEmpty(editingOriginalReturnPath))
+                    _ = RefreshSavedOriginalForCurrentAsync(player.State.Path);
             }
             else
             {
@@ -1699,12 +1728,22 @@ namespace Blend
                     ApplyAudioFx();
                 }
                 history.End();
+                CancelAndDispose(ref originalLookupCts);
+                returnToEditedPath = editingOriginalReturnPath;
+                editingOriginalReturnPath = null;
+                editingOriginalEntryId = null;
+                pendingOriginalRecipe = null;
+                activeOriginalEntry = null;
+                bar.HasSavedOriginal = false;
+                bar.EditingOriginal = false;
             }
             bar.EditMode = editMode;     // the row under the seek bar slides over to the editor's controls (or back)
             ApplyRepeatLoop();
             ApplyLiveCrop();
             LayoutOverlays();
             bar.Invalidate();
+            if (!editMode && !string.IsNullOrEmpty(returnToEditedPath) && File.Exists(returnToEditedPath))
+                Open(returnToEditedPath);
         }
 
         void ToggleEditMode()
@@ -1746,6 +1785,7 @@ namespace Blend
                 case "edaudio": ToggleAudioDrawer(); break;
                 case "addaudio": BeginInvoke((Action)AddExternalAudioFile); break;
                 case "parts": OpenPartsPopup(anchor); break;
+                case "original": OpenOriginalMenu(anchor); break;
                 case "undo": UndoEdit(); break;
                 case "redo": RedoEdit(); break;
                 case "export": BeginInvoke((Action)OpenExport); break;
@@ -1801,7 +1841,7 @@ namespace Blend
                         timeline.Audio.ResetDefault(true);
                     }
                 }
-                if (!IsStream && !string.IsNullOrEmpty(path))
+                if (!IsStream && !string.IsNullOrEmpty(path) && string.IsNullOrEmpty(editingOriginalEntryId))
                     editAudioStore.TryRestore(path, player.State.Duration, timeline.Audio, timeline.Segments, FileExists);
             }
 
@@ -1809,6 +1849,167 @@ namespace Blend
             SyncEditAudioPreview(player.State.Position);
             if (timeline.Audio.Layers.Count > 1) OpenAudioDrawer();
             _ = ProbeAndScanWaveformsAsync(path);
+        }
+
+        async Task RefreshSavedOriginalForCurrentAsync(string path)
+        {
+            CancelAndDispose(ref originalLookupCts);
+            if (closing || !editMode || IsStream || string.IsNullOrEmpty(path))
+            {
+                activeOriginalEntry = null;
+                bar.HasSavedOriginal = false;
+                bar.EditingOriginal = false;
+                bar.Invalidate();
+                return;
+            }
+            var cts = new CancellationTokenSource();
+            originalLookupCts = cts;
+            var ct = cts.Token;
+            try
+            {
+                var found = await Task.Run(() => originalsVault.FindForVideo(path), ct);
+                if (closing || ct.IsCancellationRequested || !editMode || player == null) return;
+                if (!string.Equals(player.State.Path, path, StringComparison.OrdinalIgnoreCase)) return;
+                activeOriginalEntry = found;
+                bar.HasSavedOriginal = found != null;
+                bar.EditingOriginal = !string.IsNullOrEmpty(editingOriginalEntryId);
+                bar.Invalidate();
+            }
+            catch { }
+        }
+
+        void OpenOriginalMenu(Rectangle anchor)
+        {
+            if (!editMode || activeOriginalEntry == null || PopupMenu.ShouldSwallowTrigger(bar, "original")) return;
+            var items = new List<PopupItem>
+            {
+                PopupItem.Header("Saved original"),
+                new PopupItem
+                {
+                    Text = "Edit original again",
+                    Detail = "Load uncut video with saved edits",
+                    Disabled = !string.IsNullOrEmpty(editingOriginalEntryId),
+                    Click = () => Log.Safe(BeginEditOriginalAgain),
+                },
+                new PopupItem
+                {
+                    Text = "Revert to original",
+                    Detail = "Restore uncut file and recycle edit",
+                    Click = () => Log.Safe(() => { _ = RevertCurrentToOriginalAsync(); }),
+                },
+                new PopupItem { Kind = PopupKind.Separator },
+                new PopupItem
+                {
+                    Text = "Delete saved original",
+                    Detail = "Free disk space, keep edited video",
+                    Click = () => Log.Safe(DeleteSavedOriginalForCurrent),
+                },
+            };
+            var menu = new PopupMenu(s, items, 9, S(248)) { PreferAbove = true };
+            menu.OpenAt(bar, anchor, "original");
+        }
+
+        void BeginEditOriginalAgain()
+        {
+            if (closing || !editMode || player == null || activeOriginalEntry == null) return;
+            string backupPath = activeOriginalEntry.BackupPath(originalsVault.VaultDir);
+            if (!File.Exists(backupPath))
+            {
+                originalsVault.RemoveEntry(activeOriginalEntry.Id, deleteBackup: false);
+                activeOriginalEntry = null;
+                bar.HasSavedOriginal = false;
+                bar.Invalidate();
+                ShowToast("Saved original was not found");
+                return;
+            }
+            var recipe = originalsVault.LoadRecipe(activeOriginalEntry) ?? new EditRecipe();
+            editingOriginalReturnPath = player.State.Path;
+            editingOriginalEntryId = activeOriginalEntry.Id;
+            pendingOriginalRecipe = recipe;
+            bar.HasSavedOriginal = true;
+            bar.EditingOriginal = true;
+            Open(backupPath);
+        }
+
+        async Task RevertCurrentToOriginalAsync()
+        {
+            if (closing || player == null || activeOriginalEntry == null) return;
+            var entry = activeOriginalEntry;
+            string editedPath = !string.IsNullOrEmpty(editingOriginalReturnPath) ? editingOriginalReturnPath : player.State.Path;
+            if (string.IsNullOrEmpty(editedPath)) return;
+
+            Action unload = () =>
+            {
+                void DoUnload()
+                {
+                    if (closing || player == null) return;
+                    probeCts?.Cancel();
+                    thumbCts?.Cancel();
+                    CancelSeekThumbs();
+                    CancelAniSkip();
+                    CancelSubSync();
+                    player.Command("stop");
+                }
+                if (InvokeRequired) Invoke((Action)DoUnload);
+                else DoUnload();
+            };
+
+            var res = await originalsVault.RevertToOriginalAsync(entry, editedPath, unload, Native.SendToRecycleBin);
+            if (closing) return;
+
+            if (!res.Ok)
+            {
+                if (res.UnloadedCurrent && File.Exists(editedPath)) Open(editedPath);
+                ShowToast(res.Error ?? "Couldn't revert to original");
+                return;
+            }
+
+            prober?.Invalidate(editedPath);
+            prober?.Invalidate(res.RestoredPath);
+            thumbCache?.Invalidate(editedPath);
+            thumbCache?.Invalidate(res.RestoredPath);
+            seekThumbs?.Reset();
+            resumeStore.RemoveAllForPath(editedPath);
+            if (!string.Equals(editedPath, res.RestoredPath, StringComparison.OrdinalIgnoreCase))
+                resumeStore.RemoveAllForPath(res.RestoredPath);
+            queue.ReplacePath(editedPath, res.RestoredPath, 0);
+
+            editingOriginalReturnPath = null;
+            editingOriginalEntryId = null;
+            pendingOriginalRecipe = null;
+            activeOriginalEntry = null;
+            bar.HasSavedOriginal = false;
+            bar.EditingOriginal = false;
+            SetEditMode(false);
+            Open(res.RestoredPath);
+            ShowToast("Reverted to original");
+        }
+
+        void DeleteSavedOriginalForCurrent()
+        {
+            if (closing || activeOriginalEntry == null) return;
+            var entry = activeOriginalEntry;
+            string returnPath = editingOriginalReturnPath;
+            editingOriginalReturnPath = null;
+            editingOriginalEntryId = null;
+            pendingOriginalRecipe = null;
+            activeOriginalEntry = null;
+            bar.HasSavedOriginal = false;
+            bar.EditingOriginal = false;
+
+            if (!string.IsNullOrEmpty(returnPath) && player != null)
+            {
+                // Unload the vault backup before deleting it, then reload the edited video cleanly
+                player.Command("stop");
+                originalsVault.RemoveEntry(entry.Id, deleteBackup: true);
+                if (File.Exists(returnPath)) Open(returnPath);
+            }
+            else
+            {
+                originalsVault.RemoveEntry(entry.Id, deleteBackup: true);
+            }
+            bar.Invalidate();
+            ShowToast("Removed saved original");
         }
 
         void SyncEditAudioPreview(double posSec)
@@ -2511,27 +2712,42 @@ namespace Blend
                 else DoUnload();
             };
 
+            string replaceTarget = editingOriginalReturnPath;
+            string replaceEntryId = editingOriginalEntryId;
+            Func<EditRecipe> captureRecipe = () => EditRecipe.Capture(timeline, history.Crop, Rotation);
+
             Action<SafeReplaceResult, List<EditSegment>> handleSaved = (res, kept) =>
             {
                 if (closing || res == null || !res.Ok) return;
+                string logicalOldPath = !string.IsNullOrEmpty(replaceTarget) ? replaceTarget : path;
+                editingOriginalReturnPath = null;
+                editingOriginalEntryId = null;
+                pendingOriginalRecipe = null;
+                activeOriginalEntry = null;
+                bar.HasSavedOriginal = false;
+                bar.EditingOriginal = false;
+
                 prober?.Invalidate(path);
+                prober?.Invalidate(logicalOldPath);
                 prober?.Invalidate(res.FinalPath);
                 thumbCache?.Invalidate(path);
+                thumbCache?.Invalidate(logicalOldPath);
                 thumbCache?.Invalidate(res.FinalPath);
                 seekThumbs?.Reset();
 
                 double newPos = SafeReplace.AdjustPosition(preSavePos, kept, res.NewDuration);
-                resumeStore.RemoveAllForPath(path);
-                if (!string.Equals(path, res.FinalPath, StringComparison.OrdinalIgnoreCase))
+                resumeStore.RemoveAllForPath(logicalOldPath);
+                if (!string.Equals(logicalOldPath, res.FinalPath, StringComparison.OrdinalIgnoreCase))
                     resumeStore.RemoveAllForPath(res.FinalPath);
                 if (newPos >= ResumeStore.MinSaveSeconds && res.NewDuration > 0)
                     resumeStore.RecordProgress(res.FinalPath, newPos, res.NewDuration, null);
 
-                queue.ReplacePath(path, res.FinalPath, res.NewDuration);
+                queue.ReplacePath(logicalOldPath, res.FinalPath, res.NewDuration);
                 pendingSaveReopenPath = res.FinalPath;
                 pendingSaveReopenPos = newPos;
                 pendingSaveReopenPaused = preSavePaused;
                 Open(res.FinalPath);
+                if (res.OriginalKept) ShowToast("Saved (original kept)");
             };
 
             Action handleSaveFailedAfterUnload = () =>
@@ -2560,7 +2776,8 @@ namespace Blend
                 s, st, path, timeline, info, kf, bars?.Current, Rotation,
                 () => tools.EnsureFfmpegAsync(p => { }, CancellationToken.None),
                 (p, d) => bars != null ? bars.DetectForFileAsync(p, d, frame.Width > 0 ? frame.Width : shownFrame.Width, frame.Height > 0 ? frame.Height : shownFrame.Height) : Task.FromResult<CropRect?>(null),
-                ClipboardFileSink, crop, probeTemp, unloadForSave, handleSaved, handleSaveFailedAfterUnload))
+                ClipboardFileSink, crop, probeTemp, unloadForSave, handleSaved, handleSaveFailedAfterUnload,
+                timeline.Audio, originalsVault, captureRecipe, replaceTarget, replaceEntryId))
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;

@@ -56,6 +56,13 @@ namespace Blend
         CancellationTokenSource debridCts;
         public Func<string, string, CancellationToken, Task<DebridResult<bool>>> ValidateDebridOverride { get; set; }
 
+        string originalsStatusText = "No saved originals";
+        int originalsVideoCount;
+        bool originalsClearing;
+        public OriginalsVault OriginalsVaultOverride { get; set; }
+        public Action OriginalsCleared { get; set; }
+        OriginalsVault ActiveOriginalsVault => OriginalsVaultOverride ?? new OriginalsVault();
+
         bool IsTorrReady()
         {
             if (TorrServerReady != null) return TorrServerReady();
@@ -220,6 +227,71 @@ namespace Blend
             view.StopListening();
         }
 
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            _ = RefreshOriginalsStatusAsync();
+        }
+
+        async Task RefreshOriginalsStatusAsync()
+        {
+            try
+            {
+                var vault = ActiveOriginalsVault;
+                var stats = await Task.Run(() => vault.GetStats());
+                if (IsDisposed) return;
+                originalsVideoCount = stats.VideoCount;
+                originalsStatusText = stats.DisplayText();
+                view.Invalidate();
+            }
+            catch
+            {
+                if (IsDisposed) return;
+                originalsVideoCount = 0;
+                originalsStatusText = "No saved originals";
+                view.Invalidate();
+            }
+        }
+
+        async Task ClearOriginalsAsync()
+        {
+            if (originalsClearing) return;
+            originalsClearing = true;
+            view.Invalidate();
+            try
+            {
+                var vault = ActiveOriginalsVault;
+                await Task.Run(() => vault.ClearAll());
+                if (IsDisposed) return;
+                originalsVideoCount = 0;
+                originalsStatusText = "No saved originals";
+                OriginalsCleared?.Invoke();
+            }
+            catch
+            {
+                await RefreshOriginalsStatusAsync();
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    originalsClearing = false;
+                    view.Invalidate();
+                }
+            }
+        }
+
+        async Task EnforceOriginalsCapAsync(int maxGb)
+        {
+            try
+            {
+                var vault = ActiveOriginalsVault;
+                if (maxGb > 0) await Task.Run(() => vault.EnforceCap(maxGb));
+                await RefreshOriginalsStatusAsync();
+            }
+            catch { }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
@@ -355,6 +427,20 @@ namespace Blend
             else if (key.StartsWith("osdseconds:"))
             {
                 if (double.TryParse(key.Substring(11), NumberStyles.Float, CultureInfo.InvariantCulture, out double osd)) { st.OsdSeconds = osd; Applied(); }
+            }
+            else if (key.StartsWith("originalsvaultmaxgb:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(key.Substring("originalsvaultmaxgb:".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int gb))
+                {
+                    st.OriginalsVaultMaxGb = Settings.ClampOriginalsVaultMaxGb(gb);
+                    Applied();
+                    _ = EnforceOriginalsCapAsync(st.OriginalsVaultMaxGb);
+                }
+            }
+            else if (key == "originals:clear")
+            {
+                _ = ClearOriginalsAsync();
+                return;
             }
             else if (key.StartsWith("anime4k:")) { st.Anime4K = Anime4K.Parse(key.Substring(8)); Applied(); }
             else if (key == "streamcache") OpenPicker(key, StreamCachePage());
