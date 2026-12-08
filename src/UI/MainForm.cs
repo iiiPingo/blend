@@ -33,7 +33,7 @@ namespace Blend
         readonly AutoSkip autoSkip = new AutoSkip();
         readonly EditTimeline timeline = new EditTimeline();
         readonly EditHistory history;
-        readonly UpNextQueue queue = new UpNextQueue();
+        readonly UpNextQueue queue = new UpNextQueue { NextSeasonLookup = FolderList.NextSeasonFirst };
         readonly StreamFrames streamFrames;
         string streamFrameFor;                  // the stream a player frame was already asked for
         public int StreamFrameDelayMs = 1500;   // after playback starts: the picture is up and a resume seek has landed

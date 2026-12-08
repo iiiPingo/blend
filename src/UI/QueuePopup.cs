@@ -832,7 +832,7 @@ namespace Blend
                     if (rl.Title.Width > 0)
                         MixedText.Draw(g, it.Title, fBody, rl.Title, it.IsCurrent ? Theme.Accent : it.Watched ? Theme.Sub : Theme.Text);
 
-                    string sub = it.IsCurrent ? "Playing now" : "";
+                    string sub = it.IsCurrent ? "Playing now" : it.IsNextSeason ? "Next season" : "";
                     if (it.Duration > 0) sub = sub.Length > 0 ? sub + " · " + BottomBar.Time(it.Duration) : BottomBar.Time(it.Duration);
                     if (sub.Length > 0 && rl.Sub.Width > 0)
                         TextRenderer.DrawText(g, sub, fSmall, rl.Sub, Theme.Dim, Ux.L);

@@ -1,13 +1,132 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Blend
 {
-    // 1.7.0: torrent batches in Up next
+    // 1.7.0: torrent batches in Up next, next-season hop
     static partial class Test
     {
+        // Show\E01,E02  Show\PART2\E13,E14  Show\PART2\S3\E01  Show\Subs\a.ass  Show\NCOP\op.mkv
+        static string MakeSeasonTree(string name)
+        {
+            string show = Path.Combine(sandbox, name, "Show");
+            foreach (var rel in new[] { "E01.mkv", "E02.mkv", @"PART2\E13.mkv", @"PART2\E14.mkv", @"PART2\S3\E01.mkv", @"Subs\a.ass", @"NCOP\op.mkv" })
+            {
+                string p = Path.Combine(show, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(p));
+                File.WriteAllBytes(p, new byte[16]);
+            }
+            return show;
+        }
+
+        static string Names(UpNextQueue q) => string.Join(",", q.Items.Select(i => Path.GetFileName(Path.GetDirectoryName(i.Path)) + "\\" + Path.GetFileName(i.Path)));
+
+        static void Blend17Season_()
+        {
+            string show = MakeSeasonTree("season-a");
+            Eq(Path.Combine(show, "PART2", "E13.mkv"), FolderList.NextSeasonFirst(show), "the next season is the one subfolder with videos in it");
+            Eq(Path.Combine(show, "PART2", "S3", "E01.mkv"), FolderList.NextSeasonFirst(Path.Combine(show, "PART2")), "a season finds the one after it");
+            Eq(null, FolderList.NextSeasonFirst(Path.Combine(show, "Subs")), "a folder with no subfolders has no next season");
+
+            var q = new UpNextQueue { NextSeasonLookup = FolderList.NextSeasonFirst };
+            q.Sync(Path.Combine(show, "E01.mkv"));
+            q.NextSeasonTask.Wait(); Pump(30);
+            Eq(@"Show\E01.mkv,Show\E02.mkv,PART2\E13.mkv", Names(q), "Up next ends with the next season's first episode");
+            Ok(q.Items.Last().IsNextSeason && !q.Items[0].IsNextSeason, "only the last row is the next-season row");
+
+            q.SetShuffle(true);
+            Ok(q.Items.Last().IsNextSeason, "shuffle keeps the next-season row last");
+            q.SetShuffle(false);
+            q.SetOrder(QueueOrder.NameDesc);
+            Ok(q.Items.Last().IsNextSeason && Path.GetFileName(q.Items[0].Path) == "E02.mkv", "sorting moves only the normal rows");
+            q.SetOrder(QueueOrder.Auto);
+            q.Rescan();
+            Ok(q.Items.Count == 3 && q.Items.Last().IsNextSeason, "a rescan keeps the row (cached, no second row)");
+
+            // repeat all loops the folder; the row is entered only by hand or by Repeat off
+            q.SetCurrent(Path.Combine(show, "E02.mkv"));
+            q.SetRepeat(RepeatMode.All);
+            Eq("E01.mkv", Path.GetFileName(q.Next().Path), "Repeat all wraps to the first episode, not the next season");
+            Eq("E13.mkv", Path.GetFileName(q.ManualNext().Path), "Next by hand still goes on to the next season");
+            q.SetRepeat(RepeatMode.Off);
+            Eq("E13.mkv", Path.GetFileName(q.Next().Path), "end of the season plays the next season's first episode");
+
+            // playing the row moves the queue into that folder, which finds its own next season
+            q.SetCurrent(Path.Combine(show, "PART2", "E13.mkv"));
+            q.NextSeasonTask.Wait(); Pump(30);
+            Eq(@"PART2\E13.mkv,PART2\E14.mkv,S3\E01.mkv", Names(q), "the queue follows into the next season's folder");
+            Ok(q.Items[0].IsCurrent, "the episode played is the current row");
+
+            // the lookup never blocks, and a late answer for a closed video is dropped
+            string show2 = MakeSeasonTree("season-b");
+            using (var gate = new ManualResetEventSlim(false))
+            {
+                var slow = new UpNextQueue { NextSeasonLookup = d => { gate.Wait(5000); return FolderList.NextSeasonFirst(d); } };
+                slow.Sync(Path.Combine(show2, "E01.mkv"));
+                Eq(2, slow.Items.Count, "Up next is there at once while the next season is still being looked up");
+                gate.Set();
+                slow.NextSeasonTask.Wait(); Pump(30);
+                Eq(3, slow.Items.Count, "the row appears when the lookup is done");
+
+                var closed = new UpNextQueue { NextSeasonLookup = d => { gate.Wait(5000); return FolderList.NextSeasonFirst(d); } };
+                gate.Reset();
+                closed.Sync(Path.Combine(show2, "E01.mkv"));
+                closed.Reset();
+                gate.Set();
+                closed.NextSeasonTask.Wait(); Pump(30);
+                Eq(0, closed.Items.Count, "a late answer after the video was closed adds nothing");
+            }
+
+            // removing the row keeps it removed; a stream queue never gets one
+            string show3 = MakeSeasonTree("season-c");
+            var rm = new UpNextQueue { NextSeasonLookup = FolderList.NextSeasonFirst };
+            rm.Sync(Path.Combine(show3, "E01.mkv"));
+            rm.NextSeasonTask.Wait(); Pump(30);
+            rm.Remove(rm.Items.Last().Path);
+            rm.Rescan();
+            Eq(2, rm.Items.Count, "a removed next-season row stays removed");
+            rm.SyncStream("u/a", new[] { ("u/a", "A.mkv", 1) });
+            Ok(!rm.Items.Any(i => i.IsNextSeason), "a stream queue has no next-season row");
+
+            // two candidates: no guess. Subs and the NCOP folder never count.
+            string show4 = MakeSeasonTree("season-d");
+            Directory.CreateDirectory(Path.Combine(show4, "PART3"));
+            File.WriteAllBytes(Path.Combine(show4, "PART3", "E30.mkv"), new byte[16]);
+            Eq(null, FolderList.NextSeasonFirst(show4), "two season folders: no guess");
+            Directory.Delete(Path.Combine(show4, "PART3"), true);
+            Directory.Delete(Path.Combine(show4, "PART2"), true);
+            Eq(null, FolderList.NextSeasonFirst(show4), "Subs and an NCOP folder are not seasons");
+            Eq(null, FolderList.NextSeasonFirst(Path.Combine(sandbox, "no-such-folder")), "a missing folder has no next season");
+            Eq(null, FolderList.NextSeasonFirst(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")), "Downloads is never read for seasons");
+        }
+
+        static void Blend17SeasonWindow_()
+        {
+            string show = MakeSeasonTree("season-w");
+            var fp = new FakePlayer();
+            using (var f = new MainForm(new Settings(), null) { PlayerFactory = _ => fp })
+            {
+                f.Show();
+                Pump(60);
+                fp.State.Duration = 1440;
+                f.Open(Path.Combine(show, "E01.mkv"));
+                Pump(60);
+                f.QueueForTest.NextSeasonTask.Wait(); Pump(60);
+                Eq(@"Show\E01.mkv,Show\E02.mkv,PART2\E13.mkv", Names(f.QueueForTest), "the player's Up next lists the next season last");
+                f.RunAction("nextvideo"); Pump(60);
+                Eq("E02.mkv", Path.GetFileName(fp.State.Path), "Next plays the second episode");
+                fp.State.Position = 1440; fp.State.Eof = true;
+                fp.Raise(); Pump(80);
+                Eq("E13.mkv", Path.GetFileName(fp.State.Path), "the end of the season auto-plays the next season's first episode");
+                f.QueueForTest.NextSeasonTask.Wait(); Pump(60);
+                Eq(@"PART2\E13.mkv,PART2\E14.mkv,S3\E01.mkv", Names(f.QueueForTest), "Up next now lists that season, then the one after");
+            }
+        }
+
         static void Blend17_()
         {
             // a torrent with season folders sorts by its full path, not by the file name alone
