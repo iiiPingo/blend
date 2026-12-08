@@ -387,6 +387,7 @@ namespace Blend
 
         // a key pressed while listening: Esc cancels, Backspace clears, a taken key asks to be pressed again
         public void CaptureKey(Keys key) => view.Capture_(key);
+        public void MouseDownForTest(MouseButtons b) => view.MouseDownForTest(b);
 
         // ---------------------------------------------------------------- what a click on a hit area does
         public void Press(string key)
@@ -1749,6 +1750,8 @@ namespace Blend
                 f.SetValue(drag, sl.Min + v * (sl.Max - sl.Min), false);
             }
 
+            public void MouseDownForTest(MouseButtons b) => OnMouseDown(new MouseEventArgs(b, 1, Content.X + 1, CardsArea.Y + 1, 0));
+
             protected override void OnMouseDown(MouseEventArgs e)
             {
                 base.OnMouseDown(e);
@@ -1757,6 +1760,8 @@ namespace Blend
                     FocusSearch();
                     return;
                 }
+                // picking a shortcut: a side mouse button is a key too
+                if (listening != null && ShortcutMap.FromMouse(e.Button) != Keys.None) { Capture_(ShortcutMap.FromMouse(e.Button) | ModifierKeys); return; }
                 if (sc.MouseDown(e)) return;
                 string h = HitAt(e.Location);
                 if (activeInputKey != null && h != activeInputKey) CommitInput();

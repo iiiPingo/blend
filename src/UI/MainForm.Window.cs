@@ -49,9 +49,15 @@ namespace Blend
             }
         }
 
+        SideButtonFilter sideFilter;
+
+        // Mouse 4 / 5 with a shortcut run it; with none they fall through (hold for 2x)
+        bool HandleSideButton(Keys key) => !closing && !modal && !PopupMenu.IsOpen && HandleKey(key);
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (sideFilter == null) Application.AddMessageFilter(sideFilter = new SideButtonFilter(this, HandleSideButton));
             ApplyScale(Dpi.ForWindow(Handle));
             Theme.ApplyTitleBar(Handle);
             Native.SetProp(Handle, Native.MainProp, (IntPtr)1);

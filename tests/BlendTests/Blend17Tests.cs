@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 
 namespace Blend
 {
@@ -248,6 +249,90 @@ namespace Blend
                 }
             }
             finally { AniSkipService.TitleLanguage = saved; }
+        }
+
+        static void Blend17Mouse_()
+        {
+            Ok(ShortcutMap.TryParse("Mouse4", out var k4) && k4 == Keys.XButton1, "Mouse4 reads as the first side button");
+            Ok(ShortcutMap.TryParse("Mouse 5", out var k5) && k5 == Keys.XButton2, "Mouse 5 (as shown) reads too");
+            Ok(ShortcutMap.TryParse("Shift+Mouse5", out var ks) && ks == (Keys.Shift | Keys.XButton2), "a side button takes a modifier");
+            Eq("Shift+Mouse5", ShortcutMap.Name(Keys.Shift | Keys.XButton2), "stored name round-trips");
+            Eq("Mouse 4", ShortcutMap.Show(Keys.XButton1), "shown as Mouse 4");
+            Eq("Ctrl+Mouse 5", ShortcutMap.Show(Keys.Control | Keys.XButton2), "with Ctrl");
+            Eq(Keys.XButton1, ShortcutMap.FromMouse(MouseButtons.XButton1), "FromMouse maps button 4");
+            Eq(Keys.XButton2, ShortcutMap.FromMouse(MouseButtons.XButton2), "and button 5");
+            Eq(Keys.None, ShortcutMap.FromMouse(MouseButtons.Left), "other buttons are not shortcuts");
+            Ok(ShortcutMap.CanBind(Keys.XButton1), "a side button can be bound");
+
+            var map = new ShortcutMap();
+            Ok(map.Find(Keys.XButton1) == null && map.Find(Keys.XButton2) == null, "side buttons are unbound by default");
+            Ok(map.IsUnassigned("nextvideo") && map.IsUnassigned("prevvideo"), "Next and Previous video start unassigned");
+            Eq("Next video / episode", ShortcutMap.LabelFor("nextvideo", 5, 30), "Next is labelled video / episode");
+            map.Assign("nextvideo", Keys.XButton2);
+            Eq("nextvideo", map.Find(Keys.XButton2), "a bound side button finds its action");
+            var again = new ShortcutMap();
+            again.Load("nextvideo", map.Stored("nextvideo"));
+            Eq("Mouse 5", again.Text("nextvideo"), "and survives a save and load");
+        }
+
+        static void Blend17MouseWindow_()
+        {
+            string dir = Path.Combine(sandbox, "mouse");
+            Directory.CreateDirectory(dir);
+            string e1 = Path.Combine(dir, "Show - 01.mkv"), e2 = Path.Combine(dir, "Show - 02.mkv"), e3 = Path.Combine(dir, "Show - 03.mkv");
+            foreach (var p in new[] { e1, e2, e3 }) File.WriteAllBytes(p, new byte[16]);
+            var st = new Settings();
+            var fp = new FakePlayer();
+            using (var f = new MainForm(st, null) { PlayerFactory = _ => fp })
+            {
+                f.Show();
+                Pump(60);
+                fp.State.Duration = 1440;
+                f.Open(e1); Pump(60);
+                const int WM_XBUTTONDOWN = 0x020B, WM_XBUTTONUP = 0x020C;
+                // the click lands on the player window; the bar's own window only belongs to it once it has been shown
+                IntPtr target = f.Handle;
+                Action<int, int> post = (msg, which) => { Native.PostMessage(target, msg, (IntPtr)(which << 16), IntPtr.Zero); Pump(40); };
+
+                post(WM_XBUTTONDOWN, 2); post(WM_XBUTTONUP, 2);
+                Eq(e1, fp.State.Path, "unbound: Mouse 5 over the player does nothing");
+
+                st.Shortcuts.Assign("nextvideo", Keys.XButton2);
+                st.Shortcuts.Assign("prevvideo", Keys.XButton1);
+                f.ModalForTest = true;
+                post(WM_XBUTTONDOWN, 2); post(WM_XBUTTONUP, 2);
+                Eq(e1, fp.State.Path, "while a dialog such as Settings is open the buttons do nothing");
+                f.ModalForTest = false;
+
+                post(WM_XBUTTONDOWN, 2); post(WM_XBUTTONUP, 2);
+                Eq(e2, fp.State.Path, "Mouse 5 over the player plays the next video");
+                post(WM_XBUTTONDOWN, 2); post(WM_XBUTTONUP, 2);
+                Eq(e3, fp.State.Path, "again: the one after");
+                post(WM_XBUTTONDOWN, 1); post(WM_XBUTTONUP, 1);
+                Eq(e2, fp.State.Path, "Mouse 4 plays the previous video");
+
+                // unbound again: the old hold-for-2x still works
+                st.Shortcuts.Clear("nextvideo");
+                f.VideoDownForTest(MouseButtons.XButton2, 1);
+                Eq("2", fp.Get("speed"), "an unbound side button still holds 2x");
+                f.VideoUpForTest(MouseButtons.XButton2);
+                Eq("1", fp.Get("speed"), "and lets go at 1x");
+            }
+
+            // after the window is gone its filter is gone too: a stray click does nothing and nothing throws
+            Native.PostMessage(IntPtr.Zero, 0x020B, (IntPtr)(2 << 16), IntPtr.Zero);
+            Pump(20);
+
+            // picking a shortcut in Settings: a side button is a key
+            var stS = new Settings();
+            using (var sf = new SettingsForm(1f, stS, () => false, on => { }, () => { }))
+            {
+                sf.Press("nav:shortcuts");
+                sf.Press("key:nextvideo");
+                sf.MouseDownForTest(MouseButtons.XButton2);
+                Eq("Mouse 5", stS.Shortcuts.Text("nextvideo"), "pressing Mouse 5 while Settings listens binds it");
+                Eq("Mouse 5", Settings.Load().Shortcuts.Text("nextvideo"), "and it is saved");
+            }
         }
 
         static void Blend17Season_()

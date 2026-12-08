@@ -86,8 +86,8 @@ namespace Blend
             new ShortcutAction("prevchapter", "Previous chapter", ShortcutCategory.Navigation, Keys.PageUp, Keys.Shift | Keys.Tab),
             new ShortcutAction("framenext", "Next frame", ShortcutCategory.Navigation, Keys.OemPeriod),
             new ShortcutAction("frameprev", "Previous frame", ShortcutCategory.Navigation, Keys.Oemcomma),
-            new ShortcutAction("nextvideo", "Next video", ShortcutCategory.Navigation),
-            new ShortcutAction("prevvideo", "Previous video", ShortcutCategory.Navigation),
+            new ShortcutAction("nextvideo", "Next video / episode", ShortcutCategory.Navigation).WithKeywords("next season queue mouse side button"),
+            new ShortcutAction("prevvideo", "Previous video / episode", ShortcutCategory.Navigation).WithKeywords("previous season queue mouse side button"),
             new ShortcutAction("queue", "Up next queue", ShortcutCategory.Navigation, Keys.Q).WithKeywords("playlist episodes"),
 
             // Video & Audio
@@ -255,7 +255,11 @@ namespace Blend
             new KeyName(Keys.OemCloseBrackets, "RightBracket", "]"), new KeyName(Keys.OemPipe, "Backslash", "\\"),
             new KeyName(Keys.OemQuotes, "Quote", "'"), new KeyName(Keys.Add, "NumPlus", "Num +"), new KeyName(Keys.Subtract, "NumMinus", "Num -"),
             new KeyName(Keys.Multiply, "NumStar", "Num *"), new KeyName(Keys.Divide, "NumSlash", "Num /"),
+            new KeyName(Keys.XButton1, "Mouse4", "Mouse 4"), new KeyName(Keys.XButton2, "Mouse5", "Mouse 5"),
         };
+
+        // a side mouse button as a key (Keys.None for any other button); add the modifiers held yourself
+        public static Keys FromMouse(MouseButtons b) => b == MouseButtons.XButton1 ? Keys.XButton1 : b == MouseButtons.XButton2 ? Keys.XButton2 : Keys.None;
 
         static string Modifiers(Keys k) => ((k & Keys.Control) != 0 ? "Ctrl+" : "") + ((k & Keys.Alt) != 0 ? "Alt+" : "") + ((k & Keys.Shift) != 0 ? "Shift+" : "");
 

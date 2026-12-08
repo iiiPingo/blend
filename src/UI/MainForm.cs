@@ -3051,6 +3051,7 @@ namespace Blend
         {
             if (disposing)
             {
+                if (sideFilter != null) { Application.RemoveMessageFilter(sideFilter); sideFilter = null; }
                 CancelAndDispose(ref setupCts);
                 CancelAndDispose(ref probeCts);
                 CancelAndDispose(ref thumbCts);
@@ -3088,6 +3089,7 @@ namespace Blend
         public void ToggleMaximizeForTest() => ToggleMaximize();
         public void SetPinForTest(bool pinned, bool mini) => SetPin(pinned, mini);
         public void ApplySettingsForTest() => ApplySettings();
+        public bool ModalForTest { get => modal; set => modal = value; }
         public Toast SkipToastForTest => skipToast;
         public VolumeHud VolumeHudForTest => volumeHud;
         public PlaybackGlyph PlaybackGlyphForTest => playbackGlyph;
