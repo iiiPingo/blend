@@ -3,6 +3,12 @@
 <p align="center">A fast, minimal video player for Windows 11 with a built-in editor. Beta.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
+## New in 1.7.0
+- Torrent batches in Up next: every episode of a whole-series torrent is listed and plays on, and Up next continues into the next season's folder.
+- Title language (English or Romaji) and a Make season folders tool for your AniList or MAL Watching list, in Settings > Anime & Tracking.
+- Mouse buttons 4 and 5 can be bound in Settings > Shortcuts.
+- Sources tab in the stream window: import `.json` source files to search, browse and play. No sources are included.
+
 ## New in 1.6.0
 - Saved originals vault: optionally keep the uncut original when saving edits, with a storage limit (5 GB, 10 GB, 25 GB, or Unlimited), one-click Revert to original, and Edit original again with your saved handles restored.
 - Multi-layer editor audio: open the Audio drawer to view waveforms, draw smooth volume curves, mute/solo tracks, adjust per-section volume, and add external audio files (.mp3, .wav, .m4a, .flac).
@@ -26,7 +32,7 @@ Download the zip from [Releases](../../releases/latest), unzip it into its own f
 On first run Blend downloads the player engine and the upscaling shaders into `%APPDATA%\Blend\tools`. It gets ffmpeg the first time a feature needs it, or uses Pour's copy.
 
 ## Build
-C# WinForms, .NET Framework 4.8, no packages.
+C# WinForms, .NET Framework 4.8. One NuGet package, Microsoft.Web.WebView2, for the Sources tab.
 ```
 dotnet build src -c Release
 ```

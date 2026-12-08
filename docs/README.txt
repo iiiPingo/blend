@@ -1,4 +1,4 @@
-Blend 1.5.0 BETA
+Blend 1.7.0 BETA
 A fast, minimal video player for Windows 11 with a built-in editor.
 
 Run Blend.exe, then drop a video on it or press Ctrl+O.
@@ -7,6 +7,14 @@ ffmpeg is downloaded the first time a feature needs it (if Pour is installed, Bl
 Blend adds itself to Open with and Default apps. Unregister in Settings undoes that.
 
 This is a beta. Things may still break.
+
+NEW IN 1.7.0:
+- Torrent batches in Up next: every episode of a whole-series torrent is listed and plays on. With TorBox or Real-Debrid only the episode you play gets a link.
+- Up next continues into the next season's folder (for example PART2). Repeat all keeps looping the current folder.
+- Title language in Settings > Anime & Tracking: English (default) or Romaji.
+- Make season folders in Settings > Anime & Tracking: one folder per airing show on your AniList or MAL Watching list.
+- Mouse buttons 4 and 5 can be bound in Settings > Shortcuts. Unbound, holding one still gives 2x speed.
+- Sources tab in the stream window: import .json source files, then search, browse and play. No sources are included. Needs the Microsoft Edge WebView2 runtime that comes with Windows 11, so keep the DLLs next to Blend.exe.
 
 NEW IN 1.5.0:
 - Online subtitle browser (SubSource, SubDL, and OpenSubtitles v3) with Season/Episode filtering and an L shortcut in the Subtitles menu.

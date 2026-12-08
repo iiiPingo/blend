@@ -2,6 +2,23 @@
 
 All notable changes to Blend. Newest entries go at the top.
 
+## 1.7.0 BETA (1.7.0-beta) - 2026-12-08
+
+**BETA:** This is a test version and may have bugs.
+
+### New
+
+- Torrent batches in Up next: a whole-series torrent lists every episode, with picking and auto-advance. With TorBox or Real-Debrid only the episode you play gets a link, fetched when you play it. Rows inside a torrent sort by their full path, so season folders stay in order
+- Up next continues into the next season: the last row is the first episode of the one subfolder that looks like the following season (for example PART2), and playing it moves the queue into that folder. Repeat all keeps looping the current folder
+- Title language in Settings > Anime & Tracking: show anime names in English (the default) or Romaji in the rename tool, Discord, pickers and season folders. Finding the right anime does not depend on it
+- Make season folders in Settings > Anime & Tracking: one folder for every airing show on your AniList or MyAnimeList Watching list, using your MAL Client ID, and optionally telling Blend which anime each folder is. Switching the title language never makes a second folder for the same show
+- Mouse buttons 4 and 5 can be bound in Settings > Shortcuts (unbound by default, so holding one for 2x still works). Next video and Previous video are now labelled "video / episode" and step through the new Up next rows
+- Sources tab in the stream window: import `.json` source files that describe a site (where to search, how its pages look, how to find the video), then search, browse a poster grid and episode list, and play. Every episode goes into Up next and its video is found when you play it. A language filter groups sources, pages are read by a hidden Microsoft Edge WebView2 browser that blocks pop-ups, and its window only opens when a site needs you to pass a check. No sources are included
+
+### Changed
+
+- Blend now uses the Microsoft.Web.WebView2 package for the Sources tab. Its runtime ships with Windows 11. Without it Sources shows a message and everything else works as before
+
 ## 1.5.0 BETA (1.5.0-beta) - 2026-12-07
 
 **BETA:** This is a test version and may have bugs.
