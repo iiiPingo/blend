@@ -131,6 +131,7 @@ namespace Blend
         public string Title;
         public string Badge;
         public string VirtualFileName;
+        public string SortKey;       // a stream row's full path inside its torrent: seasons sort before episode names
         public int StreamFileId;
         public double Duration;
         public Image Thumbnail;
@@ -270,7 +271,10 @@ namespace Blend
             return FolderList.IsVideo(n) ? n : n + ".mkv";
         }
 
-        public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId)> streamFiles)
+        public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId)> streamFiles) =>
+            SyncStream(currentUrl, streamFiles?.Select(f => (f.Url, f.FileName, f.FileId, (string)null)));
+
+        public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId, string SortKey)> streamFiles)
         {
             IsStreamMode = true;
             baseFolder = null;
@@ -290,6 +294,7 @@ namespace Blend
                         Path = f.Url,
                         VirtualFileName = f.FileName,
                         StreamFileId = f.FileId,
+                        SortKey = string.IsNullOrWhiteSpace(f.SortKey) ? null : f.SortKey.Replace('\\', '/'),
                         Title = parsed.CleanTitle,
                         Badge = parsed.Badge,
                         IsCurrent = !string.IsNullOrEmpty(currentUrl) && string.Equals(f.Url, currentUrl, StringComparison.OrdinalIgnoreCase),
@@ -497,10 +502,15 @@ namespace Blend
             Items.Sort(CompareItems);
         }
 
+        static string SortName(QueueItem it) =>
+            !string.IsNullOrEmpty(it.SortKey) ? it.SortKey
+            : !string.IsNullOrEmpty(it.VirtualFileName) ? it.VirtualFileName
+            : (Path.GetFileName(it.Path ?? "") ?? "");
+
         int CompareItems(QueueItem a, QueueItem b)
         {
-            string fa = !string.IsNullOrEmpty(a.VirtualFileName) ? a.VirtualFileName : (Path.GetFileName(a.Path ?? "") ?? "");
-            string fb = !string.IsNullOrEmpty(b.VirtualFileName) ? b.VirtualFileName : (Path.GetFileName(b.Path ?? "") ?? "");
+            string fa = SortName(a);
+            string fb = SortName(b);
             int c = 0;
             switch (Order)
             {
@@ -600,7 +610,10 @@ namespace Blend
             if (IsStreamMode && (alreadyInQueue || string.IsNullOrEmpty(currentPath)))
                 Mark(currentPath);
             else if (IsUrl(currentPath) && !alreadyInQueue)
+            {
+                if (IsStreamMode && Items.Count > 1) Log.Note("queue: " + Items.Count + " stream rows replaced by one, the playing path is not a row");
                 SyncSingleStream(currentPath, null);
+            }
             else
             {
                 if (!string.IsNullOrEmpty(currentPath)) removedPaths.Remove(currentPath);

@@ -30,11 +30,28 @@ namespace Blend
                 FileFailed?.Invoke(err);
                 return;
             }
+            if (DeferLoad) { deferredPath = path; return; }
             State.Path = path;
             State.Idle = false;
             FileLoaded?.Invoke();
             if (AutoPlaybackRestart) PlaybackRestart?.Invoke();
         }
+
+        // DeferLoad: Load only records the request, as while mpv is still buffering; State.Path keeps the old value until CompleteLoad
+        public bool DeferLoad;
+        string deferredPath;
+        public string DeferredPath => deferredPath;
+        public void CompleteLoad()
+        {
+            string p = deferredPath;
+            deferredPath = null;
+            if (p == null) return;
+            State.Path = p;
+            State.Idle = false;
+            FileLoaded?.Invoke();
+            if (AutoPlaybackRestart) PlaybackRestart?.Invoke();
+        }
+        public void RaiseFileLoaded() => FileLoaded?.Invoke();
         public void Command(params string[] args) => Log.Add(string.Join(" ", args));
         public void Set(string name, string value) { Props[name] = value; Log.Add("set " + name + "=" + value); }
         public string Get(string name) => Props.TryGetValue(name, out var v) ? v : null;

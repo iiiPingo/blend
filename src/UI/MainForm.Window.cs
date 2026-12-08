@@ -903,7 +903,7 @@ namespace Blend
             var ps = player?.State;
             bool has = ps != null && ps.HasFile;
             // the neighbours are looked up once per file and queue change, not on every state tick
-            string key = has ? ps.Path + "|" + queue.Version + "|" + queue.Repeat : "";
+            string key = has ? QueueCur + "|" + queue.Version + "|" + queue.Repeat : "";
             if (key != thumbKey) { thumbKey = key; thumbPrev = has && StepTarget(-1) != null; thumbNext = has && StepTarget(+1) != null; }
             return new ThumbState { On = st.TaskbarButtons, Playing = has && ps.Playing, Prev = thumbPrev, Next = thumbNext };
         }
