@@ -118,6 +118,7 @@ namespace Blend
             resumeStore.Load(Paths.Resume);
             recentMedia.Load(Paths.Recent);
             aniSkip = new AniSkipService(Paths.AniSkip);
+            AniSkipService.TitleLanguage = st.AnimeTitle;
             InitAnime();
             emptyView = new EmptyView(s)
             {

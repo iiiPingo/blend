@@ -59,6 +59,14 @@ namespace Blend
             fix.Rows.Add(Buttons(new Button_ { Key = "fm:add", Text = "Add folder...", Enabled = () => Anime != null }));
             yield return fix;
 
+            yield return Card("Season folders",
+                Note(() => "Makes one folder for every anime you are watching that is still airing, from your AniList or MAL Watching list, and tells Blend which anime each folder is."),
+                Buttons(new Button_ { Key = "seasonfolders", Text = "Make season folders...", Enabled = () => Anime != null }));
+
+            yield return Card("Anime titles",
+                Pick("animetitle", "Title language", () => st.AnimeTitle == "romaji" ? "Romaji" : "English"),
+                Note(() => "Which name Blend shows for an anime: the rename tool, Discord, pickers and season folders. Finding the right anime never depends on it."));
+
             yield return Card("Bulk episode renamer",
                 Pick("renameformat", "Name format", () => EpisodeRename.Label(st.RenameFormat)),
                 Segments("renamepad", "Episode digits", 64, () => st.RenamePad == 3 ? "3" : "2", Pair("2", "01"), Pair("3", "001")),
@@ -80,6 +88,8 @@ namespace Blend
                     OpenPicker(key, EpisodeRename.Formats.Select(fm => new PopupItem { Text = EpisodeRename.Label(fm), Selected = st.RenameFormat == fm, Click = () => { st.RenameFormat = fm; Applied(); } }).ToList());
                     return true;
                 case "noaskreset": Anime?.Folders?.ClearNoAsk(); Applied(false); return true;
+                case "animetitle": OpenPicker(key, TitlePage()); return true;
+                case "seasonfolders": OpenSeasonFolders(); return true;
                 case "renamefolder": { var folder = PickFolder(); if (folder != null) OpenAnimePicker(folder, PickerMode.Rename); return true; }
                 case "fm:add": { var folder = PickFolder(); if (folder != null) OpenAnimePicker(folder, PickerMode.Pick); return true; }
             }
@@ -109,6 +119,13 @@ namespace Blend
             }
             return false;
         }
+
+        public List<PopupItem> TitlePage() => new[] { ("english", "English"), ("romaji", "Romaji") }.Select(t => new PopupItem
+        {
+            Text = t.Item2,
+            Selected = (st.AnimeTitle == "romaji" ? "romaji" : "english") == t.Item1,
+            Click = () => { st.AnimeTitle = t.Item1; AniSkipService.TitleLanguage = t.Item1; Applied(); },
+        }).ToList();
 
         string PickFolder()
         {
@@ -157,6 +174,22 @@ namespace Blend
                 }
                 if (IsDisposed || Disposing) return;
                 if (f.Choice != PickerChoice.None) AnimeChanged?.Invoke();
+                Applied(false);
+            }
+        }
+
+        // ---------------------------------------------------------------- season folders
+        public Action<SeasonFoldersForm> SeasonFoldersShownForTest { get; set; }
+
+        void OpenSeasonFolders()
+        {
+            if (Anime == null) return;
+            using (var f = new SeasonFoldersForm(s, st, Anime, Trackers?.Get("mal") as MalTracker) { TopMost = TopMost })
+            {
+                if (SeasonFoldersShownForTest != null) { SeasonFoldersShownForTest(f); return; }
+                f.ShowDialog(this);
+                if (IsDisposed || Disposing || !f.Changed) return;
+                AnimeChanged?.Invoke();          // the playing file may now have an anime
                 Applied(false);
             }
         }

@@ -34,7 +34,8 @@ namespace Blend
         public string Type;
         public int? Episodes;
 
-        public string Name => !string.IsNullOrWhiteSpace(TitleEnglish) ? TitleEnglish : !string.IsNullOrWhiteSpace(Title) ? Title : TitleJapanese ?? "";
+        // the title shown to the user, in the language chosen in Settings (matching never uses this)
+        public string Name => AniSkipService.DisplayTitle(this, AniSkipService.TitleLanguage);
         // the picker's line: title, year, type, episode count
         public string Detail => string.Join(" · ", new[] { Year?.ToString(CultureInfo.InvariantCulture), Type?.Replace('_', ' '), Episodes.HasValue ? Episodes + " eps" : null }.Where(x => !string.IsNullOrEmpty(x)));
     }
@@ -197,6 +198,17 @@ namespace Blend
             "query ($s: String) { Page(perPage: 10) { media(search: $s, type: ANIME, sort: SEARCH_MATCH) { " + AniListFields + " } } }";
         const string AniListByMal =
             "query ($m: Int) { Page(perPage: 1) { media(idMal: $m, type: ANIME) { " + AniListFields + " } } }";
+
+        // Settings > Anime > Title language, kept here so every place that shows an anime's name agrees
+        public static string TitleLanguage = "english";
+
+        // english: English, else romaji, else native.  romaji: romaji, else English, else native.
+        public static string DisplayTitle(JikanCandidate a, string lang)
+        {
+            if (a == null) return "";
+            string first = lang == "romaji" ? a.Title : a.TitleEnglish, second = lang == "romaji" ? a.TitleEnglish : a.Title;
+            return !string.IsNullOrWhiteSpace(first) ? first : !string.IsNullOrWhiteSpace(second) ? second : a.TitleJapanese ?? "";
+        }
 
         readonly string cachePath;
         readonly ConcurrentDictionary<string, int?> memCache = new ConcurrentDictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
@@ -447,31 +459,60 @@ namespace Blend
             if (media == null) return list;
             foreach (var item in media)
             {
-                var o = item as Dictionary<string, object>;
-                if (o == null) continue;
-                int id = (int)Math.Round(MiniJson.Num(o, "idMal"));
-                int alId = (int)Math.Round(MiniJson.Num(o, "id"));
-                if (id <= 0 && alId <= 0) continue;
-                var titleObj = MiniJson.Obj(o, "title");
-                int eps = (int)Math.Round(MiniJson.Num(o, "episodes"));
-                int year = (int)Math.Round(MiniJson.Num(o, "seasonYear"));
-                var cand = new JikanCandidate
+                var cand = FromAniListMedia(item as Dictionary<string, object>);
+                if (cand != null) list.Add(cand);
+            }
+            return list;
+        }
+
+        // one AniList media object; null when it has neither id
+        public static JikanCandidate FromAniListMedia(Dictionary<string, object> o)
+        {
+            if (o == null) return null;
+            int id = (int)Math.Round(MiniJson.Num(o, "idMal"));
+            int alId = (int)Math.Round(MiniJson.Num(o, "id"));
+            if (id <= 0 && alId <= 0) return null;
+            var titleObj = MiniJson.Obj(o, "title");
+            int eps = (int)Math.Round(MiniJson.Num(o, "episodes"));
+            int year = (int)Math.Round(MiniJson.Num(o, "seasonYear"));
+            var cand = new JikanCandidate
+            {
+                AniListId = alId,
+                Year = year > 0 ? (int?)year : null,
+                CoverUrl = MiniJson.Str(MiniJson.Obj(o, "coverImage"), "extraLarge") ?? MiniJson.Str(MiniJson.Obj(o, "coverImage"), "large"),   // the tall poster at full size (460 wide), sent unchanged
+                MalId = id,
+                Title = MiniJson.Str(titleObj, "romaji"),
+                TitleEnglish = MiniJson.Str(titleObj, "english"),
+                TitleJapanese = MiniJson.Str(titleObj, "native"),
+                Type = MiniJson.Str(o, "format"),
+                Episodes = eps > 0 ? (int?)eps : null,
+            };
+            var syns = MiniJson.Arr(o, "synonyms");
+            if (syns != null)
+                foreach (var sy in syns)
+                    if (sy is string st && !string.IsNullOrWhiteSpace(st)) cand.Synonyms.Add(st);
+            return cand;
+        }
+
+        // a user's Watching list (AniList MediaListCollection): the shows still airing, once each
+        public static List<JikanCandidate> ParseAiringList(string json)
+        {
+            var list = new List<JikanCandidate>();
+            var seen = new HashSet<int>();
+            var root = MiniJson.Parse(json) as Dictionary<string, object>;
+            var lists = MiniJson.Arr(MiniJson.Obj(MiniJson.Obj(root, "data"), "MediaListCollection"), "lists");
+            if (lists == null) return list;
+            foreach (var l in lists)
+            {
+                var entries = MiniJson.Arr(l as Dictionary<string, object>, "entries");
+                if (entries == null) continue;
+                foreach (var e in entries)
                 {
-                    AniListId = alId,
-                    Year = year > 0 ? (int?)year : null,
-                    CoverUrl = MiniJson.Str(MiniJson.Obj(o, "coverImage"), "extraLarge") ?? MiniJson.Str(MiniJson.Obj(o, "coverImage"), "large"),   // the tall poster at full size (460 wide), sent unchanged
-                    MalId = id,
-                    Title = MiniJson.Str(titleObj, "romaji"),
-                    TitleEnglish = MiniJson.Str(titleObj, "english"),
-                    TitleJapanese = MiniJson.Str(titleObj, "native"),
-                    Type = MiniJson.Str(o, "format"),
-                    Episodes = eps > 0 ? (int?)eps : null,
-                };
-                var syns = MiniJson.Arr(o, "synonyms");
-                if (syns != null)
-                    foreach (var sy in syns)
-                        if (sy is string st && !string.IsNullOrWhiteSpace(st)) cand.Synonyms.Add(st);
-                list.Add(cand);
+                    var media = MiniJson.Obj(e as Dictionary<string, object>, "media");
+                    if (media == null || MiniJson.Str(media, "status") != "RELEASING") continue;
+                    var cand = FromAniListMedia(media);
+                    if (cand != null && cand.AniListId > 0 && seen.Add(cand.AniListId)) list.Add(cand);
+                }
             }
             return list;
         }
@@ -861,6 +902,41 @@ namespace Blend
                 return json == null ? null : ParseAniListResults(json);
             }
             catch { return null; }
+        }
+
+        // Season Folders: a user's Watching list (public lists only), shows still airing. null: AniList didn't answer or the list isn't readable
+        public async Task<List<JikanCandidate>> AiringWatchingAsync(string user, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(user)) return null;
+            string q = "query ($u: String) { MediaListCollection(userName: $u, type: ANIME, status_in: [CURRENT, REPEATING]) { lists { entries { media { " + AniListFields + " status } } } } }";
+            string body = "{\"query\":\"" + JsonEscape(q) + "\",\"variables\":{\"u\":\"" + JsonEscape(user.Trim()) + "\"}}";
+            try
+            {
+                string json = await Task.Run(() => PostJson(AniListUrl, body, ct), ct).ConfigureAwait(false);
+                return json == null ? null : ParseAiringList(json);
+            }
+            catch { return null; }
+        }
+
+        // AniList's details (ids, titles, cover) for MAL ids, 50 at a time; a show AniList doesn't know is simply missing from the answer
+        public async Task<Dictionary<int, JikanCandidate>> ByMalIdsAsync(IEnumerable<int> malIds, CancellationToken ct)
+        {
+            var found = new Dictionary<int, JikanCandidate>();
+            var ids = (malIds ?? new int[0]).Where(i => i > 0).Distinct().ToList();
+            for (int i = 0; i < ids.Count; i += 50)
+            {
+                string q = "query ($ids: [Int]) { Page(perPage: 50) { media(idMal_in: $ids, type: ANIME) { " + AniListFields + " } } }";
+                string body = "{\"query\":\"" + JsonEscape(q) + "\",\"variables\":{\"ids\":[" + string.Join(",", ids.Skip(i).Take(50).Select(x => x.ToString(CultureInfo.InvariantCulture))) + "]}}";
+                try
+                {
+                    string json = await Task.Run(() => PostJson(AniListUrl, body, ct), ct).ConfigureAwait(false);
+                    if (json == null) continue;
+                    foreach (var c in ParseAniListResults(json))
+                        if (c.MalId > 0) found[c.MalId] = c;
+                }
+                catch { }
+            }
+            return found;
         }
 
         // A hand-picked anime for a folder: it wins from now on, and replaces the cached title match of the files it covers.

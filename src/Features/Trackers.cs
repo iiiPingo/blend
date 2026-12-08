@@ -156,10 +156,12 @@ namespace Blend
         internal string SendApi(string method, string url, string body = null, string contentType = null, bool auth = true, string token = null) =>
             Send(method, url, body, contentType, auth, token);
 
-        protected string Send(string method, string url, string body, string contentType, bool auth = true, string token = null)
+        // malClientId: read-only requests with no sign-in (a public list) identify the app by its Client ID header instead.
+        // The test seam sees it as "X-MAL-CLIENT-ID <id>" in place of the bearer token.
+        protected string Send(string method, string url, string body, string contentType, bool auth = true, string token = null, string malClientId = null)
         {
             string bearer = token ?? (auth ? Vault?.Get(Site)?.Access : null);
-            if (Http != null) return Http(method, url, body, bearer) ?? throw new TrackerOffline(Name + " didn't answer");
+            if (Http != null) return Http(method, url, body, bearer ?? (malClientId != null ? "X-MAL-CLIENT-ID " + malClientId : null)) ?? throw new TrackerOffline(Name + " didn't answer");
             try
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
@@ -169,6 +171,7 @@ namespace Blend
                 req.Accept = "application/json";
                 req.Timeout = req.ReadWriteTimeout = 8000;
                 if (bearer != null) req.Headers["Authorization"] = "Bearer " + bearer;
+                else if (malClientId != null) req.Headers["X-MAL-CLIENT-ID"] = malClientId;
                 if (body != null)
                 {
                     byte[] bytes = Encoding.UTF8.GetBytes(body);
@@ -392,6 +395,55 @@ namespace Blend
         }, ct);
 
         public override Task RemoveAsync(int mediaId, ListEntry added, CancellationToken ct) => Task.Run(() => { Fresh(); Send("DELETE", Api + mediaId + "/my_list_status", null, null); }, ct);
+
+        // Season Folders: the Watching list, only shows still airing. Signed in: your own list (@me, Bearer).
+        // Not signed in: a public list by user name, with the Client ID. Follows every page.
+        public Task<List<JikanCandidate>> WatchingAiringAsync(string user, CancellationToken ct) => Task.Run(() =>
+        {
+            bool signedIn = Connected;
+            if (!signedIn && string.IsNullOrWhiteSpace(user)) throw new InvalidOperationException("Enter your MAL user name");
+            if (!signedIn && string.IsNullOrWhiteSpace(ClientId)) throw new InvalidOperationException("Enter your MAL Client ID");
+            if (signedIn) Fresh();
+            string url = "https://api.myanimelist.net/v2/users/" + (signedIn ? "@me" : Uri.EscapeDataString(user.Trim())) +
+                "/animelist?status=watching&limit=1000&fields=status,alternative_titles,num_episodes,media_type,start_season,main_picture";
+            var shows = new List<JikanCandidate>();
+            var seen = new HashSet<int>();
+            for (int page = 0; !string.IsNullOrEmpty(url) && page < 20; page++)
+            {
+                string json;
+                try { json = signedIn ? Send("GET", url, null, null) : Send("GET", url, null, null, false, null, ClientId.Trim()); }
+                catch (InvalidOperationException ex) when (!(ex is TrackerAuthExpired) && !(ex is TrackerRateLimited))
+                {
+                    throw new InvalidOperationException("MAL refused the request. Check the Client ID, and that the list is public.");
+                }
+                var root = MiniJson.Parse(json) as Dictionary<string, object>;
+                var data = MiniJson.Arr(root, "data");
+                if (data != null)
+                    foreach (var item in data)
+                    {
+                        var node = MiniJson.Obj(item as Dictionary<string, object>, "node");
+                        if (node == null || MiniJson.Str(node, "status") != "currently_airing") continue;
+                        int id = (int)MiniJson.Num(node, "id");
+                        if (id <= 0 || !seen.Add(id)) continue;
+                        var alt = MiniJson.Obj(node, "alternative_titles");
+                        int eps = (int)MiniJson.Num(node, "num_episodes"), year = (int)MiniJson.Num(MiniJson.Obj(node, "start_season"), "year");
+                        string en = MiniJson.Str(alt, "en"), ja = MiniJson.Str(alt, "ja");
+                        shows.Add(new JikanCandidate
+                        {
+                            MalId = id,
+                            Title = MiniJson.Str(node, "title"),
+                            TitleEnglish = string.IsNullOrWhiteSpace(en) ? null : en,
+                            TitleJapanese = string.IsNullOrWhiteSpace(ja) ? null : ja,
+                            Episodes = eps > 0 ? (int?)eps : null,
+                            Year = year > 0 ? (int?)year : null,
+                            Type = (MiniJson.Str(node, "media_type") ?? "").ToUpperInvariant(),
+                            CoverUrl = MiniJson.Str(MiniJson.Obj(node, "main_picture"), "large"),
+                        });
+                    }
+                url = MiniJson.Str(MiniJson.Obj(root, "paging"), "next");
+            }
+            return shows;
+        }, ct);
     }
 
     // one site's change, kept so the toast's Undo can put it back

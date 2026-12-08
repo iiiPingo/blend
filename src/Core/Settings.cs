@@ -63,6 +63,7 @@ namespace Blend
         public bool DiscordEpisodeTitle;                 // discordeptitle=1: show episode title line (looked up on MyAnimeList via Jikan)
         public string DiscordLink = "none";              // discordlink=mal|anilist|none (default none: never look up titles online automatically)
         public bool DiscordPoster;                       // discordposter=1: the anime's AniList cover as the Discord picture (sends the title to AniList)
+        public string AnimeTitle = "english";            // animetitle=english|romaji: which title Blend shows for an anime (never changes matching)
         public string TrackWhen = "percent";             // trackwhen=percent|outro|end|manual
         public int TrackPercent = 80;                    // trackpercent: 50..100
         public int TrackMinMinutes = 3;                  // trackminutes: minutes actually played before an episode counts
@@ -340,6 +341,7 @@ namespace Blend
                         case "taskbarbuttons": s.TaskbarButtons = v != "0"; break;
                         case "taskbarprogress": s.ShowTaskbarProgress = v != "0"; break;
                         case "discordposter": s.DiscordPoster = v == "1"; break;
+                        case "animetitle": s.AnimeTitle = v.Equals("romaji", StringComparison.OrdinalIgnoreCase) ? "romaji" : "english"; break;
                         case "discordeptitle": s.DiscordEpisodeTitle = v == "1"; break;
                         case "discordlink": s.DiscordLink = v == "mal" || v == "anilist" || v == "none" ? v : "none"; break;
                         case "trackwhen": s.TrackWhen = v.ToLowerInvariant(); break;
@@ -581,6 +583,7 @@ namespace Blend
                 ["taskbarbuttons"] = Flag(TaskbarButtons),
                 ["taskbarprogress"] = Flag(ShowTaskbarProgress),
                 ["discordposter"] = Flag(DiscordPoster),
+                ["animetitle"] = AnimeTitle == "romaji" ? "romaji" : "english",
                 ["discordeptitle"] = Flag(DiscordEpisodeTitle),
                 ["trackwhen"] = TrackWhen,
                 ["trackpercent"] = TrackPercent.ToString(CultureInfo.InvariantCulture),
@@ -672,7 +675,7 @@ namespace Blend
             "theme", "accent", "smoothui", "autocheckupdates", "lastupdatecheck", "window", "volume", "muted", "anime4k", "blackbars", "registered", "autoregister",
             "keepontop", "mini", "miniwindow", "pinstay", "screensharebar", "hold2x", "barhide", "showskip", "showanime4k", "showanime4konbar", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "showrecent", "showrecentthumbs", "chapterticks", "seekpreview", "newwindow",
-            "scrollstep", "seekshort", "seeklong", "zoomstep", "rememberzoomsession", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "taskbarprogress", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink",
+            "scrollstep", "seekshort", "seeklong", "zoomstep", "rememberzoomsession", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "taskbarprogress", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink", "animetitle",
             "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
             "smoothmotion", "dialogueboost", "nightmode", "eqpreset", "eqbands", "audiochannels", "audiobalance", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "keeporiginalonsave", "originalsvaultmaxgb", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "libraryfolders", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",

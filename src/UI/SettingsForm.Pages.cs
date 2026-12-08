@@ -642,6 +642,8 @@ namespace Blend
             ["trackpercent"] = "tracker sync mal anilist percent",
             ["trackminutes"] = "tracker sync mal anilist minutes",
             ["trackwatching"] = "tracker sync mal anilist watching status",
+            ["seasonfolders"] = "season folders airing watching list anilist mal myanimelist make create library anime",
+            ["animetitle"] = "anime title language romaji english name japanese",
             ["renameformat"] = "rename episode bulk format anime",
             ["renamepad"] = "rename episode digits padding anime",
             ["renamefolder"] = "rename episode bulk folder undo anime",

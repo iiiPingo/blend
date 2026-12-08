@@ -821,6 +821,7 @@ namespace Blend
         void ApplySettings()
         {
             Motion.SmoothUi = st.SmoothUi;
+            AniSkipService.TitleLanguage = st.AnimeTitle;
             if (Look != appliedLook)
             {
                 appliedLook = Look;

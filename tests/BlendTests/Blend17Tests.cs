@@ -25,6 +25,231 @@ namespace Blend
 
         static string Names(UpNextQueue q) => string.Join(",", q.Items.Select(i => Path.GetFileName(Path.GetDirectoryName(i.Path)) + "\\" + Path.GetFileName(i.Path)));
 
+        // AniList: a Watching list with one finished show, one show listed twice, one with no English title
+        const string AiringJson = @"{""data"":{""MediaListCollection"":{""lists"":[
+            {""entries"":[
+              {""media"":{""id"":1,""idMal"":10,""status"":""RELEASING"",""format"":""TV"",""episodes"":12,""seasonYear"":2026,""title"":{""romaji"":""Sousou no Frieren"",""english"":""Frieren: Beyond Journey's End"",""native"":""x""},""coverImage"":{""large"":""http://img.example.test/c1.jpg""}}},
+              {""media"":{""id"":2,""idMal"":20,""status"":""FINISHED"",""title"":{""romaji"":""Done"",""english"":""Done""}}}]},
+            {""entries"":[
+              {""media"":{""id"":1,""idMal"":10,""status"":""RELEASING"",""title"":{""romaji"":""Sousou no Frieren"",""english"":""Frieren: Beyond Journey's End""}}},
+              {""media"":{""id"":3,""idMal"":null,""status"":""RELEASING"",""title"":{""romaji"":""Only Romaji"",""english"":null}}}]}]}}}";
+
+        static JikanCandidate Show(int al, int mal, string romaji, string english) =>
+            new JikanCandidate { AniListId = al, MalId = mal, Title = romaji, TitleEnglish = english, Year = 2026, Type = "TV", Episodes = 12 };
+
+        static void Blend17Anime_()
+        {
+            // the Title language setting
+            string f = Path.Combine(sandbox, "animetitle.ini");
+            var a = new Settings();
+            Eq("english", a.AnimeTitle, "Title language starts as English");
+            a.Save(f);
+            Ok(File.ReadAllText(f).Contains("animetitle=english"), "the setting is written");
+            a.AnimeTitle = "romaji"; a.Save(f);
+            Eq("romaji", Settings.Load(f).AnimeTitle, "Romaji is saved and read back");
+            File.WriteAllText(f, "animetitle=klingon\r\n");
+            Eq("english", Settings.Load(f).AnimeTitle, "an unknown value reads as English");
+
+            // DisplayTitle: the chosen language, then the other, then native
+            var both = Show(1, 10, "Sousou no Frieren", "Frieren: Beyond Journey's End");
+            var romajiOnly = Show(2, 20, "Only Romaji", null);
+            var nativeOnly = new JikanCandidate { TitleJapanese = "\u8449" };
+            Eq("Frieren: Beyond Journey's End", AniSkipService.DisplayTitle(both, "english"), "English mode shows the English title");
+            Eq("Sousou no Frieren", AniSkipService.DisplayTitle(both, "romaji"), "Romaji mode shows the romaji title");
+            Eq("Only Romaji", AniSkipService.DisplayTitle(romajiOnly, "english"), "no English title falls back to romaji");
+            Eq("\u8449", AniSkipService.DisplayTitle(nativeOnly, "romaji"), "no other title falls back to the native one");
+            Eq("", AniSkipService.DisplayTitle(null, "english"), "no anime has no title");
+
+            string saved = AniSkipService.TitleLanguage;
+            try
+            {
+                AniSkipService.TitleLanguage = "english";
+                Eq("Frieren: Beyond Journey's End", both.Name, "an anime's Name follows the setting (English)");
+                var rpc = new DiscordRpc(connect: false);
+                rpc.SetEnabled(true);
+                rpc.Update(@"C:\a\[Grp] Sousou no Frieren - 03.mkv", null, true, false, 10, both);
+                Eq("Frieren: Beyond Journey's End", rpc.WantedForTest?.Title, "Discord shows the English title");
+                AniSkipService.TitleLanguage = "romaji";
+                Eq("Sousou no Frieren", both.Name, "an anime's Name follows the setting (Romaji)");
+                rpc.Update(@"C:\a\[Grp] Sousou no Frieren - 03.mkv", null, true, false, 10, both);
+                Eq("Sousou no Frieren", rpc.WantedForTest?.Title, "Discord shows the romaji title");
+                rpc.Update(@"C:\a\x.mkv", null, true, false, 10, romajiOnly);
+                Eq("Only Romaji", rpc.WantedForTest?.Title, "Discord falls back when a title is missing");
+
+                // finding the anime never depends on the language
+                var cands = new List<JikanCandidate> { both, Show(9, 90, "Another Show", "Another Show") };
+                AniSkipService.TitleLanguage = "english";
+                int? en = AniSkipService.PickBest("Sousou no Frieren", null, null, cands)?.MalId;
+                AniSkipService.TitleLanguage = "romaji";
+                int? ro = AniSkipService.PickBest("Sousou no Frieren", null, null, cands)?.MalId;
+                Ok(en == 10 && ro == 10, "matching gives the same anime in both modes");
+            }
+            finally { AniSkipService.TitleLanguage = saved; }
+
+            // folder names
+            Eq("Re Zero kara Hajimeru Isekai Seikatsu", SeasonFolders.CleanName("Re:Zero kara Hajimeru Isekai Seikatsu"), "a colon becomes a space");
+            Eq("What Is", SeasonFolders.CleanName("What?/Is..."), "bad characters and trailing dots go");
+            Eq("CON_", SeasonFolders.CleanName("CON"), "a reserved name gets an underscore");
+            Eq("", SeasonFolders.CleanName(" : "), "nothing left");
+
+            string lib = Path.Combine(sandbox, "sf-lib");
+            var clash = Show(3, 30, "Other", "Frieren Beyond Journey's End");
+            var made = SeasonFolders.Create(lib, new[] { both, romajiOnly, clash }, "english");
+            Eq("Frieren Beyond Journey's End|Only Romaji|Frieren Beyond Journey's End (3)", string.Join("|", made.Select(m => Path.GetFileName(m.Folder))), "English names, romaji when there is none, an id for a clash");
+            Ok(made.All(m => !m.Existed && Directory.Exists(m.Folder)), "every folder is made");
+            var again = SeasonFolders.Create(lib, new[] { both, romajiOnly, clash }, "english");
+            Ok(again.All(m => m.Existed), "a second run keeps what is there");
+            Eq(3, Directory.GetDirectories(lib).Length, "and makes nothing new");
+
+            // switching the language never makes a second folder for the same show
+            string lib2 = Path.Combine(sandbox, "sf-lib2");
+            var svc = new AniSkipService(null) { Folders = new AnimeFolderStore(Path.Combine(sandbox, "sf-folders.ini")) };
+            var m1 = SeasonFolders.Create(lib2, new[] { both }, "english", svc.Folders.All());
+            Eq(1, SeasonFolders.Map(svc, m1), "the folder is mapped to its anime");
+            var m2 = SeasonFolders.Create(lib2, new[] { both }, "romaji", svc.Folders.All());
+            Ok(m2[0].Existed && m2[0].Folder == m1[0].Folder, "Romaji mode reuses the English folder through its saved mapping");
+            Eq(1, Directory.GetDirectories(lib2).Length, "still one folder after switching language");
+            Eq(0, SeasonFolders.Map(svc, m2), "mapping again changes nothing (picked by hand stays)");
+
+            string lib3 = Path.Combine(sandbox, "sf-lib3");
+            SeasonFolders.Create(lib3, new[] { both }, "english");
+            var m3 = SeasonFolders.Create(lib3, new[] { both }, "romaji");
+            Ok(m3[0].Existed && Directory.GetDirectories(lib3).Length == 1, "with no mapping the other language's folder name is reused");
+
+            // a hand pick is never overwritten
+            string pickedDir = Path.Combine(sandbox, "sf-picked");
+            Directory.CreateDirectory(pickedDir);
+            svc.Override(pickedDir, Show(77, 770, "By Hand", "By Hand"));
+            int set = SeasonFolders.Map(svc, new[] { new MadeFolder { Show = both, Folder = pickedDir } });
+            Eq(0, set, "a folder picked by hand is skipped");
+            Eq(77, svc.Folders.Get(pickedDir).Anime.AniListId, "and keeps its anime");
+
+            // AniList: the Watching list
+            var list = AniSkipService.ParseAiringList(AiringJson);
+            Eq("1|3", string.Join("|", list.Select(c => c.AniListId)), "only airing shows, each once");
+            Eq(10, list[0].MalId, "ids and titles are read");
+            var live = new AniSkipService(null) { PostOverride = (u, b, c) => AiringJson };
+            Eq(2, live.AiringWatchingAsync("someone", CancellationToken.None).GetAwaiter().GetResult().Count, "AniList list through the service");
+            var offline = new AniSkipService(null) { PostOverride = (u, b, c) => null };
+            Eq(null, offline.AiringWatchingAsync("someone", CancellationToken.None).GetAwaiter().GetResult(), "AniList not answering is null, not an empty list");
+
+            // MAL ids to AniList details, 50 at a time
+            var bodies = new List<string>();
+            var byMal = new AniSkipService(null)
+            {
+                PostOverride = (u, b, c) =>
+                {
+                    bodies.Add(b);
+                    return "{\"data\":{\"Page\":{\"media\":[{\"id\":1,\"idMal\":10,\"title\":{\"romaji\":\"R\"}}]}}}";
+                },
+            };
+            var got = byMal.ByMalIdsAsync(Enumerable.Range(1, 120), CancellationToken.None).GetAwaiter().GetResult();
+            Eq(3, bodies.Count, "120 MAL ids go out in 3 requests");
+            Ok(bodies[0].Contains("[1,2,3") && bodies[2].Contains("120]"), "in order, 50 at a time");
+            Ok(got.ContainsKey(10) && got[10].AniListId == 1, "AniList's details come back by MAL id");
+
+            // MAL: a public list with the Client ID, paging, airing only
+            var calls = new List<string>();
+            var malPublic = new MalTracker
+            {
+                ClientId = "cid-123",
+                Http = (method, url, body, auth) =>
+                {
+                    calls.Add(url + " | " + auth);
+                    if (url.Contains("offset=1000"))
+                        return @"{""data"":[{""node"":{""id"":12,""title"":""Second"",""status"":""currently_airing""}}],""paging"":{}}";
+                    return @"{""data"":[
+                        {""node"":{""id"":10,""title"":""Sousou no Frieren"",""alternative_titles"":{""en"":""Frieren"",""ja"":""x""},""status"":""currently_airing"",""num_episodes"":12,""media_type"":""tv"",""start_season"":{""year"":2026},""main_picture"":{""large"":""http://img.example.test/m.jpg""}}},
+                        {""node"":{""id"":11,""title"":""Old"",""status"":""finished_airing""}}],
+                        ""paging"":{""next"":""https://api.myanimelist.net/v2/users/bob/animelist?offset=1000""}}";
+                },
+            };
+            var mal1 = malPublic.WatchingAiringAsync("bob", CancellationToken.None).GetAwaiter().GetResult();
+            Eq("10|12", string.Join("|", mal1.Select(c => c.MalId)), "MAL: airing shows only, across pages");
+            Ok(calls[0].Contains("/users/bob/animelist") && calls[0].EndsWith("X-MAL-CLIENT-ID cid-123"), "a public list is asked for by name with the Client ID");
+            Eq("Frieren", mal1[0].TitleEnglish, "MAL's English title is kept");
+            Eq("TV", mal1[0].Type, "and its type");
+
+            // MAL: signed in, it is your own list with the Bearer token
+            string vaultFile = Path.Combine(sandbox, "sf-vault.dat");
+            var vault = new TokenVault(vaultFile);
+            vault.Set("mal", new TrackerToken { Access = "tok-abc", Refresh = "r", ExpiresUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 86400L * 20 });
+            var calls2 = new List<string>();
+            var malMe = new MalTracker { Vault = vault, Http = (m, u, b, au) => { calls2.Add(u + " | " + au); return @"{""data"":[],""paging"":{}}"; } };
+            malMe.WatchingAiringAsync("ignored", CancellationToken.None).GetAwaiter().GetResult();
+            Ok(calls2[0].Contains("/users/@me/animelist") && calls2[0].EndsWith("| tok-abc"), "signed in: @me with the Bearer token, no user name");
+            bool threw = false;
+            try { new MalTracker { Http = (m, u, b, au) => "{}" }.WatchingAiringAsync("bob", CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { threw = true; }
+            Ok(threw, "no sign-in and no Client ID is a clear error, not a request");
+        }
+
+        static void Blend17AnimeWindow_()
+        {
+            string saved = AniSkipService.TitleLanguage;
+            try
+            {
+                // Settings > Anime has the new rows
+                var st = new Settings();
+                int changes = 0;
+                using (var sf = new SettingsForm(1f, st, () => false, on => { }, () => changes++))
+                {
+                    sf.Anime = new AniSkipService(null) { Folders = new AnimeFolderStore(Path.Combine(sandbox, "sf-set-folders.ini")) };
+                    sf.Press("nav:anime");
+                    Ok(sf.Hits.ContainsKey("seasonfolders") && sf.Hits.ContainsKey("animetitle"), "the Anime page has Season folders and Title language");
+                    SeasonFoldersForm shown = null;
+                    sf.SeasonFoldersShownForTest = dlg => shown = dlg;
+                    sf.Press("seasonfolders");
+                    Ok(shown != null, "the Make season folders button opens the window");
+                }
+                var picks = new Settings();
+                using (var sf = new SettingsForm(1f, picks, () => false, on => { }, () => changes++))
+                {
+                    sf.Anime = new AniSkipService(null);
+                    sf.Press("nav:anime");
+                    sf.TitlePage().First(i => i.Text == "Romaji").Click();
+                    Ok(picks.AnimeTitle == "romaji" && AniSkipService.TitleLanguage == "romaji", "picking Romaji changes the setting and the shown titles");
+                    sf.TitlePage().First(i => i.Text == "English").Click();
+                    Ok(picks.AnimeTitle == "english" && AniSkipService.TitleLanguage == "english", "and English changes them back");
+                }
+
+                // the Season folders window
+                string lib = Path.Combine(sandbox, "sf-form-lib");
+                var stf = new Settings { MalClientId = "saved-cid" };
+                var svc = new AniSkipService(null)
+                {
+                    Folders = new AnimeFolderStore(Path.Combine(sandbox, "sf-form-folders.ini")),
+                    PostOverride = (u, b, c) => AiringJson,
+                };
+                using (var f = new SeasonFoldersForm(1f, stf, svc, null) { StartPosition = System.Windows.Forms.FormStartPosition.Manual })
+                {
+                    f.Show();
+                    Pump(60);
+                    Ok(f.UserShownForTest && !f.ClientIdShownForTest, "AniList asks for a user name only");
+                    f.SiteForTest = 1;
+                    Ok(f.ClientIdShownForTest && f.ClientIdForTest == "saved-cid", "MAL asks for the Client ID, filled from Settings");
+                    f.SiteForTest = 0;
+                    f.UserForTest = "someone";
+                    f.LibraryForTest = lib;
+                    f.GetListAsync().GetAwaiter().GetResult();
+                    Pump(40);
+                    Eq(2, f.ShowsForTest.Count, "Get my list shows the airing shows");
+                    Ok(f.CreateEnabledForTest, "Create is on once something is ticked");
+                    f.TickForTest(1, false);
+                    f.Create();
+                    Eq(1, Directory.GetDirectories(lib).Length, "only the ticked show gets a folder");
+                    Eq("made", f.NoteForTest(0), "the row says it was made");
+                    Ok(f.Changed, "the window reports a change");
+                    Ok(svc.Folders.Get(Directory.GetDirectories(lib)[0])?.Anime?.AniListId == 1, "and Blend knows which anime it is");
+                    f.Create();
+                    Eq("already there", f.NoteForTest(0), "a second Create keeps the folder");
+                    f.UserForTest = "";
+                    f.SiteForTest = 0;
+                }
+            }
+            finally { AniSkipService.TitleLanguage = saved; }
+        }
+
         static void Blend17Season_()
         {
             string show = MakeSeasonTree("season-a");

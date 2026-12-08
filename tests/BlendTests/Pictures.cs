@@ -316,6 +316,14 @@ namespace Blend
             guideMalEnd.ScrollTo(1000);
             Snap(guideMalEnd, dir, t + "-connect-mal-guide-end.png");
 
+            var seasonEmpty = new SeasonFoldersForm(Dpi, new Settings(), new AniSkipService(null), mal) { ShowInTaskbar = false, Opacity = 0 };
+            Snap(seasonEmpty, dir, t + "-season-folders.png");
+            var seasonFull = new SeasonFoldersForm(Dpi, new Settings(), new AniSkipService(null), mal) { ShowInTaskbar = false, Opacity = 0 };
+            seasonFull.UserForTest = "someone";
+            seasonFull.SetShowsForTest(AniSkipService.ParseAiringList(AiringJson).Concat(new[] { Show(5, 50, "Kimi no Na wa", "Your Name") }));
+            seasonFull.TickForTest(1, false);
+            Snap(seasonFull, dir, t + "-season-folders-list.png");
+
             var discordDlg = new DiscordSetupForm(Dpi, "") { ShowInTaskbar = false, Opacity = 0 };
             Snap(discordDlg, dir, t + "-discord-setup.png");
 
