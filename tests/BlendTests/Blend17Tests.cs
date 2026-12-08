@@ -350,6 +350,14 @@ namespace Blend
             File.WriteAllText(src, "{\"id\":\"x\"}");
             Ok(SourceStore.Import(into, src) != null && Directory.GetFiles(into).Length == 1, "a bad file is refused and nothing is copied");
 
+            // the template in docs\sources stays a valid source (found from the repo, skipped when run from elsewhere)
+            string tpl = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..\..\..\docs\sources\example-source.json"));
+            if (File.Exists(tpl))
+            {
+                var t = SourceStore.Parse(File.ReadAllText(tpl), out string terr);
+                Ok(t != null && t.Id == "example" && t.Search.Item != null && t.Episodes.Selector != null && t.ServerSteps.Count == 1, "the template source parses (" + terr + ")");
+            }
+
             // settings: the language filter
             string f = Path.Combine(sandbox, "sourcelang.ini");
             var st = new Settings();
