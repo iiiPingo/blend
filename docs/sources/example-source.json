@@ -11,6 +11,7 @@
 
   "search": {
     "url": "https://example.test/search?q={query}",
+    "browseUrl": "https://example.test/popular",
     "item": "div.result",
     "title": "h3.romaji",
     "titleEnglish": "h3.english",

@@ -46,6 +46,7 @@ namespace Blend
         public List<Dictionary<string, string>> Rows = new List<Dictionary<string, string>>();
         public string Next;                                                   // the next page's address, when the page has one
         public Dictionary<string, string> Page = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // values read once off the page
+        public string Diagnostic;                                             // where the browser ended up, the page title and how many items matched
     }
 
     class SourceException : Exception { public SourceException(string m) : base(m) { } }
@@ -69,20 +70,37 @@ namespace Blend
         public const int MaxResults = 60, MaxPages = 30;
         readonly Func<ISourceFetcher> fetcher;
 
+        // why the last search or episode list came back empty (null when it had something): for the line under "No results"
+        public string LastDiagnostic { get; private set; }
+
         public SourceClient(Func<ISourceFetcher> fetcher) { this.fetcher = fetcher; }
 
         public async Task<List<SourceAnime>> SearchAsync(SourceDef d, string query, CancellationToken ct)
         {
             query = (query ?? "").Trim();
             if (query.Length == 0) return new List<SourceAnime>();
-            string url = d.Search.Url.Replace("{query}", Uri.EscapeDataString(query));
+            return await ReadResultsAsync(d, d.Search.Url.Replace("{query}", Uri.EscapeDataString(query)), ct);
+        }
+
+        // the source's default grid (search.browseUrl), shown when the search box is empty; empty when the source has none
+        public async Task<List<SourceAnime>> BrowseAsync(SourceDef d, CancellationToken ct) =>
+            d.Search.BrowseUrl == null ? new List<SourceAnime>() : await ReadResultsAsync(d, d.Search.BrowseUrl, ct);
+
+        // the same selectors read a search page and a browse page
+        async Task<List<SourceAnime>> ReadResultsAsync(SourceDef d, string url, CancellationToken ct)
+        {
+            LastDiagnostic = null;
             var f = fetcher();
             var found = new List<SourceAnime>();
+            string diag;
             if (d.Search.JsonPath != null)
             {
-                var items = JsonPathGet(MiniJson.Parse(await f.GetTextAsync(url, d, ct)), d.Search.JsonPath) as List<object>;
+                var root = MiniJson.Parse(await f.GetTextAsync(url, d, ct));
+                var items = JsonPathGet(root, d.Search.JsonPath) as List<object>;
                 foreach (var it in items ?? new List<object>())
                     Add(found, d, JsonText(it, d.Search.Title), JsonText(it, d.Search.TitleEnglish), JsonText(it, d.Search.Poster), JsonText(it, d.Search.Link), JsonText(it, d.Search.MalId));
+                diag = "url=" + url + " | matches=" + (items?.Count ?? 0).ToString(CultureInfo.InvariantCulture)
+                    + (!(root is Dictionary<string, object> || root is List<object>) ? " | error=the answer is not JSON" : items == null ? " | error=no list at \"" + d.Search.JsonPath + "\"" : "");
             }
             else
             {
@@ -93,7 +111,9 @@ namespace Blend
                 var page = await f.ReadRowsAsync(url, d, d.Search.Item, fields, null, null, ct);
                 foreach (var r in page.Rows)
                     Add(found, d, Get(r, "title"), Get(r, "titleEnglish"), Get(r, "poster"), Get(r, "link"), Get(r, "malId"));
+                diag = page.Diagnostic ?? "url=" + url + " | matches=" + page.Rows.Count.ToString(CultureInfo.InvariantCulture);
             }
+            if (found.Count == 0) LastDiagnostic = diag;
             return found;
         }
 

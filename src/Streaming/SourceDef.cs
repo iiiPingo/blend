@@ -12,6 +12,7 @@ namespace Blend
     sealed class SourceSearchDef
     {
         public string Url;               // with {query}
+        public string BrowseUrl;         // optional: a page read with the same selectors, shown while the search box is empty
         public string Item, JsonPath;    // one of them
         public string Title, TitleEnglish, Poster, Link, MalId;
     }
@@ -130,6 +131,12 @@ namespace Blend
                 Link = Clean(MiniJson.Str(s, "link")), MalId = Clean(MiniJson.Str(s, "malId")),
             };
             if (!d.Search.Url.Contains("{query}") || !IsHttp(d.Search.Url.Replace("{query}", "x"))) { error = "\"search.url\" must be a web address with {query} in it"; return null; }
+            string browse = (MiniJson.Str(s, "browseUrl") ?? "").Trim();
+            if (browse.Length > 0)
+            {
+                if (!SourceStore.IsHttp(browse)) { error = "\"search.browseUrl\" must be a web address (http or https)"; return null; }
+                d.Search.BrowseUrl = browse;
+            }
             if (d.Search.Item == null == (d.Search.JsonPath == null)) { error = "\"search\" needs exactly one of \"item\" or \"jsonPath\""; return null; }
             if (d.Search.Title == null || d.Search.Link == null) { error = "\"search\" needs \"title\" and \"link\""; return null; }
 

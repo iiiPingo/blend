@@ -536,6 +536,7 @@ namespace Blend
                 };
                 sourcesPanel = new SourcesPanel(s, f.st, () => f.SourceClientFactory?.Invoke() ?? throw new SourceException("Sources aren't available here.")) { Visible = false };
                 sourcesPanel.Notice = msg => f.SourceNotice?.Invoke(msg);
+                sourcesPanel.MyList = () => listRaw;
                 sourcesPanel.Play += p =>
                 {
                     f.SourcePlaySelected?.Invoke(p);
@@ -2443,7 +2444,7 @@ namespace Blend
                     magnetBox.Visible = false;
                     listArea = Rectangle.Empty;
                     contentHeight = 0;
-                    var panelRect = new Rectangle(0, contentTop - S(4), Width, Math.Max(S(100), Height - contentTop + S(4)));
+                    var panelRect = new Rectangle(0, contentTop, Width, Math.Max(S(100), Height - contentTop));      // starts where My List's search bar does
                     if (sourcesPanel.Bounds != panelRect) sourcesPanel.Bounds = panelRect;
                     if (!sourcesPanel.Visible) { sourcesPanel.Visible = true; sourcesPanel.Activate(); }
                 }
@@ -2599,14 +2600,12 @@ namespace Blend
                     listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
 
                     // Responsive 2:3 poster grid metrics (3 to 5 columns, ~4 at default width)
-                    posterGap = S(12);
-                    int availW = Math.Max(S(240), listArea.Width - S(12));
-                    int targetCardW = S(156);
-                    posterCols = Math.Max(3, Math.Min(5, (availW + posterGap) / Math.Max(1, targetCardW + posterGap)));
-                    posterCardW = Math.Max(S(100), (availW - (posterCols - 1) * posterGap) / posterCols);
-                    int innerW = Math.Max(S(70), posterCardW - S(12));
-                    posterImgH = (int)Math.Round(innerW * 1.5f);
-                    posterCardH = S(6) + posterImgH + S(7) + titleLineH * 2 + S(8);
+                    var grid = StreamUi.MeasureGrid(listArea.Width, s, titleLineH);
+                    posterGap = grid.Gap;
+                    posterCols = grid.Cols;
+                    posterCardW = grid.CardW;
+                    posterImgH = grid.ImgH;
+                    posterCardH = grid.CardH;
 
                     if (!string.IsNullOrEmpty(listError) && !listLoading)
                     {
@@ -2929,34 +2928,9 @@ namespace Blend
                 TextRenderer.DrawText(g, inlineToastText, fBold, r, fg, Ux.C);
             }
 
-            void DrawSearchBar(Graphics g, Rectangle r, TextBox box, string placeholder, string clearKey)
-            {
-                bool focused = box.Focused;
-                float focusT = TextInputs.FocusAmount(box);
-                var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
-                Surface.DrawRecessedField(g, r, S(9), s, 0f, focusT);
-
-                float ix = r.X + S(12), iy = r.Y + r.Height / 2f - S(6);
-                using (var pen = new Pen(Motion.Lerp(Theme.Sub, Theme.Accent, focusT), Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                {
-                    g.DrawEllipse(pen, ix, iy, S(9.5f), S(9.5f));
-                    g.DrawLine(pen, ix + S(8.2f), iy + S(8.2f), ix + S(12), iy + S(12));
-                }
-
-                if (string.IsNullOrEmpty(box.Text) && !focused)
-                    TextRenderer.DrawText(g, placeholder, fBody, new Rectangle(r.X + S(32), r.Y, r.Width - S(42), r.Height), Theme.Dim, SingleClipL);
-
-                if (!string.IsNullOrEmpty(box.Text))
-                {
-                    if (hoverKey == clearKey) Theme.Fill(g, clearRect, Theme.CardHi, clearRect.Height / 2f);
-                    float cx = clearRect.X + clearRect.Width / 2f, cy = clearRect.Y + clearRect.Height / 2f, rad = S(3.8f);
-                    using (var pen = new Pen(hoverKey == clearKey ? Theme.Text : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    {
-                        g.DrawLine(pen, cx - rad, cy - rad, cx + rad, cy + rad);
-                        g.DrawLine(pen, cx + rad, cy - rad, cx - rad, cy + rad);
-                    }
-                }
-            }
+            // shared with the Sources tab (StreamUi), so both draw the same search bar
+            void DrawSearchBar(Graphics g, Rectangle r, TextBox box, string placeholder, string clearKey) =>
+                StreamUi.DrawSearchBar(g, s, r, box, placeholder, fBody, clearRect, hoverKey == clearKey);
 
             void DrawDropPill(Graphics g, Rectangle r, string text, bool hover, bool activeTint)
             {
@@ -2970,12 +2944,8 @@ namespace Blend
                     Theme.Glyph(g, "", fGlyph, new Rectangle(r.Right - S(20), r.Y, S(16), r.Height), activeTint ? Theme.Accent : Theme.Sub);
             }
 
-            void DrawFilterPill(Graphics g, Rectangle r, string text, bool active, bool hover)
-            {
-                if (active) Theme.Fill(g, r, Theme.Accent, S(6));
-                else if (hover) Theme.Fill(g, r, Theme.CardHi, S(6));
-                TextRenderer.DrawText(g, text, fSmall, r, active ? Theme.Ink : Theme.Sub, Ux.C);
-            }
+            void DrawFilterPill(Graphics g, Rectangle r, string text, bool active, bool hover) =>
+                StreamUi.DrawFilterPill(g, s, r, text, active, hover, fSmall);
 
             void DrawBackPill(Graphics g, Rectangle r, bool hover, bool pressed)
             {
@@ -3205,17 +3175,7 @@ namespace Blend
                     if (!hits.TryGetValue(key, out var pr)) continue;
                     int cnt = listCounts != null && listCounts.TryGetValue(stVal, out int c) ? c : 0;
                     string lbl = TrackerListClient.StatusLabel(stVal) + " " + cnt.ToString(CultureInfo.InvariantCulture);
-                    bool active = listStatus == stVal;
-                    bool hover = hoverKey == key;
-                    if (active)
-                        Theme.FillAccent(g, pr, S(7), hover ? 1f : 0f, 0f, topHighlight: true);
-                    else
-                    {
-                        Theme.Fill(g, pr, hover ? Theme.CardHover : Theme.Card, S(7));
-                        Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1),
-                            Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(7), Math.Max(1, s));
-                    }
-                    TextRenderer.DrawText(g, lbl, fSmall, pr, active ? Theme.Ink : Theme.Sub, Ux.C);
+                    StreamUi.DrawStatusPill(g, s, pr, lbl, listStatus == stVal, hoverKey == key, fSmall);
                 }
 
                 // Optional MAL / AniList switcher
@@ -3276,73 +3236,11 @@ namespace Blend
 
             void DrawPosterCard(Graphics g, TrackerListEntry entry, Rectangle r, bool hover, bool pressed)
             {
-                int lift = hover && !pressed ? S(2) : 0;
-                var dr = new Rectangle(r.X, r.Y - lift, r.Width, r.Height);
-                Surface.DrawElevatedCard(g, dr, S(10), s, hover ? 1f : 0f, pressed ? 1f : 0f);
-
-                var pr = new Rectangle(dr.X + S(6), dr.Y + S(6), Math.Max(S(20), dr.Width - S(12)), posterImgH);
                 string posterKey = !string.IsNullOrWhiteSpace(entry.PosterUrl) ? entry.PosterUrl : entry.PosterFallbackUrl;
-                var bmp = f.trackerList?.GetCachedPoster(posterKey);
-
-                var state = g.Save();
-                using (var clipPath = Theme.Round(pr, S(7)))
-                {
-                    g.SetClip(clipPath, CombineMode.Intersect);
-                    if (bmp != null)
-                    {
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(bmp, pr);
-                    }
-                    else
-                    {
-                        g.FillRectangle(Theme.Brush(Theme.CardSoft), pr);
-                        string abbr = entry.DisplayTitle.Length >= 2 ? entry.DisplayTitle.Substring(0, 2).ToUpperInvariant() : "AN";
-                        TextRenderer.DrawText(g, abbr, fHeading, pr, Theme.Dim, Ux.C);
-                    }
-
-                    // Slim accent progress bar along bottom edge of poster
-                    if (entry.TotalEpisodes > 0 && entry.WatchedEpisodes > 0)
-                    {
-                        int barH = Math.Max(S(3), 3);
-                        var trackR = new Rectangle(pr.X, pr.Bottom - barH, pr.Width, barH);
-                        g.FillRectangle(Theme.Brush(Color.FromArgb(160, 0, 0, 0)), trackR);
-                        float frac = Math.Max(0f, Math.Min(1f, (float)entry.WatchedEpisodes / entry.TotalEpisodes));
-                        int fillW = Math.Max(barH, (int)Math.Round(pr.Width * frac));
-                        g.FillRectangle(Theme.Brush(Theme.Accent), new Rectangle(pr.X, pr.Bottom - barH, fillW, barH));
-                    }
-                }
-                g.Restore(state);
-
-                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1),
-                    hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Color.FromArgb(40, 255, 255, 255)), S(7), Math.Max(1, s));
-
-                // Top-right dark translucent progress badge
-                string prog = entry.ProgressLabel;
-                int pw = MeasureSingleWidth(prog, fBadge) + S(12);
-                int ph = S(20);
-                var progR = new Rectangle(pr.Right - S(6) - pw, pr.Y + S(6), pw, ph);
-                Theme.Fill(g, progR, Color.FromArgb(204, 14, 14, 18), S(5));
-                Theme.Stroke(g, new RectangleF(progR.X + 0.5f, progR.Y + 0.5f, progR.Width - 1, progR.Height - 1), Color.FromArgb(48, 255, 255, 255), S(5), 1f);
-                TextRenderer.DrawText(g, prog, fBadge, progR, Theme.Text, Ux.C);
-
-                // Top-left Rewatch pill when rewatching
-                if (entry.IsRewatching)
-                {
-                    int rw = MeasureSingleWidth("Rewatch", fBadge) + S(12);
-                    var rwR = new Rectangle(pr.X + S(6), pr.Y + S(6), rw, ph);
-                    if (rwR.Right + S(4) < progR.X)
-                    {
-                        Theme.Fill(g, rwR, Color.FromArgb(215, Theme.Mix(Theme.Accent, Color.Black, 0.55f)), S(5));
-                        Theme.Stroke(g, new RectangleF(rwR.X + 0.5f, rwR.Y + 0.5f, rwR.Width - 1, rwR.Height - 1), Theme.Accent, S(5), 1f);
-                        TextRenderer.DrawText(g, "Rewatch", fBadge, rwR, Theme.Text, Ux.C);
-                    }
-                }
-
-                // Clean 2-line wrapped title underneath (Lexend + Noto Sans Arabic safe)
-                var titleR = new Rectangle(dr.X + S(8), pr.Bottom + S(6), Math.Max(S(20), dr.Width - S(16)), titleLineH * 2 + S(2));
-                string title = entry.DisplayTitle;
-                Font titleFont = Bidi.HasArabic(title) ? Theme.UiSemiArabic(9.75f, s) : fTitle;
-                TextRenderer.DrawText(g, title, titleFont, titleR, Theme.Text, TitleWrapFlags);
+                var grid = new StreamUi.Grid { Gap = posterGap, Cols = posterCols, CardW = posterCardW, CardH = posterCardH, ImgH = posterImgH };
+                float frac = entry.TotalEpisodes > 0 && entry.WatchedEpisodes > 0 ? (float)entry.WatchedEpisodes / entry.TotalEpisodes : 0f;
+                StreamUi.DrawPosterCard(g, s, r, grid, titleLineH, entry.DisplayTitle, f.trackerList?.GetCachedPoster(posterKey),
+                    entry.ProgressLabel, frac, entry.IsRewatching, hover, pressed, fHeading, fTitle, fBadge);
             }
 
             // --- Downloads Tab Painting (UI Preview + Read-Only Scan) ---

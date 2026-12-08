@@ -7,7 +7,8 @@
 - Torrent batches in Up next: every episode of a whole-series torrent is listed and plays on, and Up next continues into the next season's folder.
 - Title language (English or Romaji) and a Make season folders tool for your AniList or MAL Watching list, in Settings > Anime & Tracking.
 - Mouse buttons 4 and 5 can be bound in Settings > Shortcuts.
-- Sources tab in the stream window: import `.json` source files to search, browse and play. No sources are included.
+- Sources tab in the stream window: import `.json` source files to search, browse and play. It looks like My List and shows your progress on cards. No sources are included.
+- Built-in Encrypted DNS (DoH), on by default, in Settings > Streaming.
 
 ## New in 1.6.0
 - Saved originals vault: optionally keep the uncut original when saving edits, with a storage limit (5 GB, 10 GB, 25 GB, or Unlimited), one-click Revert to original, and Edit original again with your saved handles restored.

@@ -355,7 +355,7 @@ namespace Blend
             if (File.Exists(tpl))
             {
                 var t = SourceStore.Parse(File.ReadAllText(tpl), out string terr);
-                Ok(t != null && t.Id == "example" && t.Search.Item != null && t.Episodes.Selector != null && t.ServerSteps.Count == 1, "the template source parses (" + terr + ")");
+                Ok(t != null && t.Id == "example" && t.Search.Item != null && t.Episodes.Selector != null && t.ServerSteps.Count == 1 && t.Search.BrowseUrl != null, "the template source parses (" + terr + ")");
             }
 
             // settings: the language filter
@@ -609,6 +609,143 @@ namespace Blend
                 Pump(40);
                 Ok(!fpN.Log.Any(l => l.StartsWith("load ")), "a page with no video loads nothing");
                 Eq("No video came up on that page.", f.NoteToastForTest.Message, "and says so");
+            }
+        }
+
+        // the Sources tab matches My List: search first, the same pills and grid, progress from the user's list, a default grid, a reason for "No results"
+        static void Blend17SourcesLook_()
+        {
+            // browseUrl in the schema
+            string withBrowse = SelectorSourceJson.Replace("\"item\": \"div.card\",", "\"browseUrl\": \"https://example.test/popular\", \"item\": \"div.card\",");
+            var d = SourceStore.Parse(withBrowse, out string err);
+            Ok(d != null && d.Search.BrowseUrl == "https://example.test/popular", "search.browseUrl is read (" + err + ")");
+            Eq(null, SourceStore.Parse(SelectorSourceJson, out _).Search.BrowseUrl, "it is optional");
+            Ok(SourceStore.Parse(SelectorSourceJson.Replace("\"item\": \"div.card\",", "\"browseUrl\": \"javascript:x\", \"item\": \"div.card\","), out string why) == null && why.Contains("browseUrl"), "a browseUrl that is not http(s) is refused");
+
+            // BrowseAsync reads the browse page with the search selectors; a source with none gets nothing
+            var calls = new List<string>();
+            var fake = new FakeFetcher();
+            fake.Rows = u => { calls.Add(u); return u.Contains("popular") ? new PageRows { Rows = { Row("title", "Popular One", "link", "/p/1"), Row("title", "Popular Two", "link", "/p/2", "malId", "55") } } : new PageRows { Rows = { Row("title", "Found", "link", "/f/1") } }; };
+            var client = new SourceClient(() => fake);
+            var browsed = client.BrowseAsync(d, CancellationToken.None).GetAwaiter().GetResult();
+            Eq("Popular One,Popular Two", string.Join(",", browsed.Select(a => a.Title)), "the browse page's cards come back");
+            Eq("rows https://example.test/popular".Substring(5), calls[0], "from the browse address");
+            Eq(0, client.BrowseAsync(SourceStore.Parse(SelectorSourceJson, out _), CancellationToken.None).GetAwaiter().GetResult().Count, "a source without browseUrl has no default grid");
+
+            // why a search was empty
+            var empty = new FakeFetcher { Rows = u => new PageRows { Diagnostic = "url=https://example.test/final | title=Nothing | matches=0" } };
+            var c2 = new SourceClient(() => empty);
+            Eq(0, c2.SearchAsync(d, "x", CancellationToken.None).GetAwaiter().GetResult().Count, "no cards");
+            Eq("url=https://example.test/final | title=Nothing | matches=0", c2.LastDiagnostic, "the final address, the title and the match count are kept");
+            c2 = new SourceClient(() => new FakeFetcher { Rows = u => new PageRows { Rows = { Row("title", "A", "link", "/a") }, Diagnostic = "x" } });
+            c2.SearchAsync(d, "x", CancellationToken.None).GetAwaiter().GetResult();
+            Eq(null, c2.LastDiagnostic, "nothing is said when there are results");
+            var jd = SourceStore.Parse(JsonSourceJson, out _);
+            var cj = new SourceClient(() => new FakeFetcher { Text = u => "{\"data\":{\"other\":[]}}" });
+            cj.SearchAsync(jd, "x", CancellationToken.None).GetAwaiter().GetResult();
+            Ok(cj.LastDiagnostic.Contains("matches=0") && cj.LastDiagnostic.Contains("data.results"), "a JSON source says which path found nothing");
+            cj = new SourceClient(() => new FakeFetcher { Text = u => "<html>not json" });
+            cj.SearchAsync(jd, "x", CancellationToken.None).GetAwaiter().GetResult();
+            Ok(cj.LastDiagnostic.Contains("not JSON"), "and when the answer is not JSON");
+        }
+
+        static void Blend17SourcesLookWindow_()
+        {
+            var st = new Settings { Streaming = true };
+            string withBrowse = SelectorSourceJson.Replace("\"item\": \"div.card\",", "\"browseUrl\": \"https://example.test/popular\", \"item\": \"div.card\",");
+            var browsy = SourceStore.Parse(withBrowse, out _); browsy.Id = "browsy"; browsy.Name = "Browsy"; browsy.Lang = "en";
+            var plain = ExampleSource("plain", "Plain", "ar");
+            var calls = new List<string>();
+            var fake = new FakeFetcher();
+            fake.Rows = u =>
+            {
+                calls.Add(u);
+                if (u.Contains("popular")) return new PageRows { Rows = { Row("title", "Frieren", "link", "/p/1", "malId", "52991"), Row("title", "Other Show", "link", "/p/2"), Row("title", "Third", "link", "/p/3"), Row("title", "Fourth", "link", "/p/4"), Row("title", "Fifth", "link", "/p/5") } };
+                if (u.Contains("search")) return new PageRows { Rows = { Row("title", "Searched", "link", "/s/1") } };
+                return new PageRows { Diagnostic = "url=" + u + " | title=Empty | matches=0" };
+            };
+            var myList = new List<TrackerListEntry>
+            {
+                new TrackerListEntry { MalId = 52991, TitleRomaji = "Sousou no Frieren", WatchedEpisodes = 12, TotalEpisodes = 28 },
+                new TrackerListEntry { TitleRomaji = "Other  Show!", TitleEnglish = "Different", WatchedEpisodes = 3, TotalEpisodes = 0 },
+            };
+            using (var sf = new StreamForm(1f, st, new StreamHistory(Path.Combine(sandbox, "look-history.json"))) { StartPosition = FormStartPosition.Manual, Location = new Point(30, 30) })
+            {
+                sf.SourceClientFactory = () => new SourceClient(() => fake);
+                var panel = sf.SourcesForTest;
+                panel.MyList = () => myList;
+                panel.SetSources(new[] { browsy, plain, ExampleSource("third", "Third Source", "en") });
+                sf.Show();
+                Pump(60);
+                sf.SetTabForTest(StreamTab.Sources);
+                for (int i = 0; i < 40 && panel.Results.Count == 0; i++) Pump(25);
+
+                // layout: the search bar first, the pills under it, the language switcher on the pills' row, then the grid
+                var h = panel.Hits;
+                Eq(0, panel.SearchRect.Y, "the search bar is at the top, where My List's is");
+                Eq(36, panel.SearchRect.Height, "36 high like My List's");
+                Ok(h["src:browsy"].Top >= panel.SearchRect.Bottom + 9, "the source pills are under the search bar");
+                Eq(h["src:browsy"].Top, h["lang:all"].Top, "the language switcher is on the pills' row");
+                Ok(h["lang:all"].Left > h["src:third"].Right, "at the right");
+                Ok(h["grid"].Top > h["src:browsy"].Bottom, "the grid is under the pills");
+
+                // the same grid and card as My List
+                var g = panel.GridForTest;
+                var mine = StreamUi.MeasureGrid(h["grid"].Width, 1f, StreamUi.TitleLineHeight(Theme.UiSemi(9.75f, 1f), 1f));
+                Ok(g.Cols == mine.Cols && g.CardW == mine.CardW && g.CardH == mine.CardH && g.ImgH == mine.ImgH && g.Gap == mine.Gap, "the grid is measured by the code My List uses");
+                Eq(4, g.Cols, "four columns at the default window width");
+
+                // the default grid, with nothing typed
+                Eq("Frieren,Other Show,Third,Fourth,Fifth", string.Join(",", panel.Results.Select(r => r.Title)), "an empty search box shows the source's browse grid");
+                Eq(1, calls.Count(c => c.Contains("popular")), "loaded once");
+                panel.SetSearchTextForTest("something");
+                panel.SearchAsync("something").GetAwaiter().GetResult();
+                Eq("Searched", string.Join(",", panel.Results.Select(r => r.Title)), "a search replaces it");
+                panel.SetSearchTextForTest("");
+                for (int i = 0; i < 40 && panel.Results.Count != 5; i++) Pump(25);
+                Eq(5, panel.Results.Count, "clearing the box brings the grid back");
+                Eq(1, calls.Count(c => c.Contains("popular")), "from memory, not another page load");
+                panel.ClickForTest(Center(panel.Hits["src:plain"]));
+                Pump(60);
+                Eq(0, panel.Results.Count, "a source with no browse page shows no grid");
+                panel.ClickForTest(Center(panel.Hits["src:browsy"]));
+                for (int i = 0; i < 40 && panel.Results.Count == 0; i++) Pump(25);
+                Eq(5, panel.Results.Count, "and the first one's grid is still there");
+
+                // progress from the user's My List
+                var frieren = panel.Results[0];
+                Eq(52991, frieren.MalId, "the card's MAL id");
+                Ok(panel.MatchMyList(frieren) == myList[0], "a show on My List is found by MAL id");
+                Ok(panel.MatchMyList(panel.Results[1]) == myList[1], "or by the same name (case, spaces and punctuation ignored)");
+                Eq(null, panel.MatchMyList(panel.Results[2]), "a show that is not on it has no progress");
+                Eq("12 / 28", panel.MatchMyList(frieren).ProgressLabel, "the pill reads watched / total");
+                Eq("3 / ?", panel.MatchMyList(panel.Results[1]).ProgressLabel, "with ? when the total is unknown");
+                using (var withList = new Bitmap(panel.Width, panel.Height))
+                using (var without = new Bitmap(panel.Width, panel.Height))
+                {
+                    panel.HoverForTest(null);
+                    panel.DrawToBitmap(withList, new Rectangle(0, 0, panel.Width, panel.Height));
+                    panel.MyList = () => new List<TrackerListEntry>();
+                    panel.DrawToBitmap(without, new Rectangle(0, 0, panel.Width, panel.Height));
+                    var pill = new Rectangle(h["card:0"].Right - 70, h["card:0"].Top + 10, 64, 20);
+                    bool differs = false;
+                    for (int x = pill.Left; x < pill.Right && !differs; x++)
+                        for (int y = pill.Top; y < pill.Bottom && !differs; y++)
+                            if (withList.GetPixel(x, y) != without.GetPixel(x, y)) differs = true;
+                    Ok(differs, "a card on My List draws its progress pill in the top-right corner, and one that is not does not");
+                }
+
+                // "No results", and why
+                calls.Clear();
+                panel.SetSearchTextForTest("zzz");
+                panel.SearchAsync("zzz").GetAwaiter().GetResult();
+                Pump(40);
+                Eq("Searched", string.Join(",", panel.Results.Select(r => r.Title)), "a normal search");
+                fake.Rows = u => new PageRows { Diagnostic = "url=" + u + " | title=Nothing here | matches=0 | error=selector: bad" };
+                panel.SearchAsync("nothing").GetAwaiter().GetResult();
+                Pump(40);
+                Eq("No results", panel.Status, "an empty search says so");
+                Ok(panel.Diagnostic.Contains("title=Nothing here") && panel.Diagnostic.Contains("matches=0") && panel.Diagnostic.Contains("error=selector: bad") && panel.Diagnostic.Contains("example.test"), "and why: the final address, the title, the match count and the error");
             }
         }
 

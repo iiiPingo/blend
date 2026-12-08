@@ -16,6 +16,9 @@ NEW IN 1.7.0:
 - Mouse buttons 4 and 5 can be bound in Settings > Shortcuts. Unbound, holding one still gives 2x speed.
 - Sources tab in the stream window: import .json source files, then search, browse and play. No sources are included. Needs the Microsoft Edge WebView2 runtime that comes with Windows 11, so keep the DLLs next to Blend.exe.
 
+- Built-in Encrypted DNS (DoH) in Settings > Streaming, on by default (Cloudflare, Google, Quad9 or System default), so you never need to change Windows DNS settings.
+- The Sources tab looks like My List and shows your watched / total progress on cards. A source can set browseUrl for a default grid.
+
 NEW IN 1.5.0:
 - Online subtitle browser (SubSource, SubDL, and OpenSubtitles v3) with Season/Episode filtering and an L shortcut in the Subtitles menu.
 - Spacebar quick-resume and a Recently played strip on the home screen, with non-black thumbnails and toggles in Settings.

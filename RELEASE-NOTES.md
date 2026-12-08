@@ -11,6 +11,9 @@
 - Mouse buttons 4 and 5 can be bound in Settings > Shortcuts. Unbound, holding one still gives 2x speed
 - Sources tab in the stream window: import `.json` source files, then search, browse and play. Episodes go into Up next. No sources are included, and the tab needs the Microsoft Edge WebView2 runtime that comes with Windows 11
 
+- Built-in Encrypted DNS (DoH) in Settings > Streaming, on by default: Cloudflare, Google, Quad9 or System default, so you never need to change Windows DNS settings
+- The Sources tab matches My List (search first, same poster grid, your watched / total progress on cards), a source can show a default grid with `browseUrl`, and an empty search tells you why
+
 ## Notes
 
 - Blend now includes the Microsoft.Web.WebView2 package, so the download has a few extra DLLs next to Blend.exe. Keep them together.

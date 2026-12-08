@@ -312,6 +312,11 @@ namespace Blend
             var sourcesWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
             sourcesWin.SourcesForTest.SetSources(new[] { ExampleSource("alpha", "Alpha", "en"), ExampleSource("beta", "Beta", "ar"), ExampleSource("gamma", "Gamma", "en") });
             sourcesWin.SetTabForTest(StreamTab.Sources);
+            sourcesWin.SourcesForTest.MyList = () => new[]
+            {
+                new TrackerListEntry { MalId = 52991, TitleRomaji = "Sousou no Frieren", WatchedEpisodes = 12, TotalEpisodes = 28 },
+                new TrackerListEntry { TitleRomaji = "Only Romaji", WatchedEpisodes = 3, TotalEpisodes = 0 },
+            };
             sourcesWin.SourcesForTest.SetResultsForTest(new[]
             {
                 new SourceAnime { Title = "Sousou no Frieren", TitleEnglish = "Frieren: Beyond Journey's End", Link = "https://example.test/a", MalId = 52991 },

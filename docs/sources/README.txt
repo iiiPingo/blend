@@ -22,6 +22,7 @@ Top level
 
 search (one of item or jsonPath)
   url         The search address. {query} is replaced by what you typed.
+  browseUrl   Optional. A page read with the same selectors and shown as the default grid while the search box is empty.
   item        HTML pages: a CSS selector for each result.
   jsonPath    JSON answers: where the list of results is, for example data.results
   title       Romaji title.            titleEnglish  English title (optional, used when there is no romaji one).
@@ -40,6 +41,10 @@ Fields
   JSON:       a path of names and numbers separated by dots, for example "title.romaji" or "list.0.url".
 
 How a page is read
-  Pages load in a hidden browser (Microsoft Edge WebView2) with its own profile. Pop-ups are blocked. If a site
-  asks you to pass a check, the browser window opens so you can do it yourself; Blend never does it for you.
+  Pages load in a hidden browser (Microsoft Edge WebView2) with its own profile. Pop-ups are blocked. A page that
+  fills itself in with script gets up to 5 seconds to show its results. If a site shows a check, Blend waits 4
+  seconds for it to clear by itself; if it does not, the browser window opens so you can pass it yourself. Blend
+  never answers a check for you. When a search finds nothing, the line under "No results" says where the browser
+  ended up, the page title and how many items matched, which is what you need to fix a selector.
+  Lookups go through the built-in encrypted DNS when it is on (Settings > Streaming).
   Links that are not http or https (javascript:, data:) are ignored.

@@ -20,7 +20,11 @@ namespace Blend
     // This is the only file that touches WebView2. Nothing in the test suite creates one.
     sealed class WebViewSourceFetcher : ISourceFetcher
     {
-        const int NavigateMs = 30000, ChallengeMs = 180000, ReadWaitMs = 10000, StreamWaitMs = 25000;
+        const int NavigateMs = 30000, ChallengeMs = 180000, StreamWaitMs = 25000;
+        const int SilentChallengeMs = 4000, ReadPollMs = 250, ReadWaitMs = 5000;     // the site's own check gets 4 s to clear before the window opens; results are polled every 250 ms for 5 s
+
+        // Does the page show a bot or script check right now? (Looked at only; Blend never answers one.) A plain synchronous expression.
+        const string ChallengeScript = "(function(){try{return /just a moment/i.test(document.title||'')||!!document.querySelector('#challenge-running,#cf-wrapper,iframe[src*=\"challenges.cloudflare.com\"]');}catch(e){return false;}})()";
 
         // the script that reads a page. Selectors arrive as JSON data in "a"; nothing from a source is ever run as code.
         const string ReadScript = @"(function(a){
@@ -36,15 +40,21 @@ namespace Blend
     if (attr === 'href' || attr === 'src' || attr === 'data-src' || attr === 'data-original' || attr === 'poster') v = abs(v);
     return v.trim();
   }
-  var out = { rows: [], next: '', page: {} }, items = [];
-  try { items = document.querySelectorAll(a.item); } catch(e) {}
-  for (var i = 0; i < items.length && i < 500; i++) {
-    var r = {};
-    for (var k in a.fields) r[k] = pick(items[i], a.fields[k]);
-    out.rows.push(r);
-  }
-  for (var k in a.page) out.page[k] = pick(document, a.page[k]);
-  if (a.next) out.next = pick(document, a.next);
+  var out = { rows: [], next: '', page: {}, count: 0, title: '', url: '', err: '' };
+  try {
+    out.title = document.title || '';
+    out.url = location.href;
+    var items = [];
+    try { items = document.querySelectorAll(a.item); } catch(e) { out.err = 'selector: ' + (e && e.message ? e.message : e); }
+    out.count = items.length;
+    for (var i = 0; i < items.length && i < 500; i++) {
+      var r = {};
+      for (var k in a.fields) r[k] = pick(items[i], a.fields[k]);
+      out.rows.push(r);
+    }
+    for (var k in a.page) out.page[k] = pick(document, a.page[k]);
+    if (a.next) out.next = pick(document, a.next);
+  } catch(e) { out.err = String(e && e.message ? e.message : e); }
   return JSON.stringify(out);
 })";
 
@@ -151,9 +161,22 @@ namespace Blend
             navigated = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>();
             view.CoreWebView2.Navigate(url);
             var done = await WaitAsync(navigated.Task, NavigateMs, ct, "The page took too long to load.");
-            if (done.IsSuccess && done.HttpStatusCode < 400) return;
-            if (done.HttpStatusCode != 403 && done.HttpStatusCode != 429 && done.HttpStatusCode != 503 && done.HttpStatusCode != 0)
+            bool refused = !(done.IsSuccess && done.HttpStatusCode < 400);
+            if (refused && done.HttpStatusCode != 403 && done.HttpStatusCode != 429 && done.HttpStatusCode != 503 && done.HttpStatusCode != 0)
                 throw new SourceException("The site answered " + done.HttpStatusCode.ToString(CultureInfo.InvariantCulture) + ".");
+            bool check = await IsChallengeAsync();
+            if (!refused && !check) return;
+
+            // a site's own script check usually clears by itself in a moment: give it that before bothering the user
+            if (check)
+            {
+                var quiet = DateTime.UtcNow.AddMilliseconds(SilentChallengeMs);
+                while (DateTime.UtcNow < quiet)
+                {
+                    await Task.Delay(ReadPollMs, ct);
+                    if (!await IsChallengeAsync()) return;
+                }
+            }
             Notice?.Invoke("The site wants a check passed. Do it in the window that opened.");
             ShowHost();
             try
@@ -161,13 +184,28 @@ namespace Blend
                 var end = DateTime.UtcNow.AddMilliseconds(ChallengeMs);
                 while (DateTime.UtcNow < end)
                 {
-                    navigated = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>();
-                    var next = await WaitAsync(navigated.Task, ChallengeMs, ct, "The check wasn't passed in time.");
-                    if (next.IsSuccess && next.HttpStatusCode > 0 && next.HttpStatusCode < 400) return;
+                    if (check)
+                    {
+                        await Task.Delay(500, ct);
+                        if (!await IsChallengeAsync()) return;
+                    }
+                    else
+                    {
+                        navigated = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>();
+                        var next = await WaitAsync(navigated.Task, ChallengeMs, ct, "The check wasn't passed in time.");
+                        if (next.IsSuccess && next.HttpStatusCode > 0 && next.HttpStatusCode < 400) return;
+                    }
                 }
                 throw new SourceException("The check wasn't passed in time.");
             }
             finally { HideHost(); }
+        }
+
+        // a page that is mid-navigation can't be asked: that counts as still checking
+        async Task<bool> IsChallengeAsync()
+        {
+            try { return await view.CoreWebView2.ExecuteScriptAsync(ChallengeScript) == "true"; }
+            catch { return true; }
         }
 
         static async Task<T> WaitAsync<T>(Task<T> task, int ms, CancellationToken ct, string timeoutMessage)
@@ -182,10 +220,12 @@ namespace Blend
         void ShowHost() { if (host != null && !host.IsDisposed) { host.Visible = true; host.Activate(); } }
         void HideHost() { if (host != null && !host.IsDisposed) host.Visible = false; }
 
+        // Every script Blend runs is one synchronous expression that returns text. ExecuteScriptAsync hands back that text JSON-encoded
+        // once, so it is decoded once. Anything that is not text (an undefined result, or a Promise, which would arrive as {}) is null.
         async Task<string> RunAsync(string script)
         {
             string raw = await view.CoreWebView2.ExecuteScriptAsync(script);
-            return MiniJson.Parse(raw) as string;     // the answer comes back JSON-encoded
+            return MiniJson.Parse(raw) as string;
         }
 
         // the page is dropped after every use. Wait for that navigation to finish, or its late "completed" would be taken for the next page's.
@@ -225,17 +265,24 @@ namespace Blend
                 string script = ReadScript + "(" + args + ")";
                 var result = new PageRows();
                 var end = DateTime.UtcNow.AddMilliseconds(ReadWaitMs);
-                do
+                while (true)
                 {
-                    var o = MiniJson.Parse(await RunAsync(script) ?? "{}") as Dictionary<string, object>;
+                    // a page that fills itself in with script: look again every 250 ms, up to 5 s, until the items are there
+                    string text = await RunAsync(script);
+                    var o = (text != null ? MiniJson.Parse(text) : null) as Dictionary<string, object>;
                     result = new PageRows { Next = MiniJson.Str(o, "next") };
                     foreach (var r in MiniJson.Arr(o, "rows") ?? new List<object>())
                         if (r is Dictionary<string, object> row)
                             result.Rows.Add(row.ToDictionary(kv => kv.Key, kv => kv.Value as string ?? "", StringComparer.OrdinalIgnoreCase));
                     foreach (var kv in MiniJson.Obj(o, "page") ?? new Dictionary<string, object>()) result.Page[kv.Key] = kv.Value as string ?? "";
-                    if (result.Rows.Count > 0) break;
-                    await Task.Delay(500, ct);              // a page that fills itself in with script: look again
-                } while (DateTime.UtcNow < end);
+                    int matches = (int)MiniJson.Num(o, "count");
+                    result.Diagnostic = o == null
+                        ? "the page did not answer the reading script"
+                        : "url=" + MiniJson.Str(o, "url") + " | title=" + MiniJson.Str(o, "title") + " | matches=" + matches.ToString(CultureInfo.InvariantCulture)
+                          + (string.IsNullOrEmpty(MiniJson.Str(o, "err")) ? "" : " | error=" + MiniJson.Str(o, "err"));
+                    if (matches > 0 || DateTime.UtcNow >= end) break;
+                    await Task.Delay(ReadPollMs, ct);
+                }
                 return result;
             }
             finally { current = null; await Unload(); gate.Release(); }

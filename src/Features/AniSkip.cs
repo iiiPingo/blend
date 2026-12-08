@@ -550,6 +550,9 @@ namespace Blend
             return list;
         }
 
+        // a title as letters and digits only, lower case: two names for the same show compare equal
+        public static string NormTitle(string s) => Norm(s);
+
         static string Norm(string s)
         {
             if (string.IsNullOrWhiteSpace(s)) return "";

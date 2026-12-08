@@ -15,6 +15,10 @@ All notable changes to Blend. Newest entries go at the top.
 - Mouse buttons 4 and 5 can be bound in Settings > Shortcuts (unbound by default, so holding one for 2x still works). Next video and Previous video are now labelled "video / episode" and step through the new Up next rows
 - Sources tab in the stream window: import `.json` source files that describe a site (where to search, how its pages look, how to find the video), then search, browse a poster grid and episode list, and play. Every episode goes into Up next and its video is found when you play it. A language filter groups sources, pages are read by a hidden Microsoft Edge WebView2 browser that blocks pop-ups, and its window only opens when a site needs you to pass a check. No sources are included
 
+- Built-in Encrypted DNS (DoH) in Settings > Streaming, on by default, with Cloudflare, Google, Quad9 or System default. Blend's web requests go through a small proxy on 127.0.0.1 that looks names up over HTTPS (cached, with Windows DNS as the fallback and never opening private addresses), the Sources browser gets the same choice, and when Windows can't find a video's host mpv fetches through the proxy, so nobody has to change Windows DNS settings. Quad9 only answers over HTTP/2, so Blend's own requests use Windows DNS with it, while the Sources browser does use Quad9
+- Sources tab now looks like My List: the search bar first, then the source and language pills, then the same poster grid. A show that is on your loaded My List shows its watched / total pill. A source can set `search.browseUrl` to show a default grid while the search box is empty
+- Sources browser: pages that fill themselves in with script are polled every 250 ms for up to 5 seconds, a site's own check gets 4 seconds to clear before the window opens, and an empty search shows the final address, page title, match count and any error under "No results"
+
 ### Changed
 
 - Blend now uses the Microsoft.Web.WebView2 package for the Sources tab. Its runtime ships with Windows 11. Without it Sources shows a message and everything else works as before
