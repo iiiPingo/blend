@@ -28,7 +28,11 @@ namespace Blend
         SourceClient SourcesClient => sourceClient ?? (sourceClient = new SourceClient(() =>
             sourceFetcher ?? (sourceFetcher = SourceFetcherFactory != null ? SourceFetcherFactory() : NewBrowserFetcher())));
 
-        ISourceFetcher NewBrowserFetcher() => new WebViewSourceFetcher { Notice = ShowToast };
+        ISourceFetcher NewBrowserFetcher()
+        {
+            Doh.WebViewMode(st, out string mode, out string templates);
+            return new WebViewSourceFetcher { Notice = ShowToast, DohMode = mode, DohTemplates = templates };
+        }
 
         const string SourceScheme = "source://";
         static string SourceKey(SourceDef d, SourceAnime a, int index) => SourceScheme + d.Id + "/" + a.Key + "/" + index.ToString(CultureInfo.InvariantCulture);
@@ -94,7 +98,26 @@ namespace Blend
             aniSkip.StreamMalHint = anime.MalId;
             ApplyMpvStreamOptions(true);
             ApplySourceHeaders(stream);
+            await ApplyDnsRelayIfNeededAsync(stream.Url);
+            if (closing || !IsStream || streamQueuePath != key) return;         // closed or replaced while the name was being checked
             OpenInternal(stream.Url, isStreamLoad: true);
+        }
+
+        // mpv uses Windows' DNS. When Windows can't find the video's host and encrypted DNS is on, mpv fetches through the local
+        // DoH proxy instead (it carries https too), so playback works without changing Windows DNS settings.
+        public Func<string, Task<bool>> DnsFailsForTest { get; set; }
+
+        async Task ApplyDnsRelayIfNeededAsync(string url)
+        {
+            string proxy = Doh.ProxyUrl;
+            if (player == null || proxy == null && DnsFailsForTest == null || !Uri.TryCreate(url, UriKind.Absolute, out var u)) return;
+            bool fails = DnsFailsForTest != null ? await DnsFailsForTest(u.Host) : await Doh.SystemDnsFailsAsync(u.Host);
+            if (!fails || closing) return;
+            proxy = proxy ?? "http://127.0.0.1:1";                // (tests have no proxy running)
+            player.Set("stream-lavf-o", "http_proxy=" + proxy);
+            player.Set("demuxer-lavf-o", "http_proxy=" + proxy);   // HLS fetches its segments through the demuxer's own options
+            sourceHeadersSet = true;                               // cleared together with the headers
+            Log.Note("DoH relay for a stream whose host Windows DNS can't find");
         }
 
         // a row of Up next that belongs to the show playing
@@ -128,6 +151,8 @@ namespace Blend
             player.Set("http-header-fields", "");
             player.Set("referrer", "");
             player.Set("user-agent", "");
+            player.Set("stream-lavf-o", "");
+            player.Set("demuxer-lavf-o", "");
         }
 
         void DisposeSources()

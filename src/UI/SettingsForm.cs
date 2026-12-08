@@ -507,6 +507,11 @@ namespace Blend
                 debridStatus = null;
                 Applied();
             }
+            else if (key.StartsWith("dohprovider:", StringComparison.Ordinal))
+            {
+                st.DohProvider = DohProviders.Normalize(key.Substring("dohprovider:".Length));
+                Applied();
+            }
             else if (key == "debrid:test") { view.CommitInputIfActive(); _ = TestDebridAsync(); }
             else if (key == "rss:save") { view.CommitInputIfActive(); SaveRssFeed(); }
             else if (key == "rss:cancel")

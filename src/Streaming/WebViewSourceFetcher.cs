@@ -59,6 +59,8 @@ namespace Blend
         bool disposed;
 
         public Action<string> Notice { get; set; }                  // a short message for the user ("pass the check in the window")
+        public string DohMode { get; set; }                         // "secure" or "automatic" (see Doh.WebViewMode); empty leaves the profile alone
+        public string DohTemplates { get; set; }
         async Task EnsureAsync()
         {
             if (view != null) return;
@@ -72,6 +74,8 @@ namespace Blend
             try
             {
                 Directory.CreateDirectory(Paths.WebView);
+                // the browser's DNS-over-HTTPS choice is a setting in its profile, read when it starts
+                if (!string.IsNullOrEmpty(DohMode)) DohLocalState.Apply(Paths.WebView, DohMode, DohTemplates);
                 env = await CoreWebView2Environment.CreateAsync(null, Paths.WebView);
                 await view.EnsureCoreWebView2Async(env);
             }

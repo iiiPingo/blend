@@ -828,6 +828,8 @@ namespace Blend
         {
             Motion.SmoothUi = st.SmoothUi;
             AniSkipService.TitleLanguage = st.AnimeTitle;
+            // encrypted DNS: a changed choice also restarts the Sources browser, which reads its DNS setting at start (not in tests)
+            if (PlayerFactory == null && Doh.Apply(st)) DisposeSources();
             if (Look != appliedLook)
             {
                 appliedLook = Look;
