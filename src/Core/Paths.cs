@@ -27,6 +27,8 @@ namespace Blend
         public static string TrackQueue => Path.Combine(Dir, "trackqueue.ini");
         public static string EditAudio => Path.Combine(Dir, "editaudio.ini");
         public static string CrashLog => Path.Combine(Dir, "crash.log");
+        public static string Sources => Path.Combine(Dir, "sources");        // the .json source files the user imported
+        public static string WebView => Path.Combine(Dir, "webview");        // the Sources tab's browser profile
         public static string LibMpv => Path.Combine(Tools, "libmpv-2.dll");
         public static string Shaders => Path.Combine(Tools, "anime4k");
         public static string TorrServer => Path.Combine(Tools, "torrserver.exe");

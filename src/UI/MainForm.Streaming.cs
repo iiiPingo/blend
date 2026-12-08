@@ -142,6 +142,7 @@ namespace Blend
         void ApplyMpvStreamOptions(bool streaming)
         {
             if (player == null) return;
+            if (sourceHeadersSet) ClearSourceHeaders();
             if (streaming)
             {
                 player.Set("cache", "yes");
@@ -190,6 +191,9 @@ namespace Blend
             CurrentStreamFileId = 0;
             activeTorrent = null;
             activeDebrid = null;
+            activeSource = null;
+            aniSkip.StreamMalHint = 0;
+            if (sourceHeadersSet) ClearSourceHeaders();
             streamQueuePath = null;
             if (dropTorrent && !string.IsNullOrEmpty(oldHash))
                 _ = torrEngine?.DropAsync(oldHash);
@@ -480,10 +484,10 @@ namespace Blend
             DropDeadStreamRow(item.Path);
         }
 
-        void DropDeadStreamRow(string path)
+        void DropDeadStreamRow(string path, string message = "Open the torrent again to continue")
         {
             queue.Remove(path);
-            ShowToast("Open the torrent again to continue");
+            ShowToast(message);
         }
 
         async Task PollStreamBufferingAsync(string hash, CancellationTokenSource cts)
@@ -550,6 +554,9 @@ namespace Blend
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;
+                f.SourceClientFactory = () => SourcesClient;
+                f.SourceNotice = ShowToast;
+                f.SourcePlaySelected += pick => _ = PlaySourceAsync(pick);
                 f.StreamSelected += link => _ = OpenTorrentAsync(link);
                 f.StreamPickSelected += pick =>
                 {
@@ -824,6 +831,7 @@ namespace Blend
 
         void DisposeStreaming()
         {
+            DisposeSources();
             CancelAndDispose(ref streamCts);
             CancelAndDispose(ref bgDownloadCts);
             streamToast?.Dismiss();

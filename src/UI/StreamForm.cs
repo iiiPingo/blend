@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    enum StreamTab { Nyaa, MyList, MoviesSeries, Magnet, Downloads }
+    enum StreamTab { Nyaa, MyList, MoviesSeries, Magnet, Downloads, Sources }     // new values go last: they are written and read by number
     enum MediaFilter { All, Movies, Series }
     enum MediaScreen { Search, SeriesDetail, Streams }
 
@@ -37,6 +37,10 @@ namespace Blend
 
         public event Action<string> StreamSelected;
         public event Action<StreamPick> StreamPickSelected;
+        public event Action<SourcePlay> SourcePlaySelected;          // an episode picked on the Sources tab: the player finds the video
+        public Func<SourceClient> SourceClientFactory { get; set; }   // owned by the player, so a page can finish loading after this window closes
+        public Action<string> SourceNotice { get; set; }
+        public SourcesPanel SourcesForTest => view.SourcesPanelForTest;
         public NyaaClient ClientForTest => client;
         public StremioClient StremioClientForTest => stremio;
         public DebridClient DebridClientForTest => debrid;
@@ -49,8 +53,8 @@ namespace Blend
         public static List<StreamTab> VisibleTabs(bool hasTrackerConnected)
         {
             return hasTrackerConnected
-                ? new List<StreamTab> { StreamTab.Nyaa, StreamTab.MyList, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads }
-                : new List<StreamTab> { StreamTab.Nyaa, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads };
+                ? new List<StreamTab> { StreamTab.Nyaa, StreamTab.MyList, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads, StreamTab.Sources }
+                : new List<StreamTab> { StreamTab.Nyaa, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads, StreamTab.Sources };
         }
 
         public static int ActiveTabIndex(IList<StreamTab> tabs, StreamTab active)
@@ -70,6 +74,7 @@ namespace Blend
                 case StreamTab.MoviesSeries: return "Movies & Series";
                 case StreamTab.Magnet: return "Magnet / File";
                 case StreamTab.Downloads: return "Downloads";
+                case StreamTab.Sources: return "Sources";
                 default: return "RSS";
             }
         }
@@ -83,6 +88,7 @@ namespace Blend
                 case StreamTab.MoviesSeries: return "tab:media";
                 case StreamTab.Magnet: return "tab:magnet";
                 case StreamTab.Downloads: return "tab:downloads";
+                case StreamTab.Sources: return "tab:sources";
                 default: return "tab:nyaa";
             }
         }
@@ -277,6 +283,8 @@ namespace Blend
             readonly System.Windows.Forms.Timer toastTimer = new System.Windows.Forms.Timer { Interval = 2400 };
             readonly HintWindow hint;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+            readonly SourcesPanel sourcesPanel;
+            public SourcesPanel SourcesPanelForTest => sourcesPanel;
 
             Font fHeading, fTitle, fBody, fBold, fSmall, fBadge;
             StreamTab activeTab = StreamTab.Nyaa;
@@ -526,6 +534,14 @@ namespace Blend
                         Invalidate();
                     }, Motion.EaseOut);
                 };
+                sourcesPanel = new SourcesPanel(s, f.st, () => f.SourceClientFactory?.Invoke() ?? throw new SourceException("Sources aren't available here.")) { Visible = false };
+                sourcesPanel.Notice = msg => f.SourceNotice?.Invoke(msg);
+                sourcesPanel.Play += p =>
+                {
+                    f.SourcePlaySelected?.Invoke(p);
+                    f.Close();
+                };
+                Controls.Add(sourcesPanel);
                 listProvider = f.trackerList?.DefaultProvider ?? "mal";
                 if (f.downloadManager != null)
                 {
@@ -607,6 +623,7 @@ namespace Blend
             {
                 if (activeTab == StreamTab.Magnet) { magnetBox.Focus(); magnetBox.SelectAll(); }
                 else if (activeTab == StreamTab.MyList) { listSearchBox.Focus(); listSearchBox.SelectAll(); }
+                else if (activeTab == StreamTab.Sources) sourcesPanel.FocusSearch();
                 else if (activeTab == StreamTab.Nyaa)
                 {
                     if (!HasFeed) { PlaceInput(rssBox, addonInputRect, S(10), S(10), true); rssBox.Focus(); rssBox.SelectAll(); }
@@ -621,6 +638,7 @@ namespace Blend
 
             public bool HandleEscape()
             {
+                if (activeTab == StreamTab.Sources && sourcesPanel.HandleEscape()) return true;
                 if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen != MediaScreen.Search)
                 {
                     NavigateBack();
@@ -2414,8 +2432,22 @@ namespace Blend
 
                 if (activeTab != StreamTab.Nyaa || HasFeed) rssBox.Visible = false;
                 if (activeTab != StreamTab.MyList) listSearchBox.Visible = false;
+                if (activeTab != StreamTab.Sources) sourcesPanel.Visible = false;
 
-                if (activeTab == StreamTab.Nyaa && !HasFeed)
+                if (activeTab == StreamTab.Sources)
+                {
+                    // the panel is a child window of its own: it draws and handles the mouse below the tabs
+                    searchBox.Visible = false;
+                    mediaSearchBox.Visible = false;
+                    addonBox.Visible = false;
+                    magnetBox.Visible = false;
+                    listArea = Rectangle.Empty;
+                    contentHeight = 0;
+                    var panelRect = new Rectangle(0, contentTop - S(4), Width, Math.Max(S(100), Height - contentTop + S(4)));
+                    if (sourcesPanel.Bounds != panelRect) sourcesPanel.Bounds = panelRect;
+                    if (!sourcesPanel.Visible) { sourcesPanel.Visible = true; sourcesPanel.Activate(); }
+                }
+                else if (activeTab == StreamTab.Nyaa && !HasFeed)
                 {
                     searchBox.Visible = false;
                     mediaSearchBox.Visible = false;
@@ -2825,6 +2857,7 @@ namespace Blend
                 else if (activeTab == StreamTab.MyList) DrawMyListTab(g);
                 else if (activeTab == StreamTab.MoviesSeries) DrawMoviesSeriesTab(g);
                 else if (activeTab == StreamTab.Downloads) DrawDownloadsTab(g);
+                else if (activeTab == StreamTab.Sources) { }      // its panel paints itself
                 else DrawMagnetTab(g);
                 StartRecentPosters();
                 if (slideY > 0.1f) g.ResetTransform();
@@ -4415,6 +4448,7 @@ namespace Blend
                     case "tab:media": SetTab(StreamTab.MoviesSeries); break;
                     case "tab:magnet": SetTab(StreamTab.Magnet); break;
                     case "tab:downloads": SetTab(StreamTab.Downloads); break;
+                    case "tab:sources": SetTab(StreamTab.Sources); break;
                     case "search:clear": searchBox.Text = ""; searchBox.Focus(); break;
                     case "mylist:clear": listSearchBox.Text = ""; listSearchBox.Focus(); break;
                     case "mylist:refresh": _ = LoadTrackerListAsync(forceRefresh: true); break;

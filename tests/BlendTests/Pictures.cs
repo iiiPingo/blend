@@ -306,6 +306,21 @@ namespace Blend
             Handles(mediaStreamsWin);
             Snap(mediaStreamsWin, dir, t + "-stream-media-streams.png");
 
+            var sourcesEmptyWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
+            sourcesEmptyWin.SetTabForTest(StreamTab.Sources);
+            Snap(sourcesEmptyWin, dir, t + "-stream-sources-empty.png");
+            var sourcesWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
+            sourcesWin.SourcesForTest.SetSources(new[] { ExampleSource("alpha", "Alpha", "en"), ExampleSource("beta", "Beta", "ar"), ExampleSource("gamma", "Gamma", "en") });
+            sourcesWin.SetTabForTest(StreamTab.Sources);
+            sourcesWin.SourcesForTest.SetResultsForTest(new[]
+            {
+                new SourceAnime { Title = "Sousou no Frieren", TitleEnglish = "Frieren: Beyond Journey's End", Link = "https://example.test/a", MalId = 52991 },
+                new SourceAnime { Title = "Kimi no Na wa.", TitleEnglish = "Your Name.", Link = "https://example.test/b" },
+                new SourceAnime { Title = "Only Romaji", Link = "https://example.test/c" },
+                new SourceAnime { Title = "Another Show", Link = "https://example.test/d" },
+            });
+            Snap(sourcesWin, dir, t + "-stream-sources.png");
+
             var mal = new MalTracker { Vault = new TokenVault(Path.Combine(sandbox, "pic-mal.dat")) };
             var connectMal = new TrackerConnectForm(Dpi, mal, new Settings()) { ShowInTaskbar = false, Opacity = 0 };
             Snap(connectMal, dir, t + "-connect-mal.png");

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -250,6 +251,361 @@ namespace Blend
             }
             finally { AniSkipService.TitleLanguage = saved; }
         }
+
+        // ---------------------------------------------------------------- Sources: only synthetic example.test pages
+        const string SelectorSourceJson = @"{
+            ""id"": ""Example"", ""name"": ""Example"", ""lang"": ""EN"", ""baseUrl"": ""https://example.test/"",
+            ""headers"": { ""Accept-Language"": ""en"", ""Host"": ""ignored.test"" },
+            ""blockHosts"": [ ""ads.example.test"" ], ""serverSteps"": [ ""button.server"" ], ""sniff"": { ""urlPatterns"": [ "".m3u8"" ] },
+            ""malId"": ""meta.mal@content"",
+            ""search"": { ""url"": ""https://example.test/search?q={query}"", ""item"": ""div.card"", ""title"": ""h3"", ""titleEnglish"": ""h4"", ""poster"": ""img@src"", ""link"": ""a@href"", ""malId"": ""a@data-mal"" },
+            ""episodes"": { ""selector"": ""li.ep"", ""number"": ""span.n"", ""title"": ""span.t"", ""link"": ""a@href"", ""nextPage"": ""a.next@href"" }
+        }";
+
+        const string JsonSourceJson = @"{
+            ""id"": ""jsonsrc"", ""name"": ""Json Source"", ""lang"": ""ar"", ""baseUrl"": ""https://api.example.test"",
+            ""search"": { ""url"": ""https://api.example.test/find?q={query}"", ""jsonPath"": ""data.results"", ""title"": ""name"", ""titleEnglish"": ""en"", ""poster"": ""img"", ""link"": ""url"", ""malId"": ""mal"" },
+            ""episodes"": { ""jsonPath"": ""data.episodes"", ""number"": ""n"", ""title"": ""t"", ""link"": ""u"", ""nextPage"": ""data.next"" }
+        }";
+
+        static SourceDef ExampleSource(string id, string name, string lang)
+        {
+            var d = SourceStore.Parse(SelectorSourceJson, out string err);
+            d.Id = id; d.Name = name; d.Lang = lang;
+            return d;
+        }
+
+        // answers with what Blend's in-page script would have read off a page, and counts what was asked
+        sealed class FakeFetcher : ISourceFetcher
+        {
+            public readonly List<string> Calls = new List<string>();
+            public Func<string, PageRows> Rows = u => new PageRows();
+            public Func<string, string> Text = u => "{}";
+            public Func<string, SourceStream> Stream = u => new SourceStream { Url = "https://cdn.example.test/video.m3u8" };
+            public bool Disposed;
+            public Task<string> GetTextAsync(string url, SourceDef source, CancellationToken ct) { Calls.Add("text " + url); return Task.FromResult(Text(url)); }
+            public Task<PageRows> ReadRowsAsync(string url, SourceDef source, string item, IDictionary<string, string> fields, IDictionary<string, string> pageFields, string next, CancellationToken ct)
+            { Calls.Add("rows " + url); return Task.FromResult(Rows(url)); }
+            public Task<SourceStream> SniffAsync(string url, SourceDef source, IList<string> steps, IList<string> patterns, CancellationToken ct)
+            { Calls.Add("sniff " + url + " steps=" + string.Join(",", steps) + " patterns=" + string.Join(",", patterns)); return Task.FromResult(Stream(url)); }
+            public void Dispose() => Disposed = true;
+        }
+
+        static Dictionary<string, string> Row(params string[] kv)
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i + 1 < kv.Length; i += 2) d[kv[i]] = kv[i + 1];
+            return d;
+        }
+
+        static void Blend17Sources_()
+        {
+            // schema
+            var d = SourceStore.Parse(SelectorSourceJson, out string err);
+            Ok(d != null, "a valid selector source loads (" + err + ")");
+            Eq("example", d.Id, "the id is lower-cased");
+            Eq("en", d.Lang, "so is the language");
+            Eq("https://example.test", d.BaseUrl, "a trailing slash is dropped");
+            Ok(d.Headers.ContainsKey("Accept-Language") && !d.Headers.ContainsKey("Host"), "headers are kept, except ones a page can't set");
+            Eq(".m3u8", string.Join(",", d.SniffPatterns), "sniff patterns come from the file");
+            Eq("ads.example.test", string.Join(",", d.BlockHosts), "blocked hosts come from the file");
+            Eq("button.server", string.Join(",", d.ServerSteps), "server steps are read");
+            Ok(SourceStore.Parse(JsonSourceJson, out _) is SourceDef j && j.Search.JsonPath == "data.results" && j.Lang == "ar", "a JSON source loads too");
+            Eq(".m3u8,.mp4", string.Join(",", SourceStore.Parse(JsonSourceJson, out _).SniffPatterns), "default sniff patterns are m3u8 and mp4");
+
+            foreach (var bad in new[]
+            {
+                ("{}", "id"), ("[]", "object"), (SelectorSourceJson.Replace("\"id\": \"Example\"", "\"id\": \"a b\""), "id"),
+                (SelectorSourceJson.Replace("\"name\": \"Example\"", "\"name\": \"\""), "name"), (SelectorSourceJson.Replace("\"lang\": \"EN\"", "\"lang\": \"english\""), "lang"),
+                (SelectorSourceJson.Replace("https://example.test/\"", "javascript:alert(1)\""), "baseUrl"),
+                (SelectorSourceJson.Replace("search?q={query}", "search?q="), "{query}"),
+                (SelectorSourceJson.Replace("\"item\": \"div.card\", ", "\"item\": \"div.card\", \"jsonPath\": \"x\", "), "exactly one"),
+                (SelectorSourceJson.Replace("\"link\": \"a@href\", \"malId\": \"a@data-mal\"", "\"malId\": \"a@data-mal\""), "title"),
+                (SelectorSourceJson.Replace("\"link\": \"a@href\", \"nextPage\"", "\"nextPage\""), "link"),
+            })
+            {
+                var r = SourceStore.Parse(bad.Item1, out string why);
+                Ok(r == null && why != null && why.IndexOf(bad.Item2, StringComparison.OrdinalIgnoreCase) >= 0, "a bad file is refused with a reason about " + bad.Item2 + " (" + why + ")");
+            }
+
+            // the folder: good files load, bad ones are skipped and named
+            string dir = Path.Combine(sandbox, "sources-a");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "good.json"), SelectorSourceJson);
+            File.WriteAllText(Path.Combine(dir, "json.json"), JsonSourceJson);
+            File.WriteAllText(Path.Combine(dir, "broken.json"), "{ \"id\": ");
+            File.WriteAllText(Path.Combine(dir, "zdupe.json"), SelectorSourceJson);      // sorts after good.json, so it is the repeat
+            File.WriteAllText(Path.Combine(dir, "notes.txt"), "not a source");
+            var load = SourceStore.Load(dir);
+            Eq("example,jsonsrc", string.Join(",", load.Sources.Select(s => s.Id)), "valid files load, in file name order");
+            Eq(2, load.Errors.Count, "two files were skipped");
+            Ok(load.Errors.Any(e => e.StartsWith("broken.json: ")) && load.Errors.Any(e => e.StartsWith("zdupe.json: ") && e.Contains("already")), "each skipped file is named with its reason");
+            Eq(0, SourceStore.Load(Path.Combine(sandbox, "no-such-sources")).Sources.Count, "a missing folder has no sources");
+
+            string into = Path.Combine(sandbox, "sources-b");
+            string src = Path.Combine(sandbox, "to-import.json");
+            File.WriteAllText(src, JsonSourceJson);
+            Eq(null, SourceStore.Import(into, src), "a good file imports");
+            Ok(File.Exists(Path.Combine(into, "jsonsrc.json")), "it is copied by its id");
+            File.WriteAllText(src, "{\"id\":\"x\"}");
+            Ok(SourceStore.Import(into, src) != null && Directory.GetFiles(into).Length == 1, "a bad file is refused and nothing is copied");
+
+            // settings: the language filter
+            string f = Path.Combine(sandbox, "sourcelang.ini");
+            var st = new Settings();
+            Eq("all", st.SourceLang, "the language filter starts on All");
+            st.SourceLang = "ar"; st.Save(f);
+            Eq("ar", Settings.Load(f).SourceLang, "a language is saved and read back");
+            File.WriteAllText(f, "sourcelang=Arabic!\r\n");
+            Eq("all", Settings.Load(f).SourceLang, "a bad value reads as All");
+
+            // helpers
+            Eq("https://example.test/a/b?x=1", SourceClient.Absolute("https://example.test", "/a/b?x=1"), "a path joins the base address");
+            Eq("https://example.test/s/1", SourceClient.Absolute("https://example.test", "s/1"), "so does a relative one");
+            Eq("http://other.test/x", SourceClient.Absolute("https://example.test", "http://other.test/x"), "a full address stays");
+            Eq(null, SourceClient.Absolute("https://example.test", "javascript:alert(1)"), "javascript: is never a link");
+            Eq(null, SourceClient.Absolute("https://example.test", "data:text/html,hi"), "nor data:");
+            Eq(null, SourceClient.Absolute("https://example.test", "  "), "nor nothing");
+            var tree = MiniJson.Parse("{\"a\":{\"b\":[{\"c\":\"x\"},{\"c\":5}]}}");
+            Eq("x", SourceClient.JsonPathGet(tree, "a.b.0.c"), "a JSON path walks objects and arrays");
+            Eq(5d, SourceClient.JsonPathGet(tree, "a.b.1.c"), "numbers too");
+            Eq(null, SourceClient.JsonPathGet(tree, "a.q.0"), "a missing step is null");
+            Eq("%22%Origin: https://a.test", SourceClient.MpvHeaderList(new Dictionary<string, string> { ["Referer"] = "x", ["Origin"] = "https://a.test" }), "header list uses mpv's %len% form, and Referer goes by its own option");
+            Eq("%16%Cookie: a=1, b=2", SourceClient.MpvHeaderList(new Dictionary<string, string> { ["Cookie"] = "a=1, b=2", ["User-Agent"] = "ua" }), "a value with a comma stays one item; User-Agent goes by its own option");
+
+            // search, selector mode
+            var fake = new FakeFetcher();
+            fake.Rows = u => u.Contains("search") ? new PageRows
+            {
+                Rows =
+                {
+                    Row("title", "  Sousou   no Frieren ", "titleEnglish", "Frieren", "poster", "/p/1.jpg", "link", "/show/1", "malId", "MAL 52991"),
+                    Row("title", "", "titleEnglish", "Only English", "link", "https://example.test/show/2"),
+                    Row("title", "Bad Link", "link", "javascript:alert(1)"),
+                    Row("title", "Same Again", "link", "/show/1"),
+                    Row("title", "", "titleEnglish", "", "link", "/show/9"),
+                },
+            } : new PageRows();
+            var client = new SourceClient(() => fake);
+            var found = client.SearchAsync(d, "frieren & co", CancellationToken.None).GetAwaiter().GetResult();
+            Eq("rows https://example.test/search?q=frieren%20%26%20co", fake.Calls[0], "the query is escaped into the search address");
+            Eq(2, found.Count, "bad links, duplicates and untitled rows are dropped");
+            Eq("Sousou no Frieren", found[0].Title, "the title is tidied");
+            Eq("Frieren", found[0].TitleEnglish, "the English title is kept");
+            Eq("https://example.test/p/1.jpg", found[0].Poster, "a poster path becomes an address");
+            Eq(52991, found[0].MalId, "the MAL id comes out of text");
+            Eq("Only English", found[1].Title, "a missing romaji title falls back to the English one");
+            Eq("Sousou no Frieren", found[0].Name("romaji"), "the display name follows the language");
+            Eq("Frieren", found[0].Name("english"), "in English too");
+            Eq(0, client.SearchAsync(d, "   ", CancellationToken.None).GetAwaiter().GetResult().Count, "an empty search asks nothing");
+            Eq(1, fake.Calls.Count, "and does not touch the browser");
+
+            // search, JSON mode
+            var jd = SourceStore.Parse(JsonSourceJson, out _);
+            var fj = new FakeFetcher { Text = u => "{\"data\":{\"results\":[{\"name\":\"شون\",\"en\":\"Shown\",\"img\":\"/i.png\",\"url\":\"/s/7\",\"mal\":777},{\"name\":\"No Link\"}]}}" };
+            var jfound = new SourceClient(() => fj).SearchAsync(jd, "x", CancellationToken.None).GetAwaiter().GetResult();
+            Eq(1, jfound.Count, "JSON results without a link are dropped");
+            Ok(jfound[0].Link == "https://api.example.test/s/7" && jfound[0].MalId == 777 && jfound[0].TitleEnglish == "Shown", "JSON fields are read, the MAL id passes through");
+            Eq("text https://api.example.test/find?q=x", fj.Calls[0], "JSON search asks for the text");
+
+            // episodes: pages, order, MAL id
+            var show = new SourceAnime { Title = "Show", Link = "https://example.test/show/1" };
+            var fe = new FakeFetcher();
+            fe.Rows = u =>
+            {
+                if (u.EndsWith("/show/1")) return new PageRows { Rows = { Row("number", "Episode 3", "title", "Three", "link", "/watch/3"), Row("number", "Episode 2", "title", "", "link", "/watch/2") }, Next = "/show/1?page=2", Page = { ["malId"] = "4242" } };
+                if (u.EndsWith("page=2")) return new PageRows { Rows = { Row("number", "1", "title", "One", "link", "/watch/1"), Row("number", "2", "link", "/watch/2") }, Next = "/show/1" };    // loops back
+                return new PageRows();
+            };
+            var eps = new SourceClient(() => fe).EpisodesAsync(d, show, CancellationToken.None).GetAwaiter().GetResult();
+            Eq("1,2,3", string.Join(",", eps.Select(e => e.Number)), "episodes follow the pages and come oldest first");
+            Eq(3, eps.Count, "a repeated link is one episode");
+            Eq("Episode 1 · One", eps[0].Label, "an episode label has its number and title");
+            Eq(2, fe.Calls.Count, "a next page that loops back stops there");
+            Eq(4242, show.MalId, "the show's MAL id is read off the page");
+
+            var feJ = new FakeFetcher();
+            feJ.Text = u => u.Contains("p2") ? "{\"data\":{\"episodes\":[{\"n\":2,\"t\":\"B\",\"u\":\"/w/2\"}]}}" : "{\"data\":{\"episodes\":[{\"n\":1,\"t\":\"A\",\"u\":\"/w/1\"}],\"next\":\"/e?p2\"}}";
+            var jeps = new SourceClient(() => feJ).EpisodesAsync(jd, new SourceAnime { Link = "https://api.example.test/e" }, CancellationToken.None).GetAwaiter().GetResult();
+            Eq("1:A,2:B", string.Join(",", jeps.Select(e => e.Number + ":" + e.Title)), "JSON episodes page through nextPage too");
+
+            // resolving the stream
+            var fr = new FakeFetcher { Stream = u => new SourceStream { Url = "https://cdn.example.test/v.m3u8", Headers = { ["Referer"] = "https://example.test/" } } };
+            var stream = new SourceClient(() => fr).ResolveAsync(d, eps[0], CancellationToken.None).GetAwaiter().GetResult();
+            Ok(fr.Calls[0].Contains("steps=button.server") && fr.Calls[0].Contains("patterns=.m3u8"), "the source's steps and patterns go to the browser");
+            Ok(stream.Headers["Referer"] == "https://example.test/" && stream.Headers["Accept-Language"] == "en", "the source's own headers join what the page sent");
+            bool threw = false;
+            try { new SourceClient(() => new FakeFetcher { Stream = u => null }).ResolveAsync(d, eps[0], CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (SourceException) { threw = true; }
+            Ok(threw, "no video on the page is a clear error");
+            threw = false;
+            try { new SourceClient(() => new FakeFetcher { Stream = u => new SourceStream { Url = "javascript:x" } }).ResolveAsync(d, eps[0], CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (SourceException) { threw = true; }
+            Ok(threw, "an address that isn't http(s) is refused");
+
+            // the Up next key of a show is stable
+            Eq(show.Key, new SourceAnime { Link = show.Link }.Key, "a show's key is the same every time");
+            Ok(show.Key != new SourceAnime { Link = "https://example.test/show/2" }.Key, "and differs between shows");
+        }
+
+        static void Blend17SourcesWindow_()
+        {
+            // the Sources tab in the stream window
+            string saved = AniSkipService.TitleLanguage;
+            var st = new Settings { Streaming = true };
+            var fakeTab = new FakeFetcher();
+            fakeTab.Rows = u => u.Contains("search")
+                ? new PageRows { Rows = { Row("title", "Show A", "link", "/a"), Row("title", "Show B", "link", "/b") } }
+                : new PageRows { Rows = { Row("number", "1", "link", "/w/1"), Row("number", "2", "link", "/w/2") } };
+            SourcePlay played = null;
+            using (var sf = new StreamForm(1f, st, new StreamHistory(Path.Combine(sandbox, "sources-history.json"))) { StartPosition = FormStartPosition.Manual, Location = new Point(30, 30) })
+            {
+                sf.SourceClientFactory = () => new SourceClient(() => fakeTab);
+                sf.SourcePlaySelected += p => played = p;
+                sf.Show();
+                Pump(60);
+                var panel = sf.SourcesForTest;
+                string imported = Path.Combine(sandbox, "tab-import.json");
+                File.WriteAllText(imported, SelectorSourceJson.Replace("\"id\": \"Example\"", "\"id\": \"tabimport\""));
+
+                sf.SetTabForTest(StreamTab.Sources);
+                Pump(60);
+                Ok(panel.Visible && panel.Sources.Count == 0, "Sources shows its panel, empty");
+                Ok(panel.Hits.ContainsKey("import") && panel.Hits.ContainsKey("folder"), "the empty state offers Import and Open folder");
+                string opened = null;
+                panel.OpenFolderOverride = p => opened = p;
+                panel.ClickForTest(Center(panel.Hits["folder"]));
+                Eq(Paths.Sources, opened, "Open sources folder opens the sources folder");
+                Ok(Directory.Exists(Paths.Sources), "and makes it");
+
+                File.WriteAllText(Path.Combine(sandbox, "bad-import.json"), "{\"id\":\"zzz\"}");
+                panel.ImportPathOverride = () => Path.Combine(sandbox, "bad-import.json");
+                panel.ClickForTest(Center(panel.Hits["import"]));
+                Ok(panel.Sources.Count == 0 && panel.Status.Length > 0, "a bad file imports nothing and says why");
+                panel.ImportPathOverride = () => imported;
+                panel.ClickForTest(Center(panel.Hits["import"]));
+                Pump(30);
+                Eq("tabimport", string.Join(",", panel.Sources.Select(s => s.Id)), "a good file imports and the tab fills in");
+                Ok(File.Exists(Path.Combine(Paths.Sources, "tabimport.json")), "it is kept in the sources folder");
+
+                // language filter and the pill row
+                panel.SetSources(new[] { ExampleSource("a1", "Alpha", "en"), ExampleSource("b1", "Beta", "ar"), ExampleSource("g1", "Gamma", "en") });
+                Pump(30);
+                var h = panel.Hits;
+                Ok(h.ContainsKey("lang:all") && h.ContainsKey("lang:en") && h.ContainsKey("lang:ar"), "the filter lists All and each language found");
+                Ok(h.ContainsKey("src:a1") && h.ContainsKey("src:b1") && h.ContainsKey("src:g1"), "every source has a pill");
+                panel.ClickForTest(Center(panel.Hits["lang:ar"]));
+                Eq("ar", st.SourceLang, "choosing Arabic saves the filter");
+                Ok(panel.Hits.ContainsKey("src:b1") && !panel.Hits.ContainsKey("src:a1"), "only Arabic sources are shown");
+                Eq("b1", panel.SelectedId, "the selected source moves into the filter");
+                panel.ClickForTest(Center(panel.Hits["lang:all"]));
+                Ok(panel.Hits.ContainsKey("src:a1") && panel.Hits.ContainsKey("src:b1"), "All shows them all again");
+                panel.ClickForTest(Center(panel.Hits["src:g1"]));
+                Eq("g1", panel.SelectedId, "a pill selects its source");
+
+                // search, open a show, play an episode
+                panel.SearchAsync("show").GetAwaiter().GetResult();
+                Pump(30);
+                Eq("Show A,Show B", string.Join(",", panel.Results.Select(r => r.Title)), "search fills the grid");
+                panel.ClickForTest(Center(panel.Hits["card:1"]));
+                for (int i = 0; i < 40 && !panel.OnEpisodes; i++) Pump(25);
+                Ok(panel.OnEpisodes && panel.Episodes.Count == 2, "a card opens the show's episodes");
+                Ok(panel.HandleEscape() && !panel.OnEpisodes, "Esc goes back to the results");
+                panel.ClickForTest(Center(panel.Hits["card:0"]));
+                for (int i = 0; i < 40 && !panel.OnEpisodes; i++) Pump(25);
+                panel.ClickForTest(Center(panel.Hits["ep:1"]));
+                Ok(played != null && played.Index == 1 && played.Anime.Title == "Show A" && played.Def.Id == "g1" && played.Episodes.Count == 2, "an episode hands the show, its list and the pick to the player");
+            }
+            AniSkipService.TitleLanguage = saved;
+
+            // playing it
+            var stP = new Settings { Streaming = true };
+            var fp = new FakePlayer();
+            var fetch = new FakeFetcher();
+            fetch.Stream = u => new SourceStream { Url = "https://cdn.example.test/" + u.Substring(u.LastIndexOf('/') + 1) + ".m3u8", Headers = { ["Referer"] = "https://example.test/", ["Origin"] = "https://example.test", ["User-Agent"] = "TestAgent/1", ["Cookie"] = "a=1, b=2" } };
+            var def = ExampleSource("example", "Example", "en");
+            var anime = new SourceAnime { Title = "Sousou no Frieren", TitleEnglish = "Frieren", Link = "https://example.test/show/1", MalId = 52991 };
+            var epList = Enumerable.Range(1, 3).Select(n => new SourceEpisode { Number = n, Link = "https://example.test/watch/" + n }).ToList();
+            int searches = 0;
+            using (var f = new MainForm(stP, null) { PlayerFactory = _ => fp, SourceFetcherFactory = () => fetch })
+            {
+                f.AniSkipForTest.PostOverride = (u, b, c) => { searches++; return "{\"data\":{\"Page\":{\"media\":[{\"id\":9,\"idMal\":52991,\"title\":{\"romaji\":\"Sousou no Frieren\",\"english\":\"Frieren\"}}]}}}"; };
+                f.Show();
+                Pump(60);
+                fp.State.Duration = 1440;
+                f.PlaySourceAsync(new SourcePlay { Def = def, Anime = anime, Episodes = epList, Index = 1 }).GetAwaiter().GetResult();
+                Pump(60);
+                Eq(3, f.QueueForTest.Items.Count, "every episode of the show is a row in Up next");
+                Ok(f.QueueForTest.Items.All(i => i.Path.StartsWith("source://example/" + anime.Key + "/")), "rows are listed by source, show and episode");
+                Eq(1, fetch.Calls.Count(c => c.StartsWith("sniff ")), "only the episode played is looked up");
+                Eq("https://cdn.example.test/2.m3u8", fp.State.Path, "the player gets the video address, not a row address");
+                Ok(f.QueueForTest.Items[1].IsCurrent, "the picked episode is the current row");
+                Eq("Frieren - 02", f.CurrentDisplayName, "the title is '<title> - <episode>', never the video address");
+                Eq(SourceClient.MpvHeaderList(new Dictionary<string, string> { ["Origin"] = "https://example.test", ["Cookie"] = "a=1, b=2", ["Accept-Language"] = "en" }), fp.Get("http-header-fields"), "mpv gets the page's headers and cookies");
+                Eq("https://example.test/", fp.Get("referrer"), "and its referrer");
+                Eq("TestAgent/1", fp.Get("user-agent"), "and its user agent");
+                Eq(52991, f.AniSkipForTest.StreamMalHint, "the source's MAL id is handed to the anime lookup");
+                var id = f.AniSkipForTest.ResolveAsync(f.CurrentDisplayName, CancellationToken.None).GetAwaiter().GetResult();
+                Ok(id.Match != null && id.Match.MalId == 52991 && id.Parsed.Episode == 2, "the lookup uses it, and reads the episode from the display name");
+
+                // another row: its link is fetched when it is played
+                Ok(f.OpenFromQueue(SourceRowKey(def, anime, 2)), "a row can be played from Up next");
+                Pump(60);
+                Eq(2, fetch.Calls.Count(c => c.StartsWith("sniff ")), "its link is fetched now");
+                Eq("https://cdn.example.test/3.m3u8", fp.State.Path, "and played");
+                Eq(3, f.QueueForTest.Items.Count, "the rows stay");
+                Ok(f.QueueForTest.Items[2].IsCurrent, "the new row is current");
+
+                // the end of an episode goes on to the next row
+                f.OpenFromQueue(SourceRowKey(def, anime, 0)); Pump(60);
+                fp.State.Position = 1440; fp.State.Eof = true;
+                fp.Raise(); Pump(80);
+                Eq("https://cdn.example.test/2.m3u8", fp.State.Path, "end of an episode plays the next one");
+                Ok(!fp.Log.Any(l => l.StartsWith("load source:")), "a row address never reaches the player");
+
+                // leaving the stream clears the headers
+                string local = Path.Combine(sandbox, "local-after-source.mkv");
+                File.WriteAllBytes(local, new byte[16]);
+                fp.State.Eof = false;
+                f.Open(local); Pump(60);
+                Eq("", fp.Get("http-header-fields"), "a local video does not inherit the headers");
+                Eq("", fp.Get("referrer"), "nor the referrer");
+                Eq("", fp.Get("user-agent"), "nor the user agent");
+                Ok(!f.SourceHeadersSetForTest && f.AniSkipForTest.StreamMalHint == 0, "and the show's MAL id is forgotten");
+            }
+            Ok(fetch.Disposed, "closing the player closes the browser");
+
+            // a row with no show behind it
+            var fpO = new FakePlayer();
+            using (var f = new MainForm(new Settings { Streaming = true }, null) { PlayerFactory = _ => fpO, SourceFetcherFactory = () => new FakeFetcher() })
+            {
+                f.Show();
+                Pump(60);
+                f.QueueForTest.SyncStream("source://gone/abc/0", new[] { ("source://gone/abc/0", "Orphan - 01", 1, (string)null), ("source://gone/abc/1", "Orphan - 02", 2, (string)null) });
+                Ok(f.OpenFromQueue("source://gone/abc/0"), "an orphan source row does not crash");
+                Pump(40);
+                Ok(!fpO.Log.Any(l => l.StartsWith("load ")), "and is not passed to mpv");
+                Eq("Open the show again from Sources to continue", f.NoteToastForTest.Message, "it says to open the show again");
+                Eq(1, f.QueueForTest.Items.Count, "the dead row is removed");
+                f.Open("source://gone/abc/1"); Pump(40);
+                Ok(!fpO.Log.Any(l => l.StartsWith("load ")), "opening a source address directly never reaches mpv");
+            }
+
+            // a page with no video: a message, no crash, nothing loaded
+            var fpN = new FakePlayer();
+            using (var f = new MainForm(new Settings { Streaming = true }, null) { PlayerFactory = _ => fpN, SourceFetcherFactory = () => new FakeFetcher { Stream = u => null } })
+            {
+                f.Show();
+                Pump(60);
+                f.PlaySourceAsync(new SourcePlay { Def = def, Anime = anime, Episodes = epList, Index = 0 }).GetAwaiter().GetResult();
+                Pump(40);
+                Ok(!fpN.Log.Any(l => l.StartsWith("load ")), "a page with no video loads nothing");
+                Eq("No video came up on that page.", f.NoteToastForTest.Message, "and says so");
+            }
+        }
+
+        static string SourceRowKey(SourceDef d, SourceAnime a, int i) => "source://" + d.Id + "/" + a.Key + "/" + i;
+        static Point Center(Rectangle r) => new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
 
         static void Blend17Mouse_()
         {

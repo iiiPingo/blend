@@ -42,4 +42,7 @@
     <EmbeddedResource Include="fonts\NotoSansArabic-Medium.ttf" LogicalName="fonts.NotoSansArabic-Medium.ttf" />
     <EmbeddedResource Include="fonts\NotoSansArabic-Bold.ttf" LogicalName="fonts.NotoSansArabic-Bold.ttf" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
 </Project>

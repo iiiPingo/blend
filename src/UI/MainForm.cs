@@ -808,11 +808,12 @@ namespace Blend
         public bool OpenFromQueue(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
-            if (queue.IsStreamMode || TorrEngine.IsStreamUrl(path) || IsDebridKey(path))
+            if (queue.IsStreamMode || TorrEngine.IsStreamUrl(path) || IsDebridKey(path) || IsSourceKey(path))
             {
                 var item = queue.Items.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
                 if (item == null) return false;
                 if (IsDebridKey(item.Path)) { _ = OpenDebridRowAsync(item); return true; }
+                if (IsSourceKey(item.Path)) { _ = OpenSourceRowAsync(item); return true; }
                 StartStreamEpisode(item.Path, item.VirtualFileName ?? item.Title, CurrentStreamHash, item.StreamFileId);
                 return true;
             }
@@ -833,6 +834,7 @@ namespace Blend
             if (string.IsNullOrEmpty(path)) return;
             if (player == null) { pendingFile = path; return; }
             if (IsDebridKey(path)) { ShowToast("Open the torrent again to continue"); return; }    // not a real address: mpv never gets it
+            if (IsSourceKey(path)) { ShowToast("Open the show again from Sources to continue"); return; }
             if (TorrEngine.IsMagnet(path) || TorrEngine.IsTorrentFile(path) || TorrEngine.IsTorrentUrl(path))
             {
                 _ = OpenTorrentAsync(path);

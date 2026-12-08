@@ -780,6 +780,9 @@ namespace Blend
         // Order: the folder's hand-picked anime, then the title cache, then AniList search (Jikan fallback).
         public AnimeFolderStore Folders { get; set; }
 
+        // a streamed show whose source already named its MyAnimeList id: that is the anime, no title search needed
+        public int StreamMalHint { get; set; }
+
         public async Task<AnimeResolve> ResolveAsync(string videoPath, CancellationToken ct)
         {
             var r = new AnimeResolve { Parsed = ParseFileName(videoPath), Folder = AnimeFolderStore.FolderOf(videoPath) };
@@ -789,6 +792,13 @@ namespace Blend
             if (rec != null && rec.Manual && rec.Anime != null && PickCovers(rec, videoPath))
             {
                 r.Match = rec.Anime; r.Manual = true;
+                r.Failure = noEp ? IdFailure.NoEpisode : IdFailure.None;
+                return r;
+            }
+            if (StreamMalHint > 0)
+            {
+                int hint = StreamMalHint;
+                r.Match = await DetailsByMalAsync(hint, ct).ConfigureAwait(false) ?? new JikanCandidate { MalId = hint, Title = parsed.Title };
                 r.Failure = noEp ? IdFailure.NoEpisode : IdFailure.None;
                 return r;
             }
