@@ -114,8 +114,8 @@ namespace Blend
             bool fails = DnsFailsForTest != null ? await DnsFailsForTest(u.Host) : await Doh.SystemDnsFailsAsync(u.Host);
             if (!fails || closing) return;
             proxy = proxy ?? "http://127.0.0.1:1";                // (tests have no proxy running)
-            player.Set("stream-lavf-o", "http_proxy=" + proxy);
-            player.Set("demuxer-lavf-o", "http_proxy=" + proxy);   // HLS fetches its segments through the demuxer's own options
+            // mpv's own option, hyphen not underscore: a "http_proxy=" key inside the lavf option lists is ignored. It covers HLS segments too.
+            player.Set("http-proxy", proxy);
             sourceHeadersSet = true;                               // cleared together with the headers
             Log.Note("DoH relay for a stream whose host Windows DNS can't find");
         }
@@ -151,8 +151,7 @@ namespace Blend
             player.Set("http-header-fields", "");
             player.Set("referrer", "");
             player.Set("user-agent", "");
-            player.Set("stream-lavf-o", "");
-            player.Set("demuxer-lavf-o", "");
+            player.Set("http-proxy", "");
         }
 
         void DisposeSources()

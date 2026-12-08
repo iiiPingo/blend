@@ -350,6 +350,27 @@ namespace Blend
             File.WriteAllText(src, "{\"id\":\"x\"}");
             Ok(SourceStore.Import(into, src) != null && Directory.GetFiles(into).Length == 1, "a bad file is refused and nothing is copied");
 
+            // deleting a source removes its file, and only from inside the sources folder
+            var loaded = SourceStore.Load(into).Sources.Single();
+            string outside = Path.Combine(sandbox, "outside-sources.json");
+            File.WriteAllText(outside, JsonSourceJson);
+            Ok(SourceStore.Delete(into, new SourceDef { Id = "x", File = outside }) != null && File.Exists(outside), "a file outside the sources folder is never deleted");
+            Eq(null, SourceStore.Delete(into, loaded), "a source's file is deleted");
+            Ok(!File.Exists(Path.Combine(into, "jsonsrc.json")) && SourceStore.Load(into).Sources.Count == 0, "and the source is gone from the folder");
+            File.WriteAllText(src, JsonSourceJson);
+            Eq(null, SourceStore.Import(into, src, out string addedId), "importing says which source it added");
+            Eq("jsonsrc", addedId, "by id");
+
+            // the empty-results line: a short, collapsed look at what the page said
+            Eq("", SourceClient.PagePreview(null), "no text, no preview");
+            Eq("", SourceClient.PagePreview(" \r\n\t "), "only blanks, no preview");
+            Eq(" | page=Access denied Please try again", SourceClient.PagePreview("  Access\r\n denied\t\tPlease   try again \n"), "whitespace is collapsed");
+            Eq(" | page=" + new string('a', 120), SourceClient.PagePreview(new string('a', 500)), "cut at 120 characters");
+
+            // the page checks Blend waits out: the title words and the page elements
+            foreach (var marker in new[] { "just a moment", "redirecting", "checking your browser", "#ddg-challenge", "#challenge-running", "#cf-wrapper" })
+                Ok(WebViewSourceFetcher.ChallengeScript.Contains(marker), "the challenge check looks for " + marker);
+
             // the template in docs\sources stays a valid source (found from the repo, skipped when run from elsewhere)
             string tpl = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..\..\..\docs\sources\example-source.json"));
             if (File.Exists(tpl))
@@ -496,18 +517,53 @@ namespace Blend
                 Eq("tabimport", string.Join(",", panel.Sources.Select(s => s.Id)), "a good file imports and the tab fills in");
                 Ok(File.Exists(Path.Combine(Paths.Sources, "tabimport.json")), "it is kept in the sources folder");
 
-                // language filter and the pill row
+                // adding several files with the + pill: the good ones are kept, the first is selected, the bad one is named
+                var notes = new List<string>();
+                panel.Notice = m => notes.Add(m);
+                Ok(panel.Hits.ContainsKey("add") && panel.Hits["add"].Left > panel.Hits["src:tabimport"].Right, "a + pill ends the row");
+                string addA = Path.Combine(sandbox, "add-a.json"), addB = Path.Combine(sandbox, "add-b.json"), addBad = Path.Combine(sandbox, "add-bad.json");
+                File.WriteAllText(addA, SelectorSourceJson.Replace("\"id\": \"Example\"", "\"id\": \"adda\""));
+                File.WriteAllText(addB, SelectorSourceJson.Replace("\"id\": \"Example\"", "\"id\": \"addb\""));
+                File.WriteAllText(addBad, "{\"id\":\"addbad\",\"name\":\"Bad\"}");
+                panel.ImportPathsOverride = () => new[] { addBad, addA, addB };
+                panel.ClickForTest(Center(panel.Hits["add"]));
+                Pump(30);
+                panel.ImportPathsOverride = null;
+                Eq("adda,addb,tabimport", string.Join(",", panel.Sources.Select(x => x.Id).OrderBy(x => x, StringComparer.Ordinal)), "both good files are added without a restart");
+                Eq("adda", panel.SelectedId, "the first one added is selected");
+                Ok(panel.Hits.ContainsKey("src:adda") && panel.Hits.ContainsKey("src:addb"), "and each has its pill at once");
+                Ok(!File.Exists(Path.Combine(Paths.Sources, "addbad.json")) && notes.Any(n => n.Contains("add-bad.json")), "the bad file is not copied, and is named");
+
+                // the x on a pill deletes its source after asking; so does right-click > Delete source
+                var asked = new List<string>();
+                var answer = DialogResult.Cancel;
+                BlendDialog.TestHandler = (text, title, buttons) => { asked.Add(text); return answer; };
+                try
+                {
+                    Ok(panel.Hits["del:adda"].Width > 0 && panel.Hits["src:adda"].Contains(panel.Hits["del:adda"]), "each pill has its x inside it");
+                    panel.ClickForTest(Center(panel.Hits["del:adda"]));
+                    Ok(asked.Count == 1 && asked[0].Contains("adda.json"), "it asks first, naming the file");
+                    Ok(File.Exists(Path.Combine(Paths.Sources, "adda.json")) && panel.Hits.ContainsKey("src:adda"), "Cancel keeps it");
+                    answer = DialogResult.OK;
+                    panel.ClickForTest(Center(panel.Hits["del:adda"]));
+                    Pump(30);
+                    Ok(!File.Exists(Path.Combine(Paths.Sources, "adda.json")) && !panel.Hits.ContainsKey("src:adda"), "OK deletes the file and the pill goes at once");
+                    Eq("addb", panel.SelectedId, "the selection moves to a source that is left");
+                    var menu = panel.SourceMenuForTest("addb");
+                    Eq("Delete source", menu[0].Text, "right-click offers Delete source");
+                    menu[0].Click();
+                    Pump(60);
+                    Ok(!File.Exists(Path.Combine(Paths.Sources, "addb.json")) && panel.Sources.Count == 1, "and it deletes the same way");
+                }
+                finally { BlendDialog.TestHandler = null; }
+
+                // the pill row: names only (no language filter), an x on each, and a + at the end
                 panel.SetSources(new[] { ExampleSource("a1", "Alpha", "en"), ExampleSource("b1", "Beta", "ar"), ExampleSource("g1", "Gamma", "en") });
                 Pump(30);
                 var h = panel.Hits;
-                Ok(h.ContainsKey("lang:all") && h.ContainsKey("lang:en") && h.ContainsKey("lang:ar"), "the filter lists All and each language found");
-                Ok(h.ContainsKey("src:a1") && h.ContainsKey("src:b1") && h.ContainsKey("src:g1"), "every source has a pill");
-                panel.ClickForTest(Center(panel.Hits["lang:ar"]));
-                Eq("ar", st.SourceLang, "choosing Arabic saves the filter");
-                Ok(panel.Hits.ContainsKey("src:b1") && !panel.Hits.ContainsKey("src:a1"), "only Arabic sources are shown");
-                Eq("b1", panel.SelectedId, "the selected source moves into the filter");
-                panel.ClickForTest(Center(panel.Hits["lang:all"]));
-                Ok(panel.Hits.ContainsKey("src:a1") && panel.Hits.ContainsKey("src:b1"), "All shows them all again");
+                Ok(!h.Keys.Any(k => k.StartsWith("lang:")), "there is no language filter");
+                Ok(h.ContainsKey("src:a1") && h.ContainsKey("src:b1") && h.ContainsKey("src:g1"), "every source has a pill, whatever its language");
+                Ok(h.ContainsKey("del:b1") && h["add"].Left > h["src:g1"].Right, "an x on each, the + after the last");
                 panel.ClickForTest(Center(panel.Hits["src:g1"]));
                 Eq("g1", panel.SelectedId, "a pill selects its source");
 
@@ -685,8 +741,8 @@ namespace Blend
                 Eq(0, panel.SearchRect.Y, "the search bar is at the top, where My List's is");
                 Eq(36, panel.SearchRect.Height, "36 high like My List's");
                 Ok(h["src:browsy"].Top >= panel.SearchRect.Bottom + 9, "the source pills are under the search bar");
-                Eq(h["src:browsy"].Top, h["lang:all"].Top, "the language switcher is on the pills' row");
-                Ok(h["lang:all"].Left > h["src:third"].Right, "at the right");
+                Eq(h["src:browsy"].Top, h["add"].Top, "the + pill is on the pills' row");
+                Ok(h["add"].Left > h["src:third"].Right && !h.ContainsKey("lang:all"), "after the last pill, with no language switcher");
                 Ok(h["grid"].Top > h["src:browsy"].Bottom, "the grid is under the pills");
 
                 // the same grid and card as My List

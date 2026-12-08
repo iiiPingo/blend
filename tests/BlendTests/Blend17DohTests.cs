@@ -263,19 +263,19 @@ namespace Blend
                 f.PlaySourceAsync(new SourcePlay { Def = def, Anime = anime, Episodes = eps, Index = 0 }).GetAwaiter().GetResult();
                 Pump(60);
                 Eq("blocked-host.example.test", string.Join(",", asked), "the video's host is checked");
-                Ok(string.IsNullOrEmpty(fp.Get("stream-lavf-o")), "Windows finds it: no relay");
+                Ok(string.IsNullOrEmpty(fp.Get("http-proxy")), "Windows finds it: no relay");
                 Eq("https://blocked-host.example.test/v.m3u8", fp.State.Path, "and it plays");
 
                 f.DnsFailsForTest = host => Task.FromResult(true);
                 f.PlaySourceAsync(new SourcePlay { Def = def, Anime = anime, Episodes = eps, Index = 0 }).GetAwaiter().GetResult();
                 Pump(60);
-                Ok((fp.Get("stream-lavf-o") ?? "").StartsWith("http_proxy=http://127.0.0.1:") && (fp.Get("demuxer-lavf-o") ?? "").StartsWith("http_proxy="), "Windows can't find it: mpv fetches through the local proxy");
+                Ok((fp.Get("http-proxy") ?? "").StartsWith("http://127.0.0.1:"), "Windows can't find it: mpv fetches through the local proxy (mpv's http-proxy option)");
                 Eq("https://blocked-host.example.test/v.m3u8", fp.State.Path, "the address itself is unchanged");
 
                 string local = Path.Combine(sandbox, "after-relay.mkv");
                 File.WriteAllBytes(local, new byte[16]);
                 f.Open(local); Pump(60);
-                Ok(fp.Get("stream-lavf-o") == "" && fp.Get("demuxer-lavf-o") == "", "a local video does not keep the relay");
+                Ok(fp.Get("http-proxy") == "", "a local video does not keep the relay");
             }
         }
     }

@@ -78,8 +78,12 @@ namespace Blend
         }
 
         // copies a source file into the folder after checking it. Returns null when done, else why not.
-        public static string Import(string folder, string path)
+        public static string Import(string folder, string path) => Import(folder, path, out _);
+
+        // the same, and says which source (its id) was added
+        public static string Import(string folder, string path, out string id)
         {
+            id = null;
             try
             {
                 if (new FileInfo(path).Length > MaxFileBytes) return "That file is too big for a source.";
@@ -88,9 +92,23 @@ namespace Blend
                 if (def == null) return error;
                 Directory.CreateDirectory(folder);
                 File.WriteAllText(Path.Combine(folder, def.Id + ".json"), text, new UTF8Encoding(false));
+                id = def.Id;
                 return null;
             }
             catch (Exception ex) { return "Couldn't import it: " + ex.Message; }
+        }
+
+        // removes a source's file, only ever from inside the sources folder. Returns null when done, else why not.
+        public static string Delete(string folder, SourceDef def)
+        {
+            try
+            {
+                string full = Path.GetFullPath(def?.File ?? ""), dir = Path.GetFullPath(folder).TrimEnd('\\', '/');
+                if (!string.Equals(Path.GetDirectoryName(full), dir, StringComparison.OrdinalIgnoreCase)) return "That source isn't in the sources folder.";
+                File.Delete(full);
+                return null;
+            }
+            catch (Exception ex) { return "Couldn't delete it: " + ex.Message; }
         }
 
         public static SourceDef Parse(string json, out string error)

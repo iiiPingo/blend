@@ -21,8 +21,9 @@ namespace Blend
         public int Index;
     }
 
-    // The Sources tab of the stream window. It is laid out like the My List tab: the search bar on top, the source and language pills
-    // under it, then the same poster grid. A source with a browse address shows its default grid while the search box is empty.
+    // The Sources tab of the stream window. It is laid out like the My List tab: the search bar on top, the source pills under it
+    // (each with a small x to delete the source, and a + pill at the end to add .json files), then the same poster grid.
+    // A source with a browse address shows its default grid while the search box is empty.
     // Playing an episode hands off to the player (MainForm), which finds the video.
     sealed class SourcesPanel : MbControl
     {
@@ -53,7 +54,8 @@ namespace Blend
 
         public event Action<SourcePlay> Play;
         public Action<string> Notice { get; set; }                        // a toast: a source file that was skipped, and why
-        public Func<string> ImportPathOverride { get; set; }              // tests: stands in for the file dialog
+        public Func<string> ImportPathOverride { get; set; }              // tests: stands in for the file dialog (one file)
+        public Func<string[]> ImportPathsOverride { get; set; }           // tests: the same, several files
         public Action<string> OpenFolderOverride { get; set; }
         public Func<string, Task<Image>> PosterFetch { get; set; }        // tests: no network
         public Func<IReadOnlyList<TrackerListEntry>> MyList { get; set; } // the loaded My List: a show on it shows its progress on the card
@@ -108,8 +110,6 @@ namespace Blend
         public StreamUi.Grid GridForTest { get { Relayout(); return grid; } }
 
         SourceDef Selected => sources.FirstOrDefault(x => x.Id == selectedId);
-        IEnumerable<SourceDef> Shown => sources.Where(x => st.SourceLang == "all" || x.Lang == st.SourceLang);
-        List<string> Langs => sources.Select(x => x.Lang).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
 
         // the tab was opened: read the folder once
         public void Activate()
@@ -119,11 +119,13 @@ namespace Blend
             FocusSearch();
         }
 
-        public void Reload()
+        // reads the folder again; select (an id just added) becomes the chosen source
+        public void Reload(string select = null)
         {
             loadedOnce = true;
             var load = SourceStore.Load(Paths.Sources);
             foreach (var err in load.Errors) Notice?.Invoke("Skipped " + err);
+            if (select != null && load.Sources.Any(x => x.Id == select)) selectedId = select;
             SetSources(load.Sources);
         }
 
@@ -132,8 +134,7 @@ namespace Blend
             loadedOnce = true;
             sources = list.ToList();
             browseCache.Clear();
-            if (st.SourceLang != "all" && !sources.Any(x => x.Lang == st.SourceLang)) st.SourceLang = "all";
-            if (Selected == null || !Shown.Contains(Selected)) selectedId = Shown.FirstOrDefault()?.Id;
+            if (Selected == null) selectedId = sources.FirstOrDefault()?.Id;
             screen = Screen.Search;
             results = new List<SourceAnime>();
             status = ""; diagnostic = "";
@@ -163,15 +164,6 @@ namespace Blend
             sc.JumpTo(0);
             Relayout(); Invalidate();
             if (!string.IsNullOrWhiteSpace(searchBox.Text)) _ = RunSearchAsync(); else _ = ShowDefaultAsync();
-        }
-
-        void SetLang(string lang)
-        {
-            st.SourceLang = lang;
-            st.Save();
-            if (Selected == null || !Shown.Contains(Selected)) { selectedId = Shown.FirstOrDefault()?.Id; results = new List<SourceAnime>(); status = ""; diagnostic = ""; sc.JumpTo(0); }
-            Relayout(); Invalidate();
-            if (results.Count == 0 && string.IsNullOrWhiteSpace(searchBox.Text)) _ = ShowDefaultAsync();
         }
 
         Task RunSearchAsync() => SearchAsync(searchBox.Text);
@@ -255,21 +247,63 @@ namespace Blend
             Play?.Invoke(new SourcePlay { Def = def, Anime = openAnime, Episodes = episodes.ToList(), Index = index });
         }
 
-        void Import()
+        void Import() => AddFiles(PickPaths());
+
+        string[] PickPaths()
         {
-            string path = ImportPathOverride != null ? ImportPathOverride() : PickJson();
-            if (string.IsNullOrEmpty(path)) return;
-            string error = SourceStore.Import(Paths.Sources, path);
-            if (error != null) { status = error; Invalidate(); return; }
-            Reload();
-            status = sources.Count > 0 ? "" : status;
+            if (ImportPathsOverride != null) return ImportPathsOverride();
+            if (ImportPathOverride != null) { string one = ImportPathOverride(); return string.IsNullOrEmpty(one) ? null : new[] { one }; }
+            using (var d = new OpenFileDialog { Title = "Add sources", Filter = "Source files (*.json)|*.json", CheckFileExists = true, Multiselect = true })
+                return d.ShowDialog(FindForm()) == DialogResult.OK ? d.FileNames : null;
         }
 
-        string PickJson()
+        // checks each file (id, name, search and the rest), copies the good ones into the sources folder, and selects the first one added
+        public void AddFiles(string[] paths)
         {
-            using (var d = new OpenFileDialog { Title = "Import a source", Filter = "Source files (*.json)|*.json", CheckFileExists = true })
-                return d.ShowDialog(FindForm()) == DialogResult.OK ? d.FileName : null;
+            if (paths == null || paths.Length == 0) return;
+            string firstId = null;
+            var errors = new List<string>();
+            foreach (var p in paths)
+            {
+                string err = SourceStore.Import(Paths.Sources, p, out string id);
+                if (err != null) errors.Add(Path.GetFileName(p) + ": " + err);
+                else if (firstId == null) firstId = id;
+            }
+            if (firstId != null) { Reload(firstId); ResumeQuery(); }
+            if (errors.Count > 0)
+            {
+                status = string.Join("; ", errors);
+                Notice?.Invoke(status);
+                Invalidate();
+            }
         }
+
+        // asks first, then removes the source's file and refreshes the pills
+        public void DeleteSource(string id)
+        {
+            var d = sources.FirstOrDefault(x => x.Id == id);
+            if (d == null) return;
+            string text = "Delete \"" + d.Name + "\"?\nThis removes " + Path.GetFileName(d.File) + " from Blend's sources folder.";
+            if (BlendDialog.ShowConfirm(FindForm(), text, "Delete source", "Delete", "Cancel", false, s) != DialogResult.OK) return;
+            string error = SourceStore.Delete(Paths.Sources, d);
+            Reload();
+            ResumeQuery();
+            if (error != null) { status = error; Notice?.Invoke(error); Invalidate(); }
+        }
+
+        // a typed search keeps its results across a change of sources
+        void ResumeQuery()
+        {
+            if (!sample && Selected != null && !string.IsNullOrWhiteSpace(searchBox.Text)) _ = RunSearchAsync();
+        }
+
+        List<PopupItem> SourceMenu(string id) => new List<PopupItem>
+        {
+            new PopupItem { Text = "Delete source", Click = () => { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)(() => DeleteSource(id))); } },
+        };
+
+        void ShowSourceMenu(string id, Point at) =>
+            new PopupMenu(s, SourceMenu(id), 4, S(150)).OpenAt(this, new Rectangle(at, new Size(1, 1)), "srcmenu");
 
         void OpenFolder()
         {
@@ -338,8 +372,6 @@ namespace Blend
             gridArea.Y + index / Math.Max(1, grid.Cols) * (grid.CardH + grid.Gap) - sc.Value,
             grid.CardW, grid.CardH);
 
-        string SourceLabel(SourceDef d) => Langs.Count > 1 ? d.Name + " · " + d.LangLabel : d.Name;
-
         void Relayout()
         {
             hits.Clear();
@@ -382,32 +414,21 @@ namespace Blend
             searchBox.SetBounds(searchRect.X + S(32), searchRect.Y + (searchRect.Height - bh) / 2, Math.Max(S(60), searchRect.Width - S(32) - S(34)), bh);
             searchBox.Visible = Selected != null && (searchBox.Focused || searchBox.Text.Length > 0);
 
-            int filterY = searchRect.Bottom + S(10), filterH = S(28);
+            int filterY = searchRect.Bottom + S(10), filterH = S(28), xW = S(18);
 
-            // right: the language switcher (only when the sources speak more than one language)
-            int rightX = W - pad;
-            var langs = Langs;
-            if (langs.Count > 1)
+            // one pill per source (its name and a small x), wrapping onto more rows like the status pills, then the + pill
+            int sx = pad, sy = filterY, rowLimit = W - pad;
+            foreach (var d in sources)
             {
-                foreach (var l in new[] { "all" }.Concat(langs).Reverse())
-                {
-                    int w = StreamUi.Measure(l == "all" ? "All" : l.ToUpperInvariant(), fSmall) + S(16);
-                    hits["lang:" + l] = new Rectangle(rightX - w, filterY, w, filterH);
-                    rightX -= w + S(2);
-                }
-                rightX -= S(8);
-            }
-
-            // left: one pill per source, wrapping onto more rows like the status pills
-            int sx = pad, sy = filterY;
-            foreach (var d in Shown)
-            {
-                int pw = StreamUi.Measure(SourceLabel(d), fSmall) + S(16);
-                int rowLimit = sy == filterY ? rightX : W - pad;
+                int pw = StreamUi.Measure(d.Name, fSmall) + S(14) + xW;
                 if (sx + pw > rowLimit && sx > pad) { sx = pad; sy += filterH + S(6); }
+                hits["del:" + d.Id] = new Rectangle(sx + pw - xW - S(4), sy + (filterH - xW) / 2, xW, xW);
                 hits["src:" + d.Id] = new Rectangle(sx, sy, pw, filterH);
                 sx += pw + S(6);
             }
+            int aw = S(32);
+            if (sx + aw > rowLimit && sx > pad) { sx = pad; sy += filterH + S(6); }
+            hits["add"] = new Rectangle(sx, sy, aw, filterH);
 
             int listTop = sy + filterH + S(12);
             gridArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
@@ -427,6 +448,8 @@ namespace Blend
         // ---------------------------------------------------------------- input
         string HitAt(Point p)
         {
+            foreach (var kv in hits)                                       // a pill's x sits on top of the pill
+                if (kv.Key.StartsWith("del:") && kv.Value.Contains(p)) return kv.Key;
             foreach (var kv in hits)
             {
                 if (kv.Key == "list" || kv.Key == "grid" || kv.Key == "search" || kv.Key == "empty:card" || !kv.Value.Contains(p)) continue;
@@ -468,6 +491,12 @@ namespace Blend
         {
             base.OnMouseUp(e);
             if (ListActive && sc.MouseUp(e)) return;
+            if (e.Button == MouseButtons.Right)
+            {
+                string rk = HitAt(e.Location);
+                if (rk != null && (rk.StartsWith("src:") || rk.StartsWith("del:"))) ShowSourceMenu(rk.Substring(4), e.Location);
+                return;
+            }
             string key = HitAt(e.Location), was = pressed;
             pressed = null;
             Invalidate();
@@ -481,7 +510,8 @@ namespace Blend
             else if (key == "folder") OpenFolder();
             else if (key == "back") Back();
             else if (key == "clear") { searchBox.Text = ""; searchBox.Focus(); }
-            else if (key.StartsWith("lang:")) SetLang(key.Substring(5));
+            else if (key == "add") Import();
+            else if (key.StartsWith("del:")) DeleteSource(key.Substring(4));
             else if (key.StartsWith("src:")) SelectSource(key.Substring(4));
             else if (key.StartsWith("card:") && int.TryParse(key.Substring(5), out int ci) && ci >= 0 && ci < results.Count) _ = OpenAnimeAsync(results[ci]);
             else if (key.StartsWith("ep:") && int.TryParse(key.Substring(3), out int ei)) PlayEpisode(ei);
@@ -499,6 +529,7 @@ namespace Blend
         public void SetSearchTextForTest(string t) => searchBox.Text = t;
         public void SetDiagnosticForTest(string status, string diag) { this.status = status; diagnostic = diag; Invalidate(); }
         public void HoverForTest(string key) { hover = key; Invalidate(); }
+        public IReadOnlyList<PopupItem> SourceMenuForTest(string id) => SourceMenu(id);
 
         // ---------------------------------------------------------------- painting
         protected override void OnPaint(PaintEventArgs e)
@@ -512,18 +543,17 @@ namespace Blend
 
             StreamUi.DrawSearchBar(g, s, searchRect, searchBox, Selected != null ? "Search " + Selected.Name + "..." : "Pick a source", fBody, clearRect, hover == "clear");
 
-            foreach (var d in Shown)
-                if (hits.TryGetValue("src:" + d.Id, out var pr))
-                    StreamUi.DrawStatusPill(g, s, pr, SourceLabel(d), selectedId == d.Id, hover == "src:" + d.Id, fSmall);
-
-            var langKeys = hits.Keys.Where(k => k.StartsWith("lang:")).ToList();
-            if (langKeys.Count > 1)
-            {
-                var union = langKeys.Select(k => hits[k]).Aggregate(Rectangle.Union);
-                Theme.Fill(g, Rectangle.Inflate(union, S(2), S(2)), Theme.CardSoft, S(8));
-                foreach (var k in langKeys)
-                    StreamUi.DrawFilterPill(g, s, hits[k], k.Substring(5) == "all" ? "All" : k.Substring(5).ToUpperInvariant(), st.SourceLang == k.Substring(5), hover == k, fSmall);
-            }
+            foreach (var d in sources)
+                if (hits.TryGetValue("src:" + d.Id, out var pr) && hits.TryGetValue("del:" + d.Id, out var xr))
+                {
+                    bool on = selectedId == d.Id, overX = hover == "del:" + d.Id;
+                    StreamUi.DrawStatusPill(g, s, pr, "", on, hover == "src:" + d.Id || overX, fSmall);
+                    TextRenderer.DrawText(g, d.Name, fSmall, new Rectangle(pr.X, pr.Y, xr.Left - pr.X, pr.Height), on ? Theme.Ink : Theme.Sub, Ux.C);
+                    if (overX) Theme.Fill(g, xr, on ? Color.FromArgb(48, Theme.Ink) : Theme.CardHi, S(5));
+                    TextRenderer.DrawText(g, "×", fSmall, xr, on ? Theme.Ink : Theme.Dim, Ux.C);
+                }
+            if (hits.TryGetValue("add", out var addR))
+                StreamUi.DrawStatusPill(g, s, addR, "+", false, hover == "add", fBold);
 
             g.SetClip(gridArea);
             if (results.Count == 0)

@@ -75,6 +75,15 @@ namespace Blend
 
         public SourceClient(Func<ISourceFetcher> fetcher) { this.fetcher = fetcher; }
 
+        // " | page=<first 120 characters of what the page said, whitespace collapsed>" for the line under "No results"; "" when the page had no text
+        public static string PagePreview(string text)
+        {
+            string t = Regex.Replace(text ?? "", @"\s+", " ").Trim();
+            if (t.Length == 0) return "";
+            if (t.Length > 120) t = t.Substring(0, char.IsHighSurrogate(t[119]) ? 119 : 120);
+            return " | page=" + t;
+        }
+
         public async Task<List<SourceAnime>> SearchAsync(SourceDef d, string query, CancellationToken ct)
         {
             query = (query ?? "").Trim();

@@ -21,10 +21,11 @@ namespace Blend
     sealed class WebViewSourceFetcher : ISourceFetcher
     {
         const int NavigateMs = 30000, ChallengeMs = 180000, StreamWaitMs = 25000;
-        const int SilentChallengeMs = 4000, ReadPollMs = 250, ReadWaitMs = 5000;     // the site's own check gets 4 s to clear before the window opens; results are polled every 250 ms for 5 s
+        const int SilentChallengeMs = 5000, ReadPollMs = 250, ReadWaitMs = 5000;     // the site's own check (or redirect) gets 5 s to clear before the window opens; results are polled every 250 ms for 5 s
+        const int HostW = 1280, HostH = 800, OffScreen = -20000;                     // the browser window's size, and where it waits while hidden
 
-        // Does the page show a bot or script check right now? (Looked at only; Blend never answers one.) A plain synchronous expression.
-        const string ChallengeScript = "(function(){try{return /just a moment/i.test(document.title||'')||!!document.querySelector('#challenge-running,#cf-wrapper,iframe[src*=\"challenges.cloudflare.com\"]');}catch(e){return false;}})()";
+        // Does the page show a bot or script check (or the redirect after one) right now? (Looked at only; Blend never answers one.) A plain synchronous expression.
+        internal const string ChallengeScript = "(function(){try{return /just a moment|redirecting|checking your browser/i.test(document.title||'')||!!document.querySelector('#challenge-running,#cf-wrapper,#ddg-challenge,iframe[src*=\"challenges.cloudflare.com\"]');}catch(e){return false;}})()";
 
         // the script that reads a page. Selectors arrive as JSON data in "a"; nothing from a source is ever run as code.
         const string ReadScript = @"(function(a){
@@ -40,13 +41,14 @@ namespace Blend
     if (attr === 'href' || attr === 'src' || attr === 'data-src' || attr === 'data-original' || attr === 'poster') v = abs(v);
     return v.trim();
   }
-  var out = { rows: [], next: '', page: {}, count: 0, title: '', url: '', err: '' };
+  var out = { rows: [], next: '', page: {}, count: 0, title: '', url: '', err: '', text: '' };
   try {
     out.title = document.title || '';
     out.url = location.href;
     var items = [];
     try { items = document.querySelectorAll(a.item); } catch(e) { out.err = 'selector: ' + (e && e.message ? e.message : e); }
     out.count = items.length;
+    if (!items.length) out.text = (document.body ? document.body.innerText : '').slice(0, 400);
     for (var i = 0; i < items.length && i < 500; i++) {
       var r = {};
       for (var k in a.fields) r[k] = pick(items[i], a.fields[k]);
@@ -74,13 +76,13 @@ namespace Blend
         async Task EnsureAsync()
         {
             if (view != null) return;
-            host = new Form { Text = "Sources", ShowInTaskbar = false, StartPosition = FormStartPosition.CenterScreen, Size = new Size(1000, 700), Opacity = 0, FormBorderStyle = FormBorderStyle.SizableToolWindow };
-            host.FormClosing += (o, e) => { if (!disposed) { e.Cancel = true; HideHost(); } };     // closing it only hides it
+            host = new HostForm { Text = "Sources", ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = ParkedBounds(), FormBorderStyle = FormBorderStyle.SizableToolWindow };
+            host.FormClosing += (o, e) => { if (!disposed) { e.Cancel = true; HideHost(); } };     // closing it only parks it
             view = new WebView2 { Dock = DockStyle.Fill };
             host.Controls.Add(view);
-            host.Show();             // the browser needs a real window handle; it stays invisible until a check has to be shown
-            host.Visible = false;
-            host.Opacity = 1;
+            // A real desktop-sized window that is shown but parked far off-screen, not a hidden or zero-sized one: pages only run
+            // their lazy scripts (IntersectionObserver and the like) when the browser believes it is on screen.
+            host.Show();
             try
             {
                 Directory.CreateDirectory(Paths.WebView);
@@ -122,7 +124,9 @@ namespace Blend
                 e.Response = env.CreateWebResourceResponse(null, 403, "Blocked", "");
                 return;
             }
-            if (Uri.TryCreate(def.BaseUrl, UriKind.Absolute, out var b2) && string.Equals(u.Host, b2.Host, StringComparison.OrdinalIgnoreCase))
+            // the source's headers go on page loads only: the page's own XHR/fetch calls keep the headers (CSRF tokens and so on) the site's script set
+            if (e.ResourceContext == CoreWebView2WebResourceContext.Document
+                && Uri.TryCreate(def.BaseUrl, UriKind.Absolute, out var b2) && string.Equals(u.Host, b2.Host, StringComparison.OrdinalIgnoreCase))
                 foreach (var kv in def.Headers) e.Request.Headers.SetHeader(kv.Key, kv.Value);
             TryCapture(uri, e.Request.Headers);
         }
@@ -217,8 +221,22 @@ namespace Blend
             return await task;
         }
 
-        void ShowHost() { if (host != null && !host.IsDisposed) { host.Visible = true; host.Activate(); } }
-        void HideHost() { if (host != null && !host.IsDisposed) host.Visible = false; }
+        // shown without taking focus from Blend's own window
+        sealed class HostForm : Form { protected override bool ShowWithoutActivation => true; }
+
+        static Rectangle ParkedBounds() => new Rectangle(OffScreen, OffScreen, HostW, HostH);
+
+        // brings the browser on-screen (centred, shrunk to fit a small screen) so the user can pass a check
+        void ShowHost()
+        {
+            if (host == null || host.IsDisposed) return;
+            var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int w = Math.Min(HostW, wa.Width), h = Math.Min(HostH, wa.Height);
+            host.Bounds = new Rectangle(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h);
+            host.Activate();
+        }
+
+        void HideHost() { if (host != null && !host.IsDisposed) host.Bounds = ParkedBounds(); }
 
         // Every script Blend runs is one synchronous expression that returns text. ExecuteScriptAsync hands back that text JSON-encoded
         // once, so it is decoded once. Anything that is not text (an undefined result, or a Promise, which would arrive as {}) is null.
@@ -279,7 +297,8 @@ namespace Blend
                     result.Diagnostic = o == null
                         ? "the page did not answer the reading script"
                         : "url=" + MiniJson.Str(o, "url") + " | title=" + MiniJson.Str(o, "title") + " | matches=" + matches.ToString(CultureInfo.InvariantCulture)
-                          + (string.IsNullOrEmpty(MiniJson.Str(o, "err")) ? "" : " | error=" + MiniJson.Str(o, "err"));
+                          + (string.IsNullOrEmpty(MiniJson.Str(o, "err")) ? "" : " | error=" + MiniJson.Str(o, "err"))
+                          + (matches == 0 ? SourceClient.PagePreview(MiniJson.Str(o, "text")) : "");
                     if (matches > 0 || DateTime.UtcNow >= end) break;
                     await Task.Delay(ReadPollMs, ct);
                 }
