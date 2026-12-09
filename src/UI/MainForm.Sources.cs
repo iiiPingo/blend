@@ -24,6 +24,8 @@ namespace Blend
         string pendingSubsFor;
         string savedSubVisibility;                    // the subtitle visibility before a source's files turned subtitles on, put back afterwards
         string sourceReferer, sourceOrigin;                        // what the playing source's video was asked for with: for the log when it fails to load
+        IDictionary<string, string> sourceHeaders;                 // all of them, and the DoH proxy: subtitle sync reads the stream the way mpv does
+        string sourceProxy;
         ISourceFetcher sourceFetcher;
         SourceClient sourceClient;
         CancellationTokenSource resolvingSource;     // the page for a source episode is being searched for (no file is loaded yet, so closing the player must still stop it)
@@ -155,6 +157,7 @@ namespace Blend
             proxy = proxy ?? "http://127.0.0.1:1";                // (tests have no proxy running)
             // mpv's own option, hyphen not underscore: a "http_proxy=" key inside the lavf option lists is ignored. It covers HLS segments too.
             player.Set("http-proxy", proxy);
+            sourceProxy = proxy;
             sourceHeadersSet = true;                               // cleared together with the headers
             Log.Note("DoH relay for a stream whose host Windows DNS can't find");
         }
@@ -183,6 +186,7 @@ namespace Blend
             sourceOrigin = stream.Headers.TryGetValue("Origin", out var origin) ? origin : null;
             if (sourceReferer != null) player.Set("referrer", sourceReferer);
             if (stream.Headers.TryGetValue("User-Agent", out var ua)) player.Set("user-agent", ua);
+            sourceHeaders = stream.Headers;
             sourceHeadersSet = true;
         }
 
@@ -191,6 +195,7 @@ namespace Blend
         {
             sourceHeadersSet = false;
             sourceReferer = sourceOrigin = null;
+            sourceHeaders = null; sourceProxy = null;
             pendingSourceSubs = null; pendingSubsFor = null;
             if (player == null) return;
             // the stream's subtitle choices end with it: the user's own languages, and the visibility it had before
@@ -225,6 +230,8 @@ namespace Blend
         {
             if (player == null || !player.State.HasFile) return false;
             SaveResumeProgress();
+            CancelSubSync();
+            CancelStreamSubLookup();
             player.Command("stop");
             return true;
         }

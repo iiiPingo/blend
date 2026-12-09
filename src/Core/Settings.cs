@@ -78,6 +78,7 @@ namespace Blend
         public bool DiscordRpc;                          // discordrpc=1: show what's playing on local Discord app (off by default)
         public string DiscordClientId = "";              // discordclientid: optional Discord Application ID
         public bool AutoSyncSubs;                         // autosyncsubs: line subtitles up with the speech on open
+        public bool AutoLoadStreamSubtitles;             // autoloadstreamsubs=1: fetch an online subtitle for a stream that has none in your language (off by default)
         public bool ResumePlayback = true;               // resume=0: always start videos from the beginning
         public bool SmoothMotion;                        // smoothmotion=1: mpv display-resample interpolation
         public DialogueBoostLevel DialogueBoost = DialogueBoostLevel.Off; // dialogueboost=off|light|medium|strong (legacy 1 -> medium)
@@ -364,6 +365,7 @@ namespace Blend
                         case "malclientid": s.MalClientId = v; break;
                         case "discordclientid": s.DiscordClientId = v; break;
                         case "autosyncsubs": s.AutoSyncSubs = v == "1"; break;
+                        case "autoloadstreamsubs": s.AutoLoadStreamSubtitles = v == "1"; break;
                         case "resume": s.ResumePlayback = v != "0"; break;
                         case "smoothmotion": s.SmoothMotion = v == "1"; break;
                         case "dialogueboost": s.DialogueBoost = AudioFx.ParseDialogue(v); break;
@@ -607,6 +609,7 @@ namespace Blend
                 ["trackanilist"] = Flag(TrackAniList),
                 ["trackmal"] = Flag(TrackMal),
                 ["autosyncsubs"] = Flag(AutoSyncSubs),
+                ["autoloadstreamsubs"] = Flag(AutoLoadStreamSubtitles),
                 ["resume"] = Flag(ResumePlayback),
                 ["smoothmotion"] = Flag(SmoothMotion),
                 ["dialogueboost"] = AudioFx.DialogueKey(DialogueBoost),
@@ -691,7 +694,7 @@ namespace Blend
             "keepontop", "mini", "miniwindow", "pinstay", "screensharebar", "hold2x", "barhide", "showskip", "showanime4k", "showanime4konbar", "showcompare",
             "showbars", "showedit", "showqueue", "showcopy", "showspeed", "showrecent", "showrecentthumbs", "chapterticks", "seekpreview", "newwindow",
             "scrollstep", "seekshort", "seeklong", "zoomstep", "rememberzoomsession", "osdseconds", "autoskipintro", "autoskipoutro", "aniskip", "aniskipask", "renameformat", "renamepad", "lastfolder", "foldermenu", "taskbarbuttons", "taskbarprogress", "discordrpc", "discordclientid", "discordposter", "discordeptitle", "discordlink", "folderposters", "sourcesnewest", "animetitle", "sourcelang", "doh", "dohprovider",
-            "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "resume",
+            "trackwhen", "trackpercent", "trackminutes", "trackwatching", "trackanilist", "trackmal", "anilistclientid", "malclientid", "autosyncsubs", "autoloadstreamsubs", "resume",
             "smoothmotion", "dialogueboost", "nightmode", "eqpreset", "eqbands", "audiochannels", "audiobalance", "brightness", "contrast", "saturation", "gamma", "hue", "introskip", "autoplaynext", "queueorder", "queueshuffle", "queuerepeat", "snapkeyframes", "keeporiginalonsave", "originalsvaultmaxgb", "exportcopy",
             "exportfolder", "exportmb", "exportcap", "exportenc", "clipsize", "streaming", "nyaaurl", "rssfeeds", "streamtrackers", "hideanimeinmovies", "debridprovider", "debridapikey", "stremioaddons", "streamcache", "streamdownloaddir", "libraryfolders", "streamwindow", "subsourceapikey", "subdlapikey", "onlinesubprovider", "onlinesublang", "onlinesubhidehi", "onlinesubsavebeside", "onlinesubwindow", "watch", "audiolang", "sublang", "subfont",
             "subsize", "subpos", "subcolor", "suboutline", "subshadow", "subbox", "forceass",

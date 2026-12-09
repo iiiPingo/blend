@@ -57,6 +57,17 @@ namespace Blend
             return ext == ".srt" || ext == ".ass" || ext == ".vtt" ? ext : ".vtt";
         }
 
+        // An online subtitle fetched for the stream that is playing: moved in with the stream's own files, so it is cleared
+        // with them and never sits beside a video of the user's.
+        public static string KeepForStream(string file)
+        {
+            string dir = Dir;
+            Directory.CreateDirectory(dir);
+            string kept = Path.Combine(dir, "online_" + Guid.NewGuid().ToString("N").Substring(0, 8) + Path.GetExtension(file).ToLowerInvariant());
+            File.Move(file, kept);
+            return kept;
+        }
+
         // Clears the last episode's files, then downloads each subtitle. fallback: the video's own headers, for what a subtitle's request lacked.
         // Returns the ones that came back as real subtitle files, each with its LocalPath; an empty answer, a web page or an error is skipped.
         public static async Task<List<SourceSubtitle>> PrefetchAsync(IList<SourceSubtitle> subs, IDictionary<string, string> fallback, CancellationToken ct)

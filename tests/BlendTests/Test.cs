@@ -13,6 +13,7 @@ using Microsoft.Win32;
 namespace Blend
 {
     // BlendTests.exe            run every check (sandboxed: temp BLEND_DATA, HKCU\Software\Blend-Sandbox)
+    // BlendTests.exe --filter NAME   run only the suites whose name contains NAME
     // BlendTests.exe render DIR draw the player, popups, setup card and settings offscreen in Dark and OLED
     // BlendTests.exe logo DIR   write the logo options (.svg per option, plus the options sheet as .svg and .png)
     // BlendTests.exe icon FILE  write the multi-size app icon
@@ -23,6 +24,7 @@ namespace Blend
         static int pass, fail;
         static StreamWriter outFile;
         static string sandbox;
+        static string only;      // --filter
 
         [STAThread]
         static int Main(string[] args)
@@ -40,6 +42,7 @@ namespace Blend
                 if (args.Length >= 2 && args[0] == "render") { Render(args[1]); return 0; }
                 if (args.Length >= 2 && args[0] == "logo") { LogoSheet.Write(args[1]); Say("logo options written"); return 0; }
                 if (args.Length >= 2 && args[0] == "preview") { LogoSheet.WriteAccentPreview(args[1]); Say("logo preview written"); return 0; }
+                if (args.Length >= 2 && args[0] == "--filter") only = args[1];
                 Run("Paths", Paths_);
                 Run("Settings", Settings_);
                 Run("Anime4K", Anime4K_);
@@ -134,8 +137,9 @@ namespace Blend
                 Run("Blend17Doh", Blend17Doh_);
                 Run("Blend17DohProxy", Blend17DohProxy_);
                 Run("Blend17FolderPosters", Blend17FolderPosters_);
+                Run("BlendStreamSub", BlendStreamSub_);
                 if (OnHiddenDesktop) { Run("Blend17FolderPostersWindow", Blend17FolderPostersWindow_); Run("Blend17SourcesReopenWindow", Blend17SourcesReopenWindow_); Run("Blend17SniffForwardWindow", Blend17SniffForwardWindow_); Run("Blend17QualityWindow", Blend17QualityWindow_); Run("Blend17SourceSubsWindow", Blend17SourceSubsWindow_); Run("Blend17BlobSubtitlesWindow", Blend17BlobSubtitles_); Run("Blend17EpisodePagesWindow", Blend17EpisodePagesWindow_); Run("Blend17DisposedCoverWindow", Blend17DisposedCoverWindow_); Run("Blend17SwitchStopsWindow", Blend17SwitchStopsWindow_); Run("Blend17SourceStateWindow", Blend17SourceStateWindow_); Run("Blend17ListChooserWindow", Blend17ListChooserWindow_); Run("Blend17EpisodeCardsWindow", Blend17EpisodeCardsWindow_); Run("Blend17SourcesLookWindow", Blend17SourcesLookWindow_); Run("Blend17DohWindow", Blend17DohWindow_); Run("Blend17SourcesWindow", Blend17SourcesWindow_); Run("Blend17MouseWindow", Blend17MouseWindow_); Run("Blend17AnimeWindow", Blend17AnimeWindow_); Run("Blend17Window", Blend17Window_); Run("Blend17SeasonWindow", Blend17SeasonWindow_); Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); Run("Stage1Window", Stage1Window_); Run("Stage2Window", Stage2Window_); Run("StageAFollowUp", StageAFollowUp_); Run("SpeedAndSmoothWindow", SpeedAndSmoothWindow_); Run("MultiWindowAccentIcon", MultiWindowAccentIcon_); Run("PerMonitorDpiDialogs", PerMonitorDpiDialogs_); Run("QueueReliability", QueueReliability_); Run("QueueOrderShuffleRepeat", QueueOrderShuffleRepeat_); Run("LockVideoShapeWindow", LockVideoShapeWindow_); Run("CloseVideoAndSkipLabelWindow", CloseVideoAndSkipLabelWindow_); Run("QueueStayOpen", QueueStayOpen_); Run("PictureWindow", PictureWindow_); Run("AnimeWindow", AnimeWindow_); Run("TaskbarButtons", TaskbarButtons_); Run("DiscordCard", DiscordCard_); Run("Round3Window", Round3Window_); Run("Round3Requests", Round3Requests_); Run("SyncLog", SyncLog_); Run("Blend12Audit", Blend12Audit_); Run("Blend12Stage2", Blend12Stage2_); Run("Blend12Stage3A", Blend12Stage3A_); Run("Blend12Stage3B", Blend12Stage3B_); Run("BlendStreamWindow", BlendStreamWindow_); Run("BlendRecentWindow", BlendRecentWindow_); }
-                else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
+                else if (only == null) { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
                 Say(pass + " checks, " + fail + " failed");
                 return fail == 0 ? 0 : 1;
             }
@@ -151,6 +155,7 @@ namespace Blend
         static void Say(string s) { Console.WriteLine(s); outFile?.WriteLine(s); }
         static void Run(string name, Action a)
         {
+            if (only != null && name.IndexOf(only, StringComparison.OrdinalIgnoreCase) < 0) return;
             try { a(); }
             catch (Exception ex) { fail++; Say("  FAIL  " + name + " threw " + ex); }
         }

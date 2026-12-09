@@ -1916,6 +1916,7 @@ namespace Blend
                         PreferredFileId = strm.IsDirect ? (int?)null : strm.PreferredTorrFileId,
                         DisplayTitle = display,
                         CleanName = true,
+                        Media = selectedMedia == null ? null : new StreamMediaId { ImdbId = selectedMedia.ImdbId, IsSeries = selectedMedia.IsSeries, Season = selectedEpisode?.Season, Episode = selectedEpisode?.Episode },
                         // a link already says what the file is; a torrent file is only known once it is resolved
                         SuggestedFileName = strm.IsDirect ? MediaNaming.FileName(cleanTitle, null, strm.Url) : cleanTitle,
                         KnownSizeBytes = strm.SizeBytes,

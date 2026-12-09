@@ -112,6 +112,7 @@ namespace Blend
                     { "subbox", On(() => st.Subs.Box, v => st.Subs.Box = v) },
                     { "forceass", On(() => st.Subs.ForceAss, v => st.Subs.ForceAss = v) },
                     { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
+                    { "autoloadstreamsubs", On(() => st.AutoLoadStreamSubtitles, v => st.AutoLoadStreamSubtitles = v) },
                     { "streaming", On(() => st.Streaming, v => st.Streaming = v) },
                     { "hideanimeinmovies", On(() => st.HideAnimeInMovies, v => st.HideAnimeInMovies = v) },
                     { "doh", On(() => st.DohEnabled, v => st.DohEnabled = v) },
@@ -294,6 +295,7 @@ namespace Blend
                         Toggle_("subbox", "Background box"),
                         Toggle_("forceass", "Force style on .ASS", "Off keeps styled subtitles and signs exactly as they were made"),
                         Toggle_("autosyncsubs", "Auto-sync subtitles", "Lines subtitles up with speech when a video opens, with Undo"),
+                        Toggle_("autoloadstreamsubs", "Auto-load online subtitles on streams", "Fetch matching subtitles automatically when a stream has none in your preferred language"),
                         Buttons(Btn("subreset", "Reset style")));
                     yield return Card("Online subtitles",
                         Note(() => "OpenSubtitles works out of the box with no API key. Add free personal keys below to also browse SubSource or SubDL."),
@@ -644,6 +646,7 @@ namespace Blend
             ["subbox"] = "sub subs subtitle background box",
             ["forceass"] = "sub subs subtitle ass ssa styled",
             ["autosyncsubs"] = "sub subs subtitle sync timing ffmpeg",
+            ["autoloadstreamsubs"] = "stream streams streaming sub subs subtitle subtitles auto automatic online arabic english opensubtitles download",
             ["subreset"] = "sub subs subtitle reset style",
             ["subsourceapikey"] = "opensubtitles subsource subdl online subtitles arabic english download api key",
             ["subdlapikey"] = "opensubtitles subdl subsource online subtitles arabic english download api key",

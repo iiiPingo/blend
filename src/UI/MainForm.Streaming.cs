@@ -184,6 +184,8 @@ namespace Blend
             CancelAndDispose(ref streamCts);
             HideStreamStatus();
             CancelAndClearStreamDownload();
+            CancelSubSync();
+            CancelStreamSubLookup();
             string oldHash = CurrentStreamHash;
             IsStream = false;
             CurrentDisplayName = null;
@@ -563,8 +565,8 @@ namespace Blend
                 f.SourceClientFactory = () => SourcesClient;
                 f.SourceNotice = ShowToast;
                 f.FolderPosterSearch = (q, ct) => aniSkip.SearchAsync(q, ct);
-                f.SourcePlaySelected += pick => _ = PlaySourceAsync(pick);
-                f.StreamSelected += link => _ = OpenTorrentAsync(link);
+                f.SourcePlaySelected += pick => { pickedMedia = null; _ = PlaySourceAsync(pick); };
+                f.StreamSelected += link => { pickedMedia = null; _ = OpenTorrentAsync(link); };
                 f.StreamPickSelected += pick =>
                 {
                     if (pick == null || string.IsNullOrWhiteSpace(pick.Url)) return;
@@ -579,6 +581,7 @@ namespace Blend
                     }
 
                     bool save = mode == DownloadMode.StreamAndDownload;
+                    pickedMedia = pick.Media;      // Movies & Series knows the exact title and episode, for online subtitles
                     if (pick.IsDirectHttp)
                         OpenDirectStream(pick.Url, pick.DisplayTitle, save, pick.KnownSizeBytes, pick.SuggestedFileName,
                             MediaNaming.Subfolder(pick.CleanName, pick.PackFolderName, false, null));

@@ -109,10 +109,29 @@ namespace Blend
 
         public Task SyncSubtitlesNow() => SyncSubtitles(true);
 
+        // a stream: a few minutes of audio around where it is playing, read with the same headers mpv was given
+        async Task<SubSync.Result> DetectStreamSync(string ffmpeg, string url, MediaTrack sub, MediaTrack audio, CancellationToken ct)
+        {
+            double position = player.State.Position, duration = player.State.Duration;
+            string text = null;
+            if (sub.External)
+            {
+                text = await SubSyncRun.SubtitleTextAsync(ffmpeg, url, sub, ct);
+                if (text == null) return new SubSync.Result { Reason = "Couldn't read this subtitle file" };
+            }
+            var source = new SubSyncRun.StreamSource { Url = url, Headers = sourceHeaders, Proxy = sourceProxy };
+            int audioFf = audio != null && !audio.External ? audio.FfIndex : -1;
+            if (audio != null && audio.External && SubSyncRun.IsHttp(audio.ExternalFile)) source.Url = audio.ExternalFile;
+            var r = await SubSyncRun.DetectStreamAsync(ffmpeg, source, audioFf, sub, text, position, duration, ct);
+            if (r != null && !string.IsNullOrEmpty(r.Reason) && TrackPicker.IsSignsOnly(sub))
+                r.Reason = "This subtitle track looks like signs and songs only";
+            return r;
+        }
+
         async Task SyncSubtitles(bool manual)
         {
-            if (IsStream) { if (manual) ShowToast("Not available while streaming"); return; }
             if (player == null || closing) return;
+            bool stream = IsStream;
             if (syncCts != null) { if (manual) ShowToast("Already syncing subtitles"); return; }
             string path = player.State.Path;
             var sub = SelectedTrack("sub");
@@ -141,6 +160,7 @@ namespace Blend
                         ffmpeg = await tools.EnsureFfmpegAsync(p => { }, cts.Token);
                     }
                     if (ffmpeg == null) failed = true;
+                    else if (stream) r = await DetectStreamSync(ffmpeg, path, sub, audio, cts.Token);
                     else
                     {
                         string text = await SubSyncRun.SubtitleTextAsync(ffmpeg, path, sub, cts.Token);
@@ -153,7 +173,7 @@ namespace Blend
                 }
             }
             catch (OperationCanceledException) { return; }
-            catch (Exception ex) { Log.Note("subsync: " + ex.Message); failed = true; }
+            catch (Exception ex) { Log.Note("subsync: " + (stream ? ex.GetType().Name : ex.Message)); failed = true; }     // (never a stream's address)
             finally { if (syncCts == cts) { syncCts = null; cts.Dispose(); } }
             if (cts.IsCancellationRequested || closing || player == null) return;
             // the same video and the same subtitle track as when it started

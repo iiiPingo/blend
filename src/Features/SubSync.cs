@@ -18,6 +18,8 @@ namespace Blend
         public const double MinOffset = 0.25;            // smaller than this is already in sync
         public const double MinPeak = 0.12, MinZ = 5, MinLead = 0.04;   // how sure it has to be
         public const double LongestCue = 12;             // cues longer than this are notes or signs, not speech
+        public const double StreamSeconds = 180;         // a stream is only listened to for this long, never scanned whole
+        public const double StreamMinSeconds = 60;       // less audio than this is too little to be sure of anything
 
         public struct Interval
         {
@@ -286,13 +288,31 @@ namespace Blend
         }
 
         // same as Detect, but returns a plain reason when the track has too little dialogue or speech
-        public static Result DetectDetailed(byte[] pcm, int count, string subtitleText)
+        public static Result DetectDetailed(byte[] pcm, int count, string subtitleText) => DetectCues(pcm, count, Intervals(subtitleText));
+
+        // the cues' times count from where the audio starts
+        public static Result DetectCues(byte[] pcm, int count, IList<Interval> cues)
         {
-            var cues = Intervals(subtitleText);
-            if (cues.Count < 5) return new Result { Reason = "Not enough dialogue lines in this subtitle track" };
+            if (cues == null || cues.Count < 5) return new Result { Reason = "Not enough dialogue lines in this subtitle track" };
             var voice = Voice(Envelope(pcm, count));
             if (voice.Length == 0 || !voice.Any(v => v > 0)) return new Result { Reason = "No speech found in this audio track" };
             return Correlate(voice, Mask(cues, voice.Length));
         }
+
+        // ------------------------------------------------------------ streams: one short window of audio
+        // Where to start listening: around where you are, or at the first line when the video has only just started.
+        // cues is null when they aren't known yet (a track inside the stream).
+        public static double StreamWindowStart(IList<Interval> cues, double position, double duration)
+        {
+            double start = position > 5 ? position - StreamSeconds / 2
+                : cues != null && cues.Count > 0 ? cues[0].Start - 10 : 0;
+            if (duration > 0) start = Math.Min(start, duration - StreamSeconds);
+            return Math.Floor(Math.Max(0, start));
+        }
+
+        // the cues that fall inside the window, with times counted from its start
+        public static List<Interval> InWindow(IEnumerable<Interval> cues, double start, double length = StreamSeconds) =>
+            cues.Where(c => c.End > start && c.Start < start + length)
+                .Select(c => new Interval(Math.Max(0, c.Start - start), Math.Min(length, c.End - start))).ToList();
     }
 }

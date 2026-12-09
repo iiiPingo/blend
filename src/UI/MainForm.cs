@@ -528,7 +528,8 @@ namespace Blend
             if (subs.Count > 0) AddSubtitles(subs);        // dropped subtitles win over the preference
             CarrySecondarySub(mainSub);
             bool folderOffset = !IsStream && ApplyFolderSubOffset(loadedPath);
-            if (!IsStream && st.AutoSyncSubs && !folderOffset) _ = AutoSyncAfterLoad(loadedPath);     // a saved offset is the user's choice
+            if (st.AutoSyncSubs && !folderOffset) _ = AutoSyncAfterLoad(loadedPath);     // a saved offset is the user's choice
+            if (IsStream) _ = AutoLoadStreamSubtitle(loadedPath);     // after the source's own subtitles went in
             pendingResumePath = null;
             pendingResumeFromSave = false;
             if (!string.IsNullOrEmpty(pendingSaveReopenPath) && string.Equals(loadedPath, pendingSaveReopenPath, StringComparison.OrdinalIgnoreCase))
@@ -835,6 +836,7 @@ namespace Blend
         {
             if (string.IsNullOrEmpty(path)) return;
             if (player == null) { pendingFile = path; return; }
+            pickedMedia = null;
             if (IsDebridKey(path)) { ShowToast("Open the torrent again to continue"); return; }    // not a real address: mpv never gets it
             if (IsSourceKey(path)) { ShowToast("Open the show again from Sources to continue"); return; }
             if (TorrEngine.IsMagnet(path) || TorrEngine.IsTorrentFile(path) || TorrEngine.IsTorrentUrl(path))
@@ -857,6 +859,7 @@ namespace Blend
                 previousPath = player.State.Path;
                 previousPosition = player.State.Position;
             }
+            ClaimPickedMedia(path, isStreamLoad);
             loadingPath = path;
             streamFrameFor = null;
             recentFrameCapturedFor = null;
@@ -877,6 +880,7 @@ namespace Blend
             pendingSpeed = null;
             autoSkip.Disarm();
             CancelSubSync();                 // a sync for the old video is no use now
+            CancelStreamSubLookup();         // nor is a subtitle being fetched for it
             CancelAndClearStreamDownload();
             skipToast.Dismiss();
             // per-video tweaks start fresh, track picks included
@@ -904,6 +908,7 @@ namespace Blend
             CancelSeekThumbs();
             CancelAniSkip();
             CancelSubSync();
+            CancelStreamSubLookup();
             CancelAndDispose(ref probeCts);
             CancelAndDispose(ref thumbCts);
             CancelAndDispose(ref recentThumbCts);
@@ -3015,6 +3020,7 @@ namespace Blend
             gestures.Cancel();
             EndBoost();
             CancelSubSync();
+            CancelStreamSubLookup();
             closing = true;
             ticker.Stop();
             CancelAndDispose(ref setupCts);
