@@ -38,17 +38,24 @@ namespace Blend
             Eq("cloudflare", DohProviders.Normalize("nonsense"), "an unknown provider reads as Cloudflare");
             Eq("system", DohProviders.Normalize("system"), "System stays System");
 
-            // settings: on by default, saved and read back
+            // settings: off by default (opt-in), saved and read back
             string f = Path.Combine(sandbox, "doh.ini");
             var st = new Settings();
-            Ok(st.DohEnabled && st.DohProvider == "cloudflare", "encrypted DNS starts on, with Cloudflare");
+            Ok(!st.DohEnabled && st.DohProvider == "cloudflare", "encrypted DNS starts off, with Cloudflare ready as the choice");
+            Ok(!Doh.Apply(st) || !Doh.Active, "with encrypted DNS off, no relay is started");
+            Ok(!Doh.Active && Doh.ProxyUrl == null, "with encrypted DNS off, nothing listens on a port");
             st.Save(f);
             string text = File.ReadAllText(f);
-            Ok(text.Contains("doh=1") && text.Contains("dohprovider=cloudflare"), "both settings are written");
+            Ok(text.Contains("doh=0") && text.Contains("dohprovider=cloudflare"), "both settings are written");
+            File.WriteAllText(f, "theme=dark\r\n");
+            Ok(!Settings.Load(f).DohEnabled, "a settings file with no doh line reads as off");
+            File.WriteAllText(f, "doh=1\r\n");
+            Ok(Settings.Load(f).DohEnabled, "doh=1 (the user turned it on) reads as on");
+            st.DohEnabled = true; st.Save(f);
             st.DohEnabled = false; st.DohProvider = "quad9"; st.Save(f);
             var back = Settings.Load(f);
             Ok(!back.DohEnabled && back.DohProvider == "quad9", "a changed choice is read back");
-            File.WriteAllText(f, "dohprovider=nonsense\r\n");
+            File.WriteAllText(f, "doh=1\r\ndohprovider=nonsense\r\n");
             Ok(Settings.Load(f).DohEnabled && Settings.Load(f).DohProvider == "cloudflare", "a bad provider reads as Cloudflare, and DoH stays on");
 
             // the browser's setting for each choice
@@ -58,6 +65,19 @@ namespace Blend
             Ok(mode == "automatic" && tpl == "", "System default: automatic");
             Doh.WebViewMode(new Settings { DohEnabled = false, DohProvider = "quad9" }, out mode, out tpl);
             Ok(mode == "automatic" && tpl == "", "switched off: automatic");
+
+            // crash.log never gets a subtitle's web address
+            SubtitleFiles.DirOverride = Path.Combine(sandbox, "subs-log");
+            SubtitleFiles.FetchOverride = (u, h, c) => System.Threading.Tasks.Task.FromResult(System.Text.Encoding.UTF8.GetBytes("<!doctype html><p>blocked</p>"));
+            try
+            {
+                var subs = new System.Collections.Generic.List<SourceSubtitle> { new SourceSubtitle { Url = "https://secret-sub.test/ep1.vtt" } };
+                SubtitleFiles.PrefetchAsync(subs, null, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+                string log = File.Exists(Paths.CrashLog) ? File.ReadAllText(Paths.CrashLog) : "";
+                Ok(log.Contains("skipped a subtitle"), "the skipped subtitle is still noted");
+                Ok(!log.Contains("secret-sub.test"), "its web address is not written to crash.log");
+            }
+            finally { SubtitleFiles.DirOverride = null; SubtitleFiles.FetchOverride = null; }
 
             // wire format
             byte[] q = DohResolver.BuildQuery("site.example.test", 28);

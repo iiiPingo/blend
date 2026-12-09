@@ -67,7 +67,7 @@ namespace Blend
         public bool FolderPosters;                       // folderposters=1: cover art on the Downloads library's anime folders (sends the folder name, not the path, to AniList; off by default)
         public string AnimeTitle = "english";            // animetitle=english|romaji: which title Blend shows for an anime (never changes matching)
         public string SourceLang = "all";                // sourcelang=all|<language code>: the Sources tab's language filter
-        public bool DohEnabled = true;                   // doh=0: no built-in encrypted DNS (Windows' own DNS is used)
+        public bool DohEnabled;                          // doh=1: built-in encrypted DNS (off by default: Windows' own DNS is used)
         public string DohProvider = "cloudflare";        // dohprovider=cloudflare|google|quad9|system
         public string TrackWhen = "percent";             // trackwhen=percent|outro|end|manual
         public int TrackPercent = 80;                    // trackpercent: 50..100
@@ -349,7 +349,7 @@ namespace Blend
                         case "folderposters": s.FolderPosters = v == "1"; break;
                         case "sourcesnewest": s.SourcesNewestFirst = v == "1"; break;
                         case "animetitle": s.AnimeTitle = v.Equals("romaji", StringComparison.OrdinalIgnoreCase) ? "romaji" : "english"; break;
-                        case "doh": s.DohEnabled = v != "0"; break;
+                        case "doh": s.DohEnabled = v == "1"; break;
                         case "dohprovider": s.DohProvider = DohProviders.Normalize(v.Trim().ToLowerInvariant()); break;
                         case "sourcelang": s.SourceLang = v.Trim().ToLowerInvariant() is string sl && System.Text.RegularExpressions.Regex.IsMatch(sl, "^[a-z]{2,3}$") ? sl : "all"; break;
                         case "discordeptitle": s.DiscordEpisodeTitle = v == "1"; break;

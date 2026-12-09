@@ -3594,7 +3594,7 @@ namespace Blend
                         string tag = item.IsCloudOnly ? "Cloud" : "Linked";
                         int tw = MeasureSingleWidth(tag, fBadge) + S(12);
                         var tR = new Rectangle(mainThumb.X + S(6), mainThumb.Y + S(6), tw, S(19));
-                        Theme.Fill(g, tR, Color.FromArgb(204, 14, 14, 18), S(5));
+                        Theme.Fill(g, tR, Theme.PosterChip, S(5));
                         Theme.Stroke(g, new RectangleF(tR.X + 0.5f, tR.Y + 0.5f, tR.Width - 1, tR.Height - 1),
                             item.IsCloudOnly ? Color.FromArgb(145, Theme.Accent) : Color.FromArgb(64, 255, 255, 255), S(5), 1f);
                         TextRenderer.DrawText(g, tag, fBadge, tR, item.IsCloudOnly ? Theme.Accent : Theme.Sub, Ux.C);
@@ -3604,14 +3604,14 @@ namespace Blend
                     {
                         var pbR = PosterBtnRect(dr);
                         bool pbHot = pbR.Contains(PointToClient(Control.MousePosition));
-                        Theme.Fill(g, pbR, pbHot ? Theme.Accent : Color.FromArgb(204, 14, 14, 18), S(5));
+                        Theme.Fill(g, pbR, pbHot ? Theme.Accent : Theme.PosterChip, S(5));
                         TextRenderer.DrawText(g, "Change poster", fBadge, pbR, pbHot ? Color.White : Theme.Text, Ux.C);
                     }
 
                     string epBadge = item.EpisodeCount == 1 ? "1 ep" : item.EpisodeCount.ToString(CultureInfo.InvariantCulture) + " eps";
                     int bw = MeasureSingleWidth(epBadge, fBadge) + S(12);
                     var bR = new Rectangle(mainThumb.Right - S(6) - bw, mainThumb.Bottom - S(6) - S(19), bw, S(19));
-                    Theme.Fill(g, bR, Color.FromArgb(204, 14, 14, 18), S(5));
+                    Theme.Fill(g, bR, Theme.PosterChip, S(5));
                     TextRenderer.DrawText(g, epBadge, fBadge, bR, Theme.Text, Ux.C);
                 }
                 else
@@ -3626,7 +3626,7 @@ namespace Blend
                             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             g.DrawImage(thumbImg, thumbR);
                             if (hover)
-                                g.FillRectangle(Theme.Brush(Color.FromArgb(72, 0, 0, 0)), thumbR);
+                                g.FillRectangle(Theme.Brush(Theme.PosterHoverShade), thumbR);
                         }
                         else
                         {
@@ -3642,7 +3642,7 @@ namespace Blend
                     {
                         int cw = MeasureSingleWidth("Cloud", fBadge) + S(12);
                         var cR = new Rectangle(thumbR.Right - S(6) - cw, thumbR.Y + S(6), cw, S(19));
-                        Theme.Fill(g, cR, Color.FromArgb(204, 14, 14, 18), S(5));
+                        Theme.Fill(g, cR, Theme.PosterChip, S(5));
                         Theme.Stroke(g, new RectangleF(cR.X + 0.5f, cR.Y + 0.5f, cR.Width - 1, cR.Height - 1),
                             Color.FromArgb(145, Theme.Accent), S(5), 1f);
                         TextRenderer.DrawText(g, "Cloud", fBadge, cR, Theme.Accent, Ux.C);
@@ -3652,7 +3652,7 @@ namespace Blend
                     {
                         int playSz = S(32);
                         var playR = new Rectangle(thumbR.X + (thumbR.Width - playSz) / 2, thumbR.Y + (thumbR.Height - playSz) / 2, playSz, playSz);
-                        Theme.Fill(g, playR, hover ? Theme.Accent : Color.FromArgb(140, 14, 14, 18), playSz / 2f);
+                        Theme.Fill(g, playR, hover ? Theme.Accent : Theme.PosterPlay, playSz / 2f);
                         using (var fIcon = Theme.Icons(10f, s))
                             Theme.Glyph(g, Theme.GPlay, fIcon, playR, hover ? Theme.Ink : Theme.Text);
                     }

@@ -147,8 +147,8 @@ namespace Blend
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 string tmp = path + ".tmp";
                 File.WriteAllText(tmp, text, new UTF8Encoding(false));
-                if (File.Exists(path)) File.Delete(path);
-                File.Move(tmp, path);
+                if (File.Exists(path)) File.Replace(tmp, path, null);     // one step: the old list stays until the new one is complete
+                else File.Move(tmp, path);
             });
         }
     }

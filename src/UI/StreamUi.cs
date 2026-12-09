@@ -78,7 +78,7 @@ namespace Blend
                 if (progressFraction > 0f)
                 {
                     int barH = Math.Max(S(s, 3), 3);
-                    g.FillRectangle(Theme.Brush(Color.FromArgb(160, 0, 0, 0)), new Rectangle(pr.X, pr.Bottom - barH, pr.Width, barH));
+                    g.FillRectangle(Theme.Brush(Theme.PosterShade), new Rectangle(pr.X, pr.Bottom - barH, pr.Width, barH));
                     int fillW = Math.Max(barH, (int)Math.Round(pr.Width * Math.Max(0f, Math.Min(1f, progressFraction))));
                     g.FillRectangle(Theme.Brush(Theme.Accent), new Rectangle(pr.X, pr.Bottom - barH, fillW, barH));
                 }
@@ -86,7 +86,7 @@ namespace Blend
             g.Restore(state);
 
             Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1),
-                hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Color.FromArgb(40, 255, 255, 255)), S(s, 7), Math.Max(1, s));
+                hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.PosterHairline), S(s, 7), Math.Max(1, s));
 
             // top-right dark translucent progress pill
             int ph = S(s, 20);
@@ -95,8 +95,8 @@ namespace Blend
             {
                 int pw = Measure(progressLabel, fBadge) + S(s, 12);
                 progR = new Rectangle(pr.Right - S(s, 6) - pw, pr.Y + S(s, 6), pw, ph);
-                Theme.Fill(g, progR, Color.FromArgb(204, 14, 14, 18), S(s, 5));
-                Theme.Stroke(g, new RectangleF(progR.X + 0.5f, progR.Y + 0.5f, progR.Width - 1, progR.Height - 1), Color.FromArgb(48, 255, 255, 255), S(s, 5), 1f);
+                Theme.Fill(g, progR, Theme.PosterChip, S(s, 5));
+                Theme.Stroke(g, new RectangleF(progR.X + 0.5f, progR.Y + 0.5f, progR.Width - 1, progR.Height - 1), Theme.PosterEdge, S(s, 5), 1f);
                 TextRenderer.DrawText(g, progressLabel, fBadge, progR, Theme.Text, Ux.C);
             }
 

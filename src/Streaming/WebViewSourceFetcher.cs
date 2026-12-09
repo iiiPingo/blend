@@ -305,7 +305,7 @@ namespace Blend
         {
             if (!rejectedSubs.Add(uri)) return;
             subs.RemoveAll(x => string.Equals(x.Url, uri, StringComparison.OrdinalIgnoreCase));
-            Log.Note("Sources: left out " + uri + " (" + why + ")");
+            Log.Note("Sources: left out a subtitle (" + why + ")");
         }
 
         void AddSubtitle(string uri, Dictionary<string, string> headers, bool verified, TaskCompletionSource<SourceStream> forPage)
@@ -533,7 +533,7 @@ namespace Blend
                     if (matches > 0 && ready == 0 && last)
                     {
                         result.Diagnostic += " | discarded: " + matches.ToString(CultureInfo.InvariantCulture) + " items matched but none has a " + (MiniJson.Str(o, "missing") ?? "title and link") + " after " + (ReadWaitMs / 1000).ToString(CultureInfo.InvariantCulture) + " s";
-                        Log.Note("Sources: " + result.Diagnostic);
+                        Log.Note("Sources: " + matches.ToString(CultureInfo.InvariantCulture) + " items matched but none was complete");     // (the page's address stays out of crash.log)
                     }
                     if (ready > 0 || last) break;
                     await Task.Delay(ReadPollMs, ct);
@@ -615,8 +615,7 @@ namespace Blend
                 // a blob: track that was never read out has nothing to give mpv
                 stream.Subtitles = subs.Where(x => !x.IsBlob || x.Verified && x.Content != null).ToList();
                 if (IsWatchPage(url))
-                    Log.Note("Sources: Captured " + stream.Subtitles.Count.ToString(CultureInfo.InvariantCulture) + " subtitle track(s)" +
-                        (stream.Subtitles.Count > 0 ? ": " + string.Join(" ", stream.Subtitles.Select(x => x.Url)) : ""));
+                    Log.Note("Sources: Captured " + stream.Subtitles.Count.ToString(CultureInfo.InvariantCulture) + " subtitle track(s)");
                 try   // the video's address is found: a slow cookie jar costs the cookies, not the video
                 {
                     var cookies = await Bounded(view.CoreWebView2.CookieManager.GetCookiesAsync(stream.Url), 5000, ct, "reading cookies");

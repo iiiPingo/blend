@@ -252,7 +252,7 @@ namespace Blend
             string visible = player.Get("sub-visibility");
             if (visible == "no") subtitlesHidden = true;
             else { savedSubVisibility = savedSubVisibility ?? visible ?? "yes"; player.Set("sub-visibility", "yes"); subtitlesHidden = false; }
-            Log.Note("Sources: added " + subs.Count.ToString(CultureInfo.InvariantCulture) + " subtitle track(s) the page offered: " + string.Join(" ", subs.Select(x => x.Url)));
+            Log.Note("Sources: added " + subs.Count.ToString(CultureInfo.InvariantCulture) + " subtitle track(s) the page offered");
             _ = EnsureSubtitleSelectedAsync();
         }
 

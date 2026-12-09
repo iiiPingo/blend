@@ -927,7 +927,7 @@ namespace Blend
                 {
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.DrawImage(pic, thumbR);
-                    if (hot) g.FillRectangle(Theme.Brush(Color.FromArgb(72, 0, 0, 0)), thumbR);
+                    if (hot) g.FillRectangle(Theme.Brush(Theme.PosterHoverShade), thumbR);
                 }
                 else Theme.FillGradient(g, thumbR, Theme.CardSoft, Theme.FieldTop, S(7));
             }
@@ -939,7 +939,7 @@ namespace Blend
             {
                 int playSz = S(32);
                 var playR = new Rectangle(thumbR.X + (thumbR.Width - playSz) / 2, thumbR.Y + (thumbR.Height - playSz) / 2, playSz, playSz);
-                Theme.Fill(g, playR, hot ? Theme.Accent : Color.FromArgb(140, 14, 14, 18), playSz / 2f);
+                Theme.Fill(g, playR, hot ? Theme.Accent : Theme.PosterPlay, playSz / 2f);
                 using (var fIcon = Theme.Icons(10f, s))
                     Theme.Glyph(g, Theme.GPlay, fIcon, playR, hot ? Theme.Ink : Theme.Text);
             }

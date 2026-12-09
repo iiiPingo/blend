@@ -21,6 +21,14 @@ namespace Blend
         public static Color CardHover => P.CardHover;
         public static Color Border => P.Border;
         public static Color Hairline => P.Hairline;   // empty on Dark
+
+        // overlays drawn on top of posters and thumbnails: the same in Dark and OLED, since they sit on a picture, not on the theme
+        public static readonly Color PosterShade = Color.FromArgb(160, 0, 0, 0);        // the strip behind a poster's text
+        public static readonly Color PosterHoverShade = Color.FromArgb(72, 0, 0, 0);    // a hovered poster or thumbnail
+        public static readonly Color PosterChip = Color.FromArgb(204, 14, 14, 18);      // a small pill on a poster (progress, badge)
+        public static readonly Color PosterPlay = Color.FromArgb(140, 14, 14, 18);      // the round play button before hover
+        public static readonly Color PosterEdge = Color.FromArgb(48, 255, 255, 255);    // the thin outline of a pill on a poster
+        public static readonly Color PosterHairline = Color.FromArgb(40, 255, 255, 255); // a poster's outline where the theme has no hairline
         public static Color Text => P.Text;
         public static Color Sub => P.Sub;
         public static Color Dim => P.Dim;

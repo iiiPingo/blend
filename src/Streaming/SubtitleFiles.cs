@@ -95,15 +95,15 @@ namespace Blend
                         else if (fallback != null && fallback.TryGetValue(key, out var fv) && !string.IsNullOrEmpty(fv)) headers[key] = fv;
                     }
                     byte[] bytes = FetchOverride != null ? await FetchOverride(sub.Url, headers, ct) : await GetAsync(sub.Url, headers, ct);
-                    if (!LooksLikeSubtitle(bytes)) { Log.Note("Sources: skipped a subtitle that came back empty or as a web page: " + sub.Url); continue; }
-                    if (SourceClient.IsThumbnailVtt(Encoding.UTF8.GetString(bytes))) { Log.Note("Sources: skipped a seek-bar thumbnail file: " + sub.Url); continue; }     // (nothing is written for it)
+                    if (!LooksLikeSubtitle(bytes)) { Log.Note("Sources: skipped a subtitle that came back empty or as a web page"); continue; }
+                    if (SourceClient.IsThumbnailVtt(Encoding.UTF8.GetString(bytes))) { Log.Note("Sources: skipped a seek-bar thumbnail file"); continue; }     // (nothing is written for it)
                     string path = Path.Combine(dir, (i + 1).ToString("00", System.Globalization.CultureInfo.InvariantCulture) + Extension(sub.Url));
                     File.WriteAllBytes(path, bytes);
                     sub.LocalPath = path;
                     kept.Add(sub);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception ex) { Log.Note("Sources: a subtitle could not be downloaded (" + ex.Message + "): " + sub.Url); }
+                catch (Exception ex) { Log.Note("Sources: a subtitle could not be downloaded (" + ex.GetType().Name + ")"); }
             }
             return kept;
         }
