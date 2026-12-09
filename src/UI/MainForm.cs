@@ -33,7 +33,7 @@ namespace Blend
         readonly AutoSkip autoSkip = new AutoSkip();
         readonly EditTimeline timeline = new EditTimeline();
         readonly EditHistory history;
-        readonly UpNextQueue queue = new UpNextQueue();
+        readonly UpNextQueue queue = new UpNextQueue { NextSeasonLookup = FolderList.NextSeasonFirst };
         readonly StreamFrames streamFrames;
         string streamFrameFor;                  // the stream a player frame was already asked for
         public int StreamFrameDelayMs = 1500;   // after playback starts: the picture is up and a resume seek has landed
@@ -118,6 +118,7 @@ namespace Blend
             resumeStore.Load(Paths.Resume);
             recentMedia.Load(Paths.Recent);
             aniSkip = new AniSkipService(Paths.AniSkip);
+            AniSkipService.TitleLanguage = st.AnimeTitle;
             InitAnime();
             emptyView = new EmptyView(s)
             {
@@ -468,6 +469,7 @@ namespace Blend
             if (PlayerFactory != null) player.Refresh();
             string loadedPath = player.State.Path;
             fileLoadedForCurrent = true;
+            AddSourceSubtitles(loadedPath);
             markedFinishedForCurrent = false;
             wasEof = false;
             bool recovered = recoveringFromLoadError;
@@ -481,7 +483,7 @@ namespace Blend
                     recentMedia.AddOrUpdate(loadedPath, RecentMediaStore.DefaultTitle(loadedPath), player.State.Position, player.State.Duration);
             }
             ResetTimelineForPath(player.State.Duration);
-            queue.SetCurrent(loadedPath, player.State.Duration);
+            queue.SetCurrent(QueueCur, player.State.Duration);
             streamFrames.Attach();
             RefreshQueuePopup();
             ReopenQueueIfAsked();
@@ -741,6 +743,7 @@ namespace Blend
             if (stopAfterCurrent) { DisarmStopAfter(true); return; }
             if (!string.IsNullOrEmpty(cur) && string.Equals(stoppedAfterPath, cur, StringComparison.OrdinalIgnoreCase)) return;
             if (string.IsNullOrEmpty(cur)) return;
+            string qcur = QueueCur;        // the queue row, which for a stream is not always mpv's own path
             if (st.QueueRepeat == RepeatMode.One)
             {
                 if (player.State.Eof)
@@ -748,14 +751,14 @@ namespace Blend
                     player.Command("seek", "0", "absolute");
                     player.Set("pause", "no");
                 }
-                else if (queue.IsStreamMode) OpenFromQueue(cur);
+                else if (queue.IsStreamMode) OpenFromQueue(qcur);
                 else Open(cur);
                 return;
             }
             if (!st.AutoPlayNext && st.QueueRepeat != RepeatMode.All) return;
-            queue.SetCurrent(cur, player.State.Duration);
-            var next = queue.Next(cur);
-            if (next == null) { queue.Refresh(); next = queue.Next(cur); }
+            queue.SetCurrent(qcur, player.State.Duration);
+            var next = queue.Next(qcur);
+            if (next == null) { queue.Refresh(); next = queue.Next(qcur); }
             if (next == null) return;
             if (queue.IsStreamMode) OpenFromQueue(next.Path);
             else Open(next.Path);
@@ -765,14 +768,14 @@ namespace Blend
         // what Next (+1) or Previous (-1) would open: the queue's neighbour, else the folder's in Explorer order
         string StepTarget(int dir)
         {
-            string cur = player.State.Path;
+            string cur = QueueCur;
             var target = dir > 0 ? queue.ManualNext(cur) : queue.ManualPrevious(cur);
             return target?.Path ?? (queue.Items.Count > 0 ? null : FolderList.Neighbour(cur, dir));
         }
 
         void Step(int dir)
         {
-            queue.SetCurrent(player.State.Path, player.State.Duration);
+            queue.SetCurrent(QueueCur, player.State.Duration);
             string next = StepTarget(dir);
             if (next == null) { queue.Refresh(); next = StepTarget(dir); }
             if (next != null)
@@ -787,7 +790,7 @@ namespace Blend
         {
             if (closing || player == null) return;
             string failed = loadingPath;
-            Log.Note("load failed: " + (failed ?? "") + (string.IsNullOrEmpty(reason) ? "" : " (" + reason + ")"));
+            Log.Note("load failed: " + (failed ?? "") + (string.IsNullOrEmpty(reason) ? "" : " (" + reason + ")") + SourceFailureNote());
             string msg = string.IsNullOrWhiteSpace(reason) ? "Couldn't open video" : "Couldn't open video: " + reason;
             ShowToast(msg);
             if (!recoveringFromLoadError && !string.IsNullOrEmpty(previousPath) &&
@@ -806,10 +809,12 @@ namespace Blend
         public bool OpenFromQueue(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
-            if (queue.IsStreamMode || TorrEngine.IsStreamUrl(path))
+            if (queue.IsStreamMode || TorrEngine.IsStreamUrl(path) || IsDebridKey(path) || IsSourceKey(path))
             {
                 var item = queue.Items.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
                 if (item == null) return false;
+                if (IsDebridKey(item.Path)) { _ = OpenDebridRowAsync(item); return true; }
+                if (IsSourceKey(item.Path)) { _ = OpenSourceRowAsync(item); return true; }
                 StartStreamEpisode(item.Path, item.VirtualFileName ?? item.Title, CurrentStreamHash, item.StreamFileId);
                 return true;
             }
@@ -829,6 +834,8 @@ namespace Blend
         {
             if (string.IsNullOrEmpty(path)) return;
             if (player == null) { pendingFile = path; return; }
+            if (IsDebridKey(path)) { ShowToast("Open the torrent again to continue"); return; }    // not a real address: mpv never gets it
+            if (IsSourceKey(path)) { ShowToast("Open the show again from Sources to continue"); return; }
             if (TorrEngine.IsMagnet(path) || TorrEngine.IsTorrentFile(path) || TorrEngine.IsTorrentUrl(path))
             {
                 _ = OpenTorrentAsync(path);
@@ -886,6 +893,7 @@ namespace Blend
 
         public void CloseVideo()
         {
+            if (player != null && !player.State.HasFile) StopSourceResolve();
             if (player == null || !player.State.HasFile) return;
             SaveResumeProgress();
             SetEditMode(false);
@@ -2203,7 +2211,7 @@ namespace Blend
             queue.SetOrder(st.QueueOrder);
             queue.SetShuffle(st.QueueShuffle);
             queue.SetRepeat(st.QueueRepeat);
-            queue.SetCurrent(player.State.Path, player.State.Duration);
+            queue.SetCurrent(QueueCur, player.State.Duration);
             queue.Rescan();
             streamFrames.Attach();
             foreach (var it in queue.Items)
@@ -2280,16 +2288,17 @@ namespace Blend
         async Task GrabStreamFrameAsync()
         {
             string url = loadingPath;
-            if (!IsStream || string.IsNullOrEmpty(url) || streamFrameFor == url) return;
-            streamFrameFor = url;
+            string key = QueueCur ?? url;       // the picture belongs to the queue row, whatever address mpv was given
+            if (!IsStream || string.IsNullOrEmpty(url) || streamFrameFor == key) return;
+            streamFrameFor = key;
             try
             {
                 await Task.Delay(Math.Max(0, StreamFrameDelayMs));
-                if (!StillStreaming(url) || HasFilePicture(url)) return;
+                if (!StillStreaming(url) || HasFilePicture(key)) return;
                 var frame = await StreamFrames.GrabAsync(player.SaveFrameAsync);
                 if (frame == null) return;
                 if (!StillStreaming(url)) { frame.Dispose(); return; }
-                streamFrames.Put(url, frame);
+                streamFrames.Put(key, frame);
                 if (QueuePopupOpen) queuePop.RefreshView();
             }
             catch (Exception ex) { Log.Crash(ex); }
@@ -3046,6 +3055,7 @@ namespace Blend
         {
             if (disposing)
             {
+                if (sideFilter != null) { Application.RemoveMessageFilter(sideFilter); sideFilter = null; }
                 CancelAndDispose(ref setupCts);
                 CancelAndDispose(ref probeCts);
                 CancelAndDispose(ref thumbCts);
@@ -3083,6 +3093,7 @@ namespace Blend
         public void ToggleMaximizeForTest() => ToggleMaximize();
         public void SetPinForTest(bool pinned, bool mini) => SetPin(pinned, mini);
         public void ApplySettingsForTest() => ApplySettings();
+        public bool ModalForTest { get => modal; set => modal = value; }
         public Toast SkipToastForTest => skipToast;
         public VolumeHud VolumeHudForTest => volumeHud;
         public PlaybackGlyph PlaybackGlyphForTest => playbackGlyph;

@@ -103,6 +103,7 @@ namespace Blend
                     { "aniskipask", On(() => st.AniSkipAsk, v => st.AniSkipAsk = v) },
                     { "foldermenu", On(() => st.FolderMenu, v => { st.FolderMenu = v; FileAssoc.SetFolderMenu(Application.ExecutablePath, v); }) },
                     { "discordposter", On(() => st.DiscordPoster, v => st.DiscordPoster = v) },
+                    { "folderposters", On(() => st.FolderPosters, v => st.FolderPosters = v) },
                     { "discordeptitle", On(() => st.DiscordEpisodeTitle, v => st.DiscordEpisodeTitle = v) },
                     { "trackwatching", On(() => st.TrackWatching, v => st.TrackWatching = v) },
                     { "trackanilist", On(() => st.TrackAniList, v => st.TrackAniList = v) },
@@ -113,6 +114,7 @@ namespace Blend
                     { "autosyncsubs", On(() => st.AutoSyncSubs, v => st.AutoSyncSubs = v) },
                     { "streaming", On(() => st.Streaming, v => st.Streaming = v) },
                     { "hideanimeinmovies", On(() => st.HideAnimeInMovies, v => st.HideAnimeInMovies = v) },
+                    { "doh", On(() => st.DohEnabled, v => st.DohEnabled = v) },
                 };
             }
         }
@@ -331,7 +333,23 @@ namespace Blend
                     streamCard.BadgeActive = IsTorrReady;
                     yield return streamCard;
 
+                    var dnsCard = Card("Encrypted DNS",
+                        Toggle_("doh", "Built-in Encrypted DNS (DoH)",
+                            "Looks sites up over HTTPS so you never need to change Windows DNS settings. Used by Blend's web requests and the Sources browser."),
+                        Segments("dohprovider", "Provider", 92, () => DohProviders.Normalize(st.DohProvider),
+                            Pair("cloudflare", "Cloudflare"), Pair("google", "Google"), Pair("quad9", "Quad9"), Pair("system", "System")),
+                        Note(() => !st.DohEnabled || DohProviders.Normalize(st.DohProvider) == "system"
+                            ? "Windows' own DNS is used."
+                            : DohProviders.Normalize(st.DohProvider) == "quad9"
+                                ? "Quad9 only answers over HTTP/2, which Blend's own requests can't use, so they use Windows DNS. The Sources browser does use Quad9, from the next time it opens a page."
+                                : "Names are looked up through " + DohProviders.Label(st.DohProvider) + ". Anything that can't be found this way falls back to Windows DNS. The Sources browser picks the change up the next time it opens a page."));
+                    dnsCard.Badge = () => st.DohEnabled && DohProviders.Normalize(st.DohProvider) != "system" ? DohProviders.Label(st.DohProvider) : "Off";
+                    dnsCard.BadgeActive = () => st.DohEnabled && DohProviders.Normalize(st.DohProvider) != "system";
+                    yield return dnsCard;
+
                     var libCard = Card("Linked library folders",
+                        Toggle_("folderposters", "Posters on anime folders",
+                            "Shows cover art on the folders in Downloads, including OneDrive and Google Drive ones. Sends each folder's name (never its path) to AniList."),
                         Note(() => "Link extra folders (such as OneDrive or another drive) to browse them alongside your Downloads folder. New downloads still save to Downloads folder.", "libfolders:note"),
                         Buttons(Btn("libfolders:add", "Add folder", true)));
                     if (st.LibraryFolders != null && st.LibraryFolders.Count > 0)
@@ -634,6 +652,7 @@ namespace Blend
             ["discordeptitle"] = "discord episode title mal myanimelist",
             ["discordlink"] = "discord profile link button mal anilist",
             ["aniskip"] = "aniskip anime skip intro outro online lookup",
+            ["folderposters"] = "poster posters cover art anime folders downloads library cloud google drive onedrive anilist",
             ["aniskipask"] = "aniskip anime ask unsure search popup",
             ["noaskreset"] = "aniskip anime reset folders",
             ["trackanilist"] = "anilist al tracker sync anime list",
@@ -642,6 +661,8 @@ namespace Blend
             ["trackpercent"] = "tracker sync mal anilist percent",
             ["trackminutes"] = "tracker sync mal anilist minutes",
             ["trackwatching"] = "tracker sync mal anilist watching status",
+            ["seasonfolders"] = "season folders airing watching list anilist mal myanimelist make create library anime",
+            ["animetitle"] = "anime title language romaji english name japanese",
             ["renameformat"] = "rename episode bulk format anime",
             ["renamepad"] = "rename episode digits padding anime",
             ["renamefolder"] = "rename episode bulk folder undo anime",
@@ -656,7 +677,9 @@ namespace Blend
             ["rss:name"] = "torrent stream streaming rss feed name source search magnet",
             ["rss:url"] = "torrent stream streaming rss feed url source search magnet",
             ["rss:save"] = "torrent stream streaming rss feed add save source",
-            ["hideanimeinmovies"] = "hide anime movies series stremio search results filter debrid",
+            ["doh"] = "dns over https doh encrypted dns privacy block blocked site cloudflare google quad9 windows dns",
+            ["dohprovider"] = "dns over https doh provider cloudflare google quad9 system default",
+            ["hideanimeinmovies"] ="hide anime movies series stremio search results filter debrid",
             ["debridprovider"] = "debrid torbox real-debrid realdebrid cache cached stream direct https",
             ["debridapikey"] = "debrid torbox real-debrid realdebrid api key token cache cached stream",
             ["debrid:test"] = "debrid torbox real-debrid realdebrid test connection cache cached stream",

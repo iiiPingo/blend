@@ -117,7 +117,24 @@ namespace Blend
                 Run("BlendAudioFx", BlendAudioFx_);
                 Run("BlendEditorAudio", BlendEditorAudio_);
                 Run("BlendOriginalsVault", BlendOriginalsVault_);
-                if (OnHiddenDesktop) { Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); Run("Stage1Window", Stage1Window_); Run("Stage2Window", Stage2Window_); Run("StageAFollowUp", StageAFollowUp_); Run("SpeedAndSmoothWindow", SpeedAndSmoothWindow_); Run("MultiWindowAccentIcon", MultiWindowAccentIcon_); Run("PerMonitorDpiDialogs", PerMonitorDpiDialogs_); Run("QueueReliability", QueueReliability_); Run("QueueOrderShuffleRepeat", QueueOrderShuffleRepeat_); Run("LockVideoShapeWindow", LockVideoShapeWindow_); Run("CloseVideoAndSkipLabelWindow", CloseVideoAndSkipLabelWindow_); Run("QueueStayOpen", QueueStayOpen_); Run("PictureWindow", PictureWindow_); Run("AnimeWindow", AnimeWindow_); Run("TaskbarButtons", TaskbarButtons_); Run("DiscordCard", DiscordCard_); Run("Round3Window", Round3Window_); Run("Round3Requests", Round3Requests_); Run("SyncLog", SyncLog_); Run("Blend12Audit", Blend12Audit_); Run("Blend12Stage2", Blend12Stage2_); Run("Blend12Stage3A", Blend12Stage3A_); Run("Blend12Stage3B", Blend12Stage3B_); Run("BlendStreamWindow", BlendStreamWindow_); Run("BlendRecentWindow", BlendRecentWindow_); }
+                Run("Blend17", Blend17_);
+                Run("Blend17Season", Blend17Season_);
+                Run("Blend17Anime", Blend17Anime_);
+                Run("Blend17Mouse", Blend17Mouse_);
+                Run("Blend17Sources", Blend17Sources_);
+                Run("Blend17PosterHeaders", Blend17PosterHeaders_);
+                Run("Blend17SniffChoice", Blend17SniffChoice_);
+                Run("Blend17EmbedSniff", Blend17EmbedSniff_);
+                Run("Blend17TitlesAndSubs", Blend17TitlesAndSubs_);
+                Run("Blend17SubtitleSources", Blend17SubtitleSources_);
+                Run("Blend17EpisodeApi", Blend17EpisodeApi_);
+                Run("Blend17SvelteEpisodes", Blend17SvelteEpisodes_);
+                Run("Blend17EpisodeThumbs", Blend17EpisodeThumbs_);
+                Run("Blend17SourcesLook", Blend17SourcesLook_);
+                Run("Blend17Doh", Blend17Doh_);
+                Run("Blend17DohProxy", Blend17DohProxy_);
+                Run("Blend17FolderPosters", Blend17FolderPosters_);
+                if (OnHiddenDesktop) { Run("Blend17FolderPostersWindow", Blend17FolderPostersWindow_); Run("Blend17SourcesReopenWindow", Blend17SourcesReopenWindow_); Run("Blend17SniffForwardWindow", Blend17SniffForwardWindow_); Run("Blend17QualityWindow", Blend17QualityWindow_); Run("Blend17SourceSubsWindow", Blend17SourceSubsWindow_); Run("Blend17BlobSubtitlesWindow", Blend17BlobSubtitles_); Run("Blend17EpisodePagesWindow", Blend17EpisodePagesWindow_); Run("Blend17DisposedCoverWindow", Blend17DisposedCoverWindow_); Run("Blend17SwitchStopsWindow", Blend17SwitchStopsWindow_); Run("Blend17SourceStateWindow", Blend17SourceStateWindow_); Run("Blend17ListChooserWindow", Blend17ListChooserWindow_); Run("Blend17EpisodeCardsWindow", Blend17EpisodeCardsWindow_); Run("Blend17SourcesLookWindow", Blend17SourcesLookWindow_); Run("Blend17DohWindow", Blend17DohWindow_); Run("Blend17SourcesWindow", Blend17SourcesWindow_); Run("Blend17MouseWindow", Blend17MouseWindow_); Run("Blend17AnimeWindow", Blend17AnimeWindow_); Run("Blend17Window", Blend17Window_); Run("Blend17SeasonWindow", Blend17SeasonWindow_); Run("VideoInput", VideoInput_); Run("Window", Window_); Run("EditorWindow", EditorWindow_); Run("PinShape", PinShape_); Run("ZoomWindow", ZoomWindow_); Run("SubSyncWindow", SubSyncWindow_); Run("Stage1Window", Stage1Window_); Run("Stage2Window", Stage2Window_); Run("StageAFollowUp", StageAFollowUp_); Run("SpeedAndSmoothWindow", SpeedAndSmoothWindow_); Run("MultiWindowAccentIcon", MultiWindowAccentIcon_); Run("PerMonitorDpiDialogs", PerMonitorDpiDialogs_); Run("QueueReliability", QueueReliability_); Run("QueueOrderShuffleRepeat", QueueOrderShuffleRepeat_); Run("LockVideoShapeWindow", LockVideoShapeWindow_); Run("CloseVideoAndSkipLabelWindow", CloseVideoAndSkipLabelWindow_); Run("QueueStayOpen", QueueStayOpen_); Run("PictureWindow", PictureWindow_); Run("AnimeWindow", AnimeWindow_); Run("TaskbarButtons", TaskbarButtons_); Run("DiscordCard", DiscordCard_); Run("Round3Window", Round3Window_); Run("Round3Requests", Round3Requests_); Run("SyncLog", SyncLog_); Run("Blend12Audit", Blend12Audit_); Run("Blend12Stage2", Blend12Stage2_); Run("Blend12Stage3A", Blend12Stage3A_); Run("Blend12Stage3B", Blend12Stage3B_); Run("BlendStreamWindow", BlendStreamWindow_); Run("BlendRecentWindow", BlendRecentWindow_); }
                 else { fail++; Say("  FAIL  window checks skipped: run this through DeskRun.exe"); }
                 Say(pass + " checks, " + fail + " failed");
                 return fail == 0 ? 0 : 1;

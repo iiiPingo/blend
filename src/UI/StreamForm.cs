@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 namespace Blend
 {
-    enum StreamTab { Nyaa, MyList, MoviesSeries, Magnet, Downloads }
+    enum StreamTab { Nyaa, MyList, MoviesSeries, Magnet, Downloads, Sources }     // new values go last: they are written and read by number
     enum MediaFilter { All, Movies, Series }
     enum MediaScreen { Search, SeriesDetail, Streams }
 
@@ -33,10 +33,18 @@ namespace Blend
         readonly TrackerListClient trackerList;
         readonly DownloadManager downloadManager;
         readonly ThumbCache thumbCache;
+        readonly FolderPosters folderPosters = new FolderPosters(Paths.FolderPosters);
         readonly View view;
 
         public event Action<string> StreamSelected;
         public event Action<StreamPick> StreamPickSelected;
+        public event Action<SourcePlay> SourcePlaySelected;          // an episode picked on the Sources tab: the player finds the video
+        public Func<SourceClient> SourceClientFactory { get; set; }   // owned by the player, so a page can finish loading after this window closes
+        public Action<string> SourceNotice { get; set; }
+        public Func<string, CancellationToken, Task<List<JikanCandidate>>> FolderPosterSearch { get; set; }   // AniList search for the Downloads folder posters (owned by the player)
+        public FolderPosters FolderPostersForTest => folderPosters;
+        public Action<AnimePickerForm> FolderPosterPickerForTest { get; set; }   // tests answer the "change poster" window instead of showing it
+        public SourcesPanel SourcesForTest => view.SourcesPanelForTest;
         public NyaaClient ClientForTest => client;
         public StremioClient StremioClientForTest => stremio;
         public DebridClient DebridClientForTest => debrid;
@@ -49,8 +57,8 @@ namespace Blend
         public static List<StreamTab> VisibleTabs(bool hasTrackerConnected)
         {
             return hasTrackerConnected
-                ? new List<StreamTab> { StreamTab.Nyaa, StreamTab.MyList, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads }
-                : new List<StreamTab> { StreamTab.Nyaa, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads };
+                ? new List<StreamTab> { StreamTab.Nyaa, StreamTab.MyList, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads, StreamTab.Sources }
+                : new List<StreamTab> { StreamTab.Nyaa, StreamTab.MoviesSeries, StreamTab.Magnet, StreamTab.Downloads, StreamTab.Sources };
         }
 
         public static int ActiveTabIndex(IList<StreamTab> tabs, StreamTab active)
@@ -70,6 +78,7 @@ namespace Blend
                 case StreamTab.MoviesSeries: return "Movies & Series";
                 case StreamTab.Magnet: return "Magnet / File";
                 case StreamTab.Downloads: return "Downloads";
+                case StreamTab.Sources: return "Sources";
                 default: return "RSS";
             }
         }
@@ -83,6 +92,7 @@ namespace Blend
                 case StreamTab.MoviesSeries: return "tab:media";
                 case StreamTab.Magnet: return "tab:magnet";
                 case StreamTab.Downloads: return "tab:downloads";
+                case StreamTab.Sources: return "tab:sources";
                 default: return "tab:nyaa";
             }
         }
@@ -148,6 +158,10 @@ namespace Blend
         public Rectangle RecentRowRectForTest(int row) => view.RecentRowRectForTest(row);
         public Rectangle RecentRemoveRectForTest(int row) => view.RecentRemoveRectForTest(row);
         public void ClickForTest(Point p) => view.ClickForTest(p);
+        public Rectangle PosterButtonRectForTest(string folderName) => view.PosterButtonRectForTest(folderName);
+        public Point MyListPosterPointForTest(int index) => view.MyListPosterPointForTest(index);
+        public StreamTab ActiveTabForTest => view.ActiveTabForTest;
+        public Bitmap ViewShotForTest() { var b = new Bitmap(view.Width, view.Height); view.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height)); return b; }
         public void SetSearchTextForTest(string text) => view.SetSearchTextForTest(text);
         public void SetMyListSampleForTest(IList<TrackerListEntry> entries, TrackerListStatus status = TrackerListStatus.Watching) => view.SetMyListSample(entries, status);
 
@@ -277,6 +291,8 @@ namespace Blend
             readonly System.Windows.Forms.Timer toastTimer = new System.Windows.Forms.Timer { Interval = 2400 };
             readonly HintWindow hint;
             readonly Dictionary<string, Rectangle> hits = new Dictionary<string, Rectangle>();
+            readonly SourcesPanel sourcesPanel;
+            public SourcesPanel SourcesPanelForTest => sourcesPanel;
 
             Font fHeading, fTitle, fBody, fBold, fSmall, fBadge;
             StreamTab activeTab = StreamTab.Nyaa;
@@ -327,9 +343,10 @@ namespace Blend
             List<DownloadLibraryItem> dlItems = new List<DownloadLibraryItem>();
             CancellationTokenSource dlThumbCts;
             readonly HashSet<string> dlThumbInFlight = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            readonly HashSet<string> dlPosterInFlight = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Rectangle dlHeaderRect, dlEmptyCardRect;
             int dlActiveSectionH, dlGridCols = 3, dlCardW, dlCardH, dlThumbH, dlGap;
-            int hoveredDlCard = -1, pressedDlCard = -1;
+            int hoveredDlCard = -1, pressedDlCard = -1, pressedDlPosterBtn = -1;
             readonly List<Rectangle> dlActivePauseRects = new List<Rectangle>();
             readonly List<Rectangle> dlActiveCancelRects = new List<Rectangle>();
             int hoveredDlActPause = -1, hoveredDlActCancel = -1;
@@ -526,6 +543,15 @@ namespace Blend
                         Invalidate();
                     }, Motion.EaseOut);
                 };
+                sourcesPanel = new SourcesPanel(s, f.st, () => f.SourceClientFactory?.Invoke() ?? throw new SourceException("Sources aren't available here.")) { Visible = false };
+                sourcesPanel.Notice = msg => f.SourceNotice?.Invoke(msg);
+                sourcesPanel.MyList = () => listRaw;
+                sourcesPanel.Play += p =>
+                {
+                    f.SourcePlaySelected?.Invoke(p);
+                    f.Close();
+                };
+                Controls.Add(sourcesPanel);
                 listProvider = f.trackerList?.DefaultProvider ?? "mal";
                 if (f.downloadManager != null)
                 {
@@ -607,6 +633,7 @@ namespace Blend
             {
                 if (activeTab == StreamTab.Magnet) { magnetBox.Focus(); magnetBox.SelectAll(); }
                 else if (activeTab == StreamTab.MyList) { listSearchBox.Focus(); listSearchBox.SelectAll(); }
+                else if (activeTab == StreamTab.Sources) sourcesPanel.FocusSearch();
                 else if (activeTab == StreamTab.Nyaa)
                 {
                     if (!HasFeed) { PlaceInput(rssBox, addonInputRect, S(10), S(10), true); rssBox.Focus(); rssBox.SelectAll(); }
@@ -621,6 +648,7 @@ namespace Blend
 
             public bool HandleEscape()
             {
+                if (activeTab == StreamTab.Sources && sourcesPanel.HandleEscape()) return true;
                 if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen != MediaScreen.Search)
                 {
                     NavigateBack();
@@ -1311,13 +1339,58 @@ namespace Blend
                 }
             }
 
-            void SearchFromTrackerEntry(TrackerListEntry entry, bool useEnglish, bool activateNextEp)
+            // a click on a My List card: which search to run for it (a themed popup, one page for the kind of search, one for the source)
+            void OpenListChooser(TrackerListEntry entry, Point at)
+            {
+                if (entry == null) return;
+                hint.Cancel();
+                PopupMenu menu = null;
+                menu = new PopupMenu(s, ListChooserPage(entry, rows => menu.SetItems(rows)), 10, S(230));
+                menu.OpenAt(this, new Rectangle(at, new Size(1, 1)), "listchoose");
+            }
+
+            public List<PopupItem> ListChooserPage(TrackerListEntry entry, Action<List<PopupItem>> turn)
+            {
+                Action home = () => turn(ListChooserPage(entry, turn));
+                return new List<PopupItem>
+                {
+                    PopupItem.Header(entry.DisplayTitle),
+                    new PopupItem { Text = "Search in RSS", Click = () => SearchFromTrackerEntry(entry, false, false, forceRss: true) },
+                    PopupItem.Link("Search in Sources", null, () => turn(ListSourcesPage(entry, turn, home))),
+                };
+            }
+
+            List<PopupItem> ListSourcesPage(TrackerListEntry entry, Action<List<PopupItem>> turn, Action back)
+            {
+                var rows = new List<PopupItem> { PopupItem.Back("Search in Sources", back) };
+                var list = sourcesPanel.ListSources();
+                foreach (var d in list)
+                {
+                    var def = d;
+                    rows.Add(new PopupItem { Text = def.Name, Detail = def.LangLabel, Click = () => SearchEntryInSource(entry, def) });
+                }
+                // nothing imported yet: the row opens the Sources tab, where the + adds one
+                if (list.Count == 0) rows.Add(new PopupItem { Text = "No sources loaded", Click = () => SetTab(StreamTab.Sources) });
+                return rows;
+            }
+
+            // the Sources tab, that source chosen, its search box filled with the title and run
+            void SearchEntryInSource(TrackerListEntry entry, SourceDef def)
+            {
+                string query = entry?.DisplayTitle;
+                if (string.IsNullOrWhiteSpace(query) || def == null) return;
+                int mal = entry.MalId ?? (string.Equals(entry.Provider, "mal", StringComparison.OrdinalIgnoreCase) ? entry.Id : 0);
+                sourcesPanel.SearchFor(def.Id, query, mal, new[] { entry.TitleRomaji, entry.TitleEnglish });     // first: the list is read without fetching its default grid
+                SetTab(StreamTab.Sources);
+            }
+
+            void SearchFromTrackerEntry(TrackerListEntry entry, bool useEnglish, bool activateNextEp, bool forceRss = false)
             {
                 if (entry == null) return;
                 string query = useEnglish && entry.HasDistinctEnglishTitle ? entry.TitleEnglish.Trim() : entry.DisplayTitle;
                 if (string.IsNullOrWhiteSpace(query)) return;
 
-                if (!HasFeed && HasAddons)
+                if (!HasFeed && HasAddons && !forceRss)
                 {
                     SearchTrackerEntryInMoviesSeries(entry);
                     return;
@@ -1443,6 +1516,7 @@ namespace Blend
                 hoveredDlActCancel = -1;
                 CancelCts(ref dlThumbCts);
                 dlThumbInFlight.Clear();
+                dlPosterInFlight.Clear();
 
                 dlActive = f.downloadManager != null ? f.downloadManager.GetActiveItems() : new List<DownloadItem>();
                 var scan = DownloadsLibrary.ScanWithLinkedFolders(f.st.EffectiveStreamDownloadDir, f.st.LibraryFolders, dlNav);
@@ -1467,6 +1541,38 @@ namespace Blend
                     if (dlThumbCts == null) dlThumbCts = new CancellationTokenSource();
                     _ = LoadDownloadThumbOneAsync(it.FullPath, dlThumbCts.Token);
                 }
+            }
+
+            // Cover art for the folders on screen (and one row past them), when the Settings toggle is on. A cloud folder is no
+            // different: only its name is used, so nothing is downloaded from the drive.
+            void RequestVisibleFolderPosters(int firstIdx, int lastIdx)
+            {
+                if (!f.st.FolderPosters || f.FolderPosterSearch == null || dlItems.Count == 0) return;
+                int start = Math.Max(0, firstIdx);
+                int end = Math.Min(dlItems.Count - 1, lastIdx + dlGridCols);
+                for (int i = start; i <= end; i++)
+                {
+                    var it = dlItems[i];
+                    if (!it.IsFolder || it.IsLinkedRoot || string.IsNullOrWhiteSpace(it.Name)) continue;
+                    string cover = f.folderPosters.Cached(it.Name);
+                    bool have = cover != null && f.trackerList.GetCachedPoster(cover, true) != null;
+                    if (have || cover != null && f.trackerList.IsPosterFailed(cover) || cover == null && !f.folderPosters.NeedsLookup(it.Name)) continue;
+                    if (!dlPosterInFlight.Add(it.Name)) continue;
+                    if (dlThumbCts == null) dlThumbCts = new CancellationTokenSource();
+                    _ = LoadFolderPosterAsync(it.Name, dlThumbCts.Token);
+                }
+            }
+
+            async Task LoadFolderPosterAsync(string name, CancellationToken ct)
+            {
+                try
+                {
+                    string cover = f.folderPosters.Cached(name) ?? await f.folderPosters.CoverAsync(name, f.FolderPosterSearch, ct);
+                    if (cover != null && f.trackerList.GetCachedPoster(cover, true) == null) await f.trackerList.FetchPosterAsync(cover, null, ct, true);
+                    if (!ct.IsCancellationRequested && !IsDisposed) Invalidate();
+                }
+                catch { }
+                finally { dlPosterInFlight.Remove(name); }
             }
 
             async Task LoadDownloadThumbOneAsync(string path, CancellationToken ct)
@@ -1495,6 +1601,33 @@ namespace Blend
                     return;
                 }
                 try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + target + "\"") { UseShellExecute = true }); } catch { }
+            }
+
+            // folders that can have a poster of the user's choosing (not the linked roots, which are a drive, not a show)
+            bool CanChangePoster(DownloadLibraryItem it) => f.st.FolderPosters && f.FolderPosterSearch != null && it != null && it.IsFolder && !it.IsLinkedRoot;
+
+            // the "Change poster" pill on a folder card's tile, top left
+            Rectangle PosterBtnRect(Rectangle card) =>
+                new Rectangle(card.X + S(12), card.Y + S(16), MeasureSingleWidth("Change poster", fBadge) + S(14), S(20));
+
+            bool PosterBtnHit(int idx, Point p) => idx >= 0 && idx < dlItems.Count && CanChangePoster(dlItems[idx]) && PosterBtnRect(DownloadCardRect(idx)).Contains(p);
+
+            // AniList search: the user picks which anime's poster the folder shows (a spin-off or another season, say)
+            void ChangeFolderPoster(DownloadLibraryItem item)
+            {
+                if (!CanChangePoster(item)) return;
+                hint.Cancel();
+                using (var pk = new AnimePickerForm(s, new AniSkipService(Paths.AnimeFolders), f.st, item.FullPath, PickerMode.Pick,
+                    "Which anime's poster should " + item.Name + " show? Seasons and spin-offs are separate entries."))
+                {
+                    pk.TopMost = f.TopMost;
+                    if (f.FolderPosterPickerForTest != null) f.FolderPosterPickerForTest(pk); else pk.ShowDialog(f);
+                    if (IsDisposed || Disposing || pk.Choice != PickerChoice.Picked || pk.Picked == null) return;
+                    if (string.IsNullOrEmpty(pk.Picked.CoverUrl)) { ShowInlineToast("That anime has no poster"); return; }
+                    f.folderPosters.Set(item.Name, pk.Picked.CoverUrl);
+                    dlPosterInFlight.Remove(item.Name);
+                    Invalidate();   // the paint asks for the new picture
+                }
             }
 
             void OpenDownloadItem(DownloadLibraryItem item)
@@ -1586,6 +1719,7 @@ namespace Blend
                             RefreshDownloadsView();
                         },
                     },
+                    new PopupItem { Text = "Change poster", Disabled = !CanChangePoster(item), Click = () => ChangeFolderPoster(item) },
                     PopupItem.Line(),
                     item.IsLinkedRoot
                         ? new PopupItem
@@ -1971,6 +2105,24 @@ namespace Blend
                 return r.IsEmpty ? r : RowRemoveRect(r);
             }
 
+            public StreamTab ActiveTabForTest => activeTab;
+
+            // the middle of the My List card at this index
+            public Point MyListPosterPointForTest(int index)
+            {
+                DoLayout();
+                int row = index / Math.Max(1, posterCols), col = index % Math.Max(1, posterCols);
+                return new Point(listArea.X + col * (posterCardW + posterGap) + posterCardW / 2, listArea.Y + row * (posterCardH + posterGap) + posterCardH / 2 - sc.Value);
+            }
+
+            // where the "Change poster" pill is on the named folder's card; empty when it has none
+            public Rectangle PosterButtonRectForTest(string folderName)
+            {
+                DoLayout();
+                int i = dlItems.FindIndex(it => it.Name == folderName);
+                return i >= 0 && CanChangePoster(dlItems[i]) ? PosterBtnRect(DownloadCardRect(i)) : Rectangle.Empty;
+            }
+
             public void ClickForTest(Point p)
             {
                 OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, p.X, p.Y, 0));
@@ -2328,12 +2480,7 @@ namespace Blend
             {
                 box.Visible = visible;
                 if (!visible) return;
-                int bh = box.PreferredHeight;
-                int bx = host.X + leftPad;
-                int bw = Math.Max(S(60), host.Width - leftPad - rightPad);
-                int by = host.Y + (host.Height - bh) / 2;
-                if (box.Left != bx || box.Top != by || box.Width != bw || box.Height != bh)
-                    box.SetBounds(bx, by, bw, bh);
+                StreamUi.PlaceInput(box, host, leftPad, rightPad, s);
             }
 
             // the centred paste-a-URL card shown while a tab has no source yet
@@ -2414,8 +2561,22 @@ namespace Blend
 
                 if (activeTab != StreamTab.Nyaa || HasFeed) rssBox.Visible = false;
                 if (activeTab != StreamTab.MyList) listSearchBox.Visible = false;
+                if (activeTab != StreamTab.Sources) sourcesPanel.Visible = false;
 
-                if (activeTab == StreamTab.Nyaa && !HasFeed)
+                if (activeTab == StreamTab.Sources)
+                {
+                    // the panel is a child window of its own: it draws and handles the mouse below the tabs
+                    searchBox.Visible = false;
+                    mediaSearchBox.Visible = false;
+                    addonBox.Visible = false;
+                    magnetBox.Visible = false;
+                    listArea = Rectangle.Empty;
+                    contentHeight = 0;
+                    var panelRect = new Rectangle(0, contentTop, Width, Math.Max(S(100), Height - contentTop));      // starts where My List's search bar does
+                    if (sourcesPanel.Bounds != panelRect) sourcesPanel.Bounds = panelRect;
+                    if (!sourcesPanel.Visible) { sourcesPanel.Visible = true; sourcesPanel.Activate(); }
+                }
+                else if (activeTab == StreamTab.Nyaa && !HasFeed)
                 {
                     searchBox.Visible = false;
                     mediaSearchBox.Visible = false;
@@ -2567,14 +2728,12 @@ namespace Blend
                     listArea = new Rectangle(pad, listTop, fullW, Math.Max(S(100), Height - listTop - pad));
 
                     // Responsive 2:3 poster grid metrics (3 to 5 columns, ~4 at default width)
-                    posterGap = S(12);
-                    int availW = Math.Max(S(240), listArea.Width - S(12));
-                    int targetCardW = S(156);
-                    posterCols = Math.Max(3, Math.Min(5, (availW + posterGap) / Math.Max(1, targetCardW + posterGap)));
-                    posterCardW = Math.Max(S(100), (availW - (posterCols - 1) * posterGap) / posterCols);
-                    int innerW = Math.Max(S(70), posterCardW - S(12));
-                    posterImgH = (int)Math.Round(innerW * 1.5f);
-                    posterCardH = S(6) + posterImgH + S(7) + titleLineH * 2 + S(8);
+                    var grid = StreamUi.MeasureGrid(listArea.Width, s, titleLineH);
+                    posterGap = grid.Gap;
+                    posterCols = grid.Cols;
+                    posterCardW = grid.CardW;
+                    posterImgH = grid.ImgH;
+                    posterCardH = grid.CardH;
 
                     if (!string.IsNullOrEmpty(listError) && !listLoading)
                     {
@@ -2825,6 +2984,7 @@ namespace Blend
                 else if (activeTab == StreamTab.MyList) DrawMyListTab(g);
                 else if (activeTab == StreamTab.MoviesSeries) DrawMoviesSeriesTab(g);
                 else if (activeTab == StreamTab.Downloads) DrawDownloadsTab(g);
+                else if (activeTab == StreamTab.Sources) { }      // its panel paints itself
                 else DrawMagnetTab(g);
                 StartRecentPosters();
                 if (slideY > 0.1f) g.ResetTransform();
@@ -2896,34 +3056,9 @@ namespace Blend
                 TextRenderer.DrawText(g, inlineToastText, fBold, r, fg, Ux.C);
             }
 
-            void DrawSearchBar(Graphics g, Rectangle r, TextBox box, string placeholder, string clearKey)
-            {
-                bool focused = box.Focused;
-                float focusT = TextInputs.FocusAmount(box);
-                var sr = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
-                Surface.DrawRecessedField(g, r, S(9), s, 0f, focusT);
-
-                float ix = r.X + S(12), iy = r.Y + r.Height / 2f - S(6);
-                using (var pen = new Pen(Motion.Lerp(Theme.Sub, Theme.Accent, focusT), Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                {
-                    g.DrawEllipse(pen, ix, iy, S(9.5f), S(9.5f));
-                    g.DrawLine(pen, ix + S(8.2f), iy + S(8.2f), ix + S(12), iy + S(12));
-                }
-
-                if (string.IsNullOrEmpty(box.Text) && !focused)
-                    TextRenderer.DrawText(g, placeholder, fBody, new Rectangle(r.X + S(32), r.Y, r.Width - S(42), r.Height), Theme.Dim, SingleClipL);
-
-                if (!string.IsNullOrEmpty(box.Text))
-                {
-                    if (hoverKey == clearKey) Theme.Fill(g, clearRect, Theme.CardHi, clearRect.Height / 2f);
-                    float cx = clearRect.X + clearRect.Width / 2f, cy = clearRect.Y + clearRect.Height / 2f, rad = S(3.8f);
-                    using (var pen = new Pen(hoverKey == clearKey ? Theme.Text : Theme.Sub, Math.Max(1.4f, 1.5f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    {
-                        g.DrawLine(pen, cx - rad, cy - rad, cx + rad, cy + rad);
-                        g.DrawLine(pen, cx + rad, cy - rad, cx - rad, cy + rad);
-                    }
-                }
-            }
+            // shared with the Sources tab (StreamUi), so both draw the same search bar
+            void DrawSearchBar(Graphics g, Rectangle r, TextBox box, string placeholder, string clearKey) =>
+                StreamUi.DrawSearchBar(g, s, r, box, placeholder, fBody, clearRect, hoverKey == clearKey);
 
             void DrawDropPill(Graphics g, Rectangle r, string text, bool hover, bool activeTint)
             {
@@ -2937,12 +3072,8 @@ namespace Blend
                     Theme.Glyph(g, "", fGlyph, new Rectangle(r.Right - S(20), r.Y, S(16), r.Height), activeTint ? Theme.Accent : Theme.Sub);
             }
 
-            void DrawFilterPill(Graphics g, Rectangle r, string text, bool active, bool hover)
-            {
-                if (active) Theme.Fill(g, r, Theme.Accent, S(6));
-                else if (hover) Theme.Fill(g, r, Theme.CardHi, S(6));
-                TextRenderer.DrawText(g, text, fSmall, r, active ? Theme.Ink : Theme.Sub, Ux.C);
-            }
+            void DrawFilterPill(Graphics g, Rectangle r, string text, bool active, bool hover) =>
+                StreamUi.DrawFilterPill(g, s, r, text, active, hover, fSmall);
 
             void DrawBackPill(Graphics g, Rectangle r, bool hover, bool pressed)
             {
@@ -3172,17 +3303,7 @@ namespace Blend
                     if (!hits.TryGetValue(key, out var pr)) continue;
                     int cnt = listCounts != null && listCounts.TryGetValue(stVal, out int c) ? c : 0;
                     string lbl = TrackerListClient.StatusLabel(stVal) + " " + cnt.ToString(CultureInfo.InvariantCulture);
-                    bool active = listStatus == stVal;
-                    bool hover = hoverKey == key;
-                    if (active)
-                        Theme.FillAccent(g, pr, S(7), hover ? 1f : 0f, 0f, topHighlight: true);
-                    else
-                    {
-                        Theme.Fill(g, pr, hover ? Theme.CardHover : Theme.Card, S(7));
-                        Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1),
-                            Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(7), Math.Max(1, s));
-                    }
-                    TextRenderer.DrawText(g, lbl, fSmall, pr, active ? Theme.Ink : Theme.Sub, Ux.C);
+                    StreamUi.DrawStatusPill(g, s, pr, lbl, listStatus == stVal, hoverKey == key, fSmall);
                 }
 
                 // Optional MAL / AniList switcher
@@ -3243,73 +3364,11 @@ namespace Blend
 
             void DrawPosterCard(Graphics g, TrackerListEntry entry, Rectangle r, bool hover, bool pressed)
             {
-                int lift = hover && !pressed ? S(2) : 0;
-                var dr = new Rectangle(r.X, r.Y - lift, r.Width, r.Height);
-                Surface.DrawElevatedCard(g, dr, S(10), s, hover ? 1f : 0f, pressed ? 1f : 0f);
-
-                var pr = new Rectangle(dr.X + S(6), dr.Y + S(6), Math.Max(S(20), dr.Width - S(12)), posterImgH);
                 string posterKey = !string.IsNullOrWhiteSpace(entry.PosterUrl) ? entry.PosterUrl : entry.PosterFallbackUrl;
-                var bmp = f.trackerList?.GetCachedPoster(posterKey);
-
-                var state = g.Save();
-                using (var clipPath = Theme.Round(pr, S(7)))
-                {
-                    g.SetClip(clipPath, CombineMode.Intersect);
-                    if (bmp != null)
-                    {
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(bmp, pr);
-                    }
-                    else
-                    {
-                        g.FillRectangle(Theme.Brush(Theme.CardSoft), pr);
-                        string abbr = entry.DisplayTitle.Length >= 2 ? entry.DisplayTitle.Substring(0, 2).ToUpperInvariant() : "AN";
-                        TextRenderer.DrawText(g, abbr, fHeading, pr, Theme.Dim, Ux.C);
-                    }
-
-                    // Slim accent progress bar along bottom edge of poster
-                    if (entry.TotalEpisodes > 0 && entry.WatchedEpisodes > 0)
-                    {
-                        int barH = Math.Max(S(3), 3);
-                        var trackR = new Rectangle(pr.X, pr.Bottom - barH, pr.Width, barH);
-                        g.FillRectangle(Theme.Brush(Color.FromArgb(160, 0, 0, 0)), trackR);
-                        float frac = Math.Max(0f, Math.Min(1f, (float)entry.WatchedEpisodes / entry.TotalEpisodes));
-                        int fillW = Math.Max(barH, (int)Math.Round(pr.Width * frac));
-                        g.FillRectangle(Theme.Brush(Theme.Accent), new Rectangle(pr.X, pr.Bottom - barH, fillW, barH));
-                    }
-                }
-                g.Restore(state);
-
-                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1),
-                    hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Color.FromArgb(40, 255, 255, 255)), S(7), Math.Max(1, s));
-
-                // Top-right dark translucent progress badge
-                string prog = entry.ProgressLabel;
-                int pw = MeasureSingleWidth(prog, fBadge) + S(12);
-                int ph = S(20);
-                var progR = new Rectangle(pr.Right - S(6) - pw, pr.Y + S(6), pw, ph);
-                Theme.Fill(g, progR, Color.FromArgb(204, 14, 14, 18), S(5));
-                Theme.Stroke(g, new RectangleF(progR.X + 0.5f, progR.Y + 0.5f, progR.Width - 1, progR.Height - 1), Color.FromArgb(48, 255, 255, 255), S(5), 1f);
-                TextRenderer.DrawText(g, prog, fBadge, progR, Theme.Text, Ux.C);
-
-                // Top-left Rewatch pill when rewatching
-                if (entry.IsRewatching)
-                {
-                    int rw = MeasureSingleWidth("Rewatch", fBadge) + S(12);
-                    var rwR = new Rectangle(pr.X + S(6), pr.Y + S(6), rw, ph);
-                    if (rwR.Right + S(4) < progR.X)
-                    {
-                        Theme.Fill(g, rwR, Color.FromArgb(215, Theme.Mix(Theme.Accent, Color.Black, 0.55f)), S(5));
-                        Theme.Stroke(g, new RectangleF(rwR.X + 0.5f, rwR.Y + 0.5f, rwR.Width - 1, rwR.Height - 1), Theme.Accent, S(5), 1f);
-                        TextRenderer.DrawText(g, "Rewatch", fBadge, rwR, Theme.Text, Ux.C);
-                    }
-                }
-
-                // Clean 2-line wrapped title underneath (Lexend + Noto Sans Arabic safe)
-                var titleR = new Rectangle(dr.X + S(8), pr.Bottom + S(6), Math.Max(S(20), dr.Width - S(16)), titleLineH * 2 + S(2));
-                string title = entry.DisplayTitle;
-                Font titleFont = Bidi.HasArabic(title) ? Theme.UiSemiArabic(9.75f, s) : fTitle;
-                TextRenderer.DrawText(g, title, titleFont, titleR, Theme.Text, TitleWrapFlags);
+                var grid = new StreamUi.Grid { Gap = posterGap, Cols = posterCols, CardW = posterCardW, CardH = posterCardH, ImgH = posterImgH };
+                float frac = entry.TotalEpisodes > 0 && entry.WatchedEpisodes > 0 ? (float)entry.WatchedEpisodes / entry.TotalEpisodes : 0f;
+                StreamUi.DrawPosterCard(g, s, r, grid, titleLineH, entry.DisplayTitle, f.trackerList?.GetCachedPoster(posterKey),
+                    entry.ProgressLabel, frac, entry.IsRewatching, hover, pressed, fHeading, fTitle, fBadge);
             }
 
             // --- Downloads Tab Painting (UI Preview + Read-Only Scan) ---
@@ -3434,7 +3493,7 @@ namespace Blend
                         DrawDownloadLibraryCard(g, dlItems[i], cr, i == hoveredDlCard, i == pressedDlCard);
                     }
                 }
-                if (lastVis >= firstVis) RequestVisibleDownloadThumbs(firstVis, lastVis);
+                if (lastVis >= firstVis) { RequestVisibleDownloadThumbs(firstVis, lastVis); RequestVisibleFolderPosters(firstVis, lastVis); }
 
                 if (contentHeight > listArea.Height) sc.DrawBar(g);
                 g.ResetClip();
@@ -3505,8 +3564,30 @@ namespace Blend
                     Theme.Stroke(g, new RectangleF(mainThumb.X + 0.5f, mainThumb.Y + 0.5f, mainThumb.Width - 1, mainThumb.Height - 1),
                         hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(7), Math.Max(1, s));
 
-                    using (var fIcon = Theme.Icons(18f, s))
-                        Theme.Glyph(g, Theme.GOpen, fIcon, mainThumb, hover ? Theme.Accent : Theme.Sub);
+                    string folderCover = f.st.FolderPosters && !item.IsLinkedRoot ? f.folderPosters.Cached(item.Name) : null;
+                    var folderPoster = folderCover != null ? f.trackerList.GetCachedPoster(folderCover, true) : null;
+                    if (folderPoster != null)
+                    {
+                        // the cover fills the whole tile: scaled to the tile's width, the part that shows starts a quarter of the way down
+                        var stPoster = g.Save();
+                        using (var clipPath = Theme.Round(mainThumb, S(7)))
+                        {
+                            g.SetClip(clipPath, CombineMode.Intersect);
+                            float srcH = Math.Min(folderPoster.Height, folderPoster.Width * mainThumb.Height / (float)Math.Max(1, mainThumb.Width));
+                            var src = new RectangleF(0, (folderPoster.Height - srcH) * 0.25f, folderPoster.Width, srcH);
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.DrawImage(folderPoster, mainThumb, src, GraphicsUnit.Pixel);
+                        }
+                        g.Restore(stPoster);
+                        Theme.Stroke(g, new RectangleF(mainThumb.X + 0.5f, mainThumb.Y + 0.5f, mainThumb.Width - 1, mainThumb.Height - 1),
+                            hover ? Theme.BorderHover : (Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border), S(7), Math.Max(1, s));
+                    }
+                    else
+                    {
+                        using (var fIcon = Theme.Icons(18f, s))
+                            Theme.Glyph(g, Theme.GOpen, fIcon, mainThumb, hover ? Theme.Accent : Theme.Sub);
+                    }
 
                     if (item.IsLinkedRoot)
                     {
@@ -3517,6 +3598,14 @@ namespace Blend
                         Theme.Stroke(g, new RectangleF(tR.X + 0.5f, tR.Y + 0.5f, tR.Width - 1, tR.Height - 1),
                             item.IsCloudOnly ? Color.FromArgb(145, Theme.Accent) : Color.FromArgb(64, 255, 255, 255), S(5), 1f);
                         TextRenderer.DrawText(g, tag, fBadge, tR, item.IsCloudOnly ? Theme.Accent : Theme.Sub, Ux.C);
+                    }
+
+                    if (hover && CanChangePoster(item))
+                    {
+                        var pbR = PosterBtnRect(dr);
+                        bool pbHot = pbR.Contains(PointToClient(Control.MousePosition));
+                        Theme.Fill(g, pbR, pbHot ? Theme.Accent : Color.FromArgb(204, 14, 14, 18), S(5));
+                        TextRenderer.DrawText(g, "Change poster", fBadge, pbR, pbHot ? Color.White : Theme.Text, Ux.C);
                     }
 
                     string epBadge = item.EpisodeCount == 1 ? "1 ep" : item.EpisodeCount.ToString(CultureInfo.InvariantCulture) + " eps";
@@ -4259,6 +4348,7 @@ namespace Blend
                         }
                     }
                     int dIdx = DownloadCardAt(e.Location);
+                    if (PosterBtnHit(dIdx, e.Location)) { pressedDlPosterBtn = dIdx; Invalidate(); return; }
                     if (dIdx >= 0) { pressedDlCard = dIdx; Invalidate(); }
                     return;
                 }
@@ -4341,7 +4431,15 @@ namespace Blend
                     pressedPoster = -1;
                     Invalidate();
                     if (e.Button == MouseButtons.Left && activeTab == StreamTab.MyList && pIdx < listShown.Count && PosterAt(e.Location) == pIdx)
-                        SearchFromTrackerEntry(listShown[pIdx], useEnglish: false, activateNextEp: false);
+                        OpenListChooser(listShown[pIdx], e.Location);
+                    return;
+                }
+                if (pressedDlPosterBtn >= 0)
+                {
+                    int bIdx = pressedDlPosterBtn;
+                    pressedDlPosterBtn = -1;
+                    Invalidate();
+                    if (e.Button == MouseButtons.Left && PosterBtnHit(bIdx, e.Location)) ChangeFolderPoster(dlItems[bIdx]);
                     return;
                 }
                 if (pressedDlCard >= 0)
@@ -4415,6 +4513,7 @@ namespace Blend
                     case "tab:media": SetTab(StreamTab.MoviesSeries); break;
                     case "tab:magnet": SetTab(StreamTab.Magnet); break;
                     case "tab:downloads": SetTab(StreamTab.Downloads); break;
+                    case "tab:sources": SetTab(StreamTab.Sources); break;
                     case "search:clear": searchBox.Text = ""; searchBox.Focus(); break;
                     case "mylist:clear": listSearchBox.Text = ""; listSearchBox.Focus(); break;
                     case "mylist:refresh": _ = LoadTrackerListAsync(forceRefresh: true); break;

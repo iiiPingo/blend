@@ -65,6 +65,7 @@ namespace Blend
                     Theme.SetMode(Theme.ParseMode(st.Theme));
                     if (Theme.TryHex(st.Accent, out var accent)) Theme.SetAccent(accent);
                     Motion.SmoothUi = st.SmoothUi;
+                    Log.Safe(() => Doh.Apply(st));          // encrypted DNS, before anything goes online
                     Application.Run(new MainForm(st, file));
                 }
                 catch (Exception ex)

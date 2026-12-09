@@ -28,6 +28,32 @@ namespace Blend
         public string CurrentDisplayName { get; private set; }
         public string CurrentStreamHash { get; private set; }
         public int CurrentStreamFileId { get; private set; }
+        // the queue row the stream was started from: mpv's own path can differ (escaping, a stale value while buffering, a debrid link)
+        string streamQueuePath;
+        DebridTorrent activeDebrid;
+        public Func<DebridTorrent, DebridFile, Task<DebridResult<string>>> DebridLinkForTest { get; set; }
+        string QueueCur => IsStream && streamQueuePath != null ? streamQueuePath : player?.State.Path;
+
+        // a debrid row is listed by torrent and file; its link is fetched only when the row is played
+        const string DebridScheme = "debrid://";
+        static string DebridKey(DebridTorrent t, DebridFile f) => DebridScheme + t.TorrentId + "/" + f.Id.ToString(CultureInfo.InvariantCulture);
+        static bool IsDebridKey(string p) => p != null && p.StartsWith(DebridScheme, StringComparison.OrdinalIgnoreCase);
+        static bool TryParseDebridKey(string key, out string torrentId, out int fileId)
+        {
+            torrentId = null; fileId = 0;
+            if (!IsDebridKey(key)) return false;
+            string rest = key.Substring(DebridScheme.Length);
+            int slash = rest.LastIndexOf('/');
+            if (slash <= 0) return false;
+            torrentId = rest.Substring(0, slash);
+            return int.TryParse(rest.Substring(slash + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out fileId);
+        }
+        // TorBox file ids start at 0 and resume rows need an id above 0
+        static int DebridResumeId(DebridFile f) => f.Id + 1;
+        static string DebridResumeHash(DebridTorrent t) =>
+            !string.IsNullOrWhiteSpace(t.Hash) ? t.Hash
+            : !string.IsNullOrWhiteSpace(t.TorrentId) ? "debrid-" + t.Provider + "-" + t.TorrentId : null;
+
         public Toast StreamToastForTest => streamToast;
         public StreamDownloader StreamDownloaderForTest => streamDownloader;
         public DownloadManager DownloadManagerForTest => downloadManager;
@@ -116,6 +142,7 @@ namespace Blend
         void ApplyMpvStreamOptions(bool streaming)
         {
             if (player == null) return;
+            if (sourceHeadersSet) ClearSourceHeaders();
             if (streaming)
             {
                 player.Set("cache", "yes");
@@ -163,12 +190,23 @@ namespace Blend
             CurrentStreamHash = null;
             CurrentStreamFileId = 0;
             activeTorrent = null;
+            activeDebrid = null;
+            activeSource = null;
+            aniSkip.StreamMalHint = 0;
+            if (sourceHeadersSet) ClearSourceHeaders();
+            streamQueuePath = null;
             if (dropTorrent && !string.IsNullOrEmpty(oldHash))
                 _ = torrEngine?.DropAsync(oldHash);
         }
 
         public void StartStreamEpisode(string streamUrl, string displayName, string infoHash, int fileId,
-            IEnumerable<(string Url, string FileName, int FileId)> pack = null)
+            IEnumerable<(string Url, string FileName, int FileId)> pack) =>
+            StartStreamEpisode(streamUrl, displayName, infoHash, fileId,
+                pack?.Select(f => (f.Url, f.FileName, f.FileId, (string)null)).ToList());
+
+        // queueKey: the queue row this plays when it is not the URL itself (a debrid row)
+        public void StartStreamEpisode(string streamUrl, string displayName, string infoHash, int fileId,
+            IEnumerable<(string Url, string FileName, int FileId, string SortKey)> pack = null, string queueKey = null)
         {
             if (string.IsNullOrEmpty(streamUrl) || player == null) return;
             SaveResumeProgress();             // while the state still describes the video being left
@@ -176,13 +214,14 @@ namespace Blend
             CurrentDisplayName = displayName;
             CurrentStreamHash = infoHash;
             CurrentStreamFileId = fileId;
+            streamQueuePath = queueKey ?? streamUrl;
             if (pack != null) queue.SyncStream(streamUrl, pack);
             ApplyMpvStreamOptions(true);
             OpenInternal(streamUrl, isStreamLoad: true);
         }
 
         public void OpenDirectStream(string url, string displayName, bool downloadAndSave = false, long knownSizeBytes = 0,
-            string suggestedFileName = null, string packFolderName = null)
+            string suggestedFileName = null, string packFolderName = null, DebridTorrent debrid = null, DebridFile debridFile = null)
         {
             if (closing || string.IsNullOrWhiteSpace(url)) return;
             if (!st.Streaming)
@@ -198,7 +237,22 @@ namespace Blend
             CurrentDisplayName = string.IsNullOrWhiteSpace(displayName) ? url : displayName.Trim();
             CurrentStreamHash = null;
             CurrentStreamFileId = 0;
-            queue.SyncSingleStream(url.Trim(), CurrentDisplayName);
+            if (debrid != null && debridFile != null && debrid.VideoFiles.Count > 1 && !string.IsNullOrEmpty(debrid.TorrentId))
+            {
+                // a whole torrent: every video is a row, only the one picked has a link so far
+                activeDebrid = debrid;
+                streamQueuePath = DebridKey(debrid, debridFile);
+                CurrentDisplayName = debridFile.FileName;
+                CurrentStreamHash = DebridResumeHash(debrid);
+                CurrentStreamFileId = DebridResumeId(debridFile);
+                queue.SyncStream(streamQueuePath, debrid.VideoFiles
+                    .Select(f => (DebridKey(debrid, f), f.FileName, DebridResumeId(f), f.Path ?? f.FileName)).ToList());
+            }
+            else
+            {
+                streamQueuePath = url.Trim();
+                queue.SyncSingleStream(streamQueuePath, CurrentDisplayName);
+            }
             ApplyMpvStreamOptions(true);
             OpenInternal(url.Trim(), isStreamLoad: true);
             if (downloadAndSave)
@@ -272,7 +326,8 @@ namespace Blend
                                 return;
                             }
                             string disp = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : chosen.FileName;
-                            OpenDirectStream(linkRes.Value, disp, downloadAndSave, chosen.SizeBytes, chosen.FileName);
+                            OpenDirectStream(linkRes.Value, disp, downloadAndSave, chosen.SizeBytes, chosen.FileName,
+                                torrent.VideoFiles.Count > 1 ? torrent.Title : null, torrent, chosen);
                             return;
                         }
 
@@ -337,7 +392,7 @@ namespace Blend
                     ? info.VideoFiles.FirstOrDefault(f => f.Id == preferredFileId.Value) ?? info.VideoFiles[0]
                     : info.VideoFiles[0];
 
-                var pack = info.VideoFiles.Select(f => (torrEngine.GetStreamUrl(info.Hash, f.Id, f.FileName), f.FileName, f.Id)).ToList();
+                var pack = info.VideoFiles.Select(f => (torrEngine.GetStreamUrl(info.Hash, f.Id, f.FileName), f.FileName, f.Id, f.Path ?? f.FileName)).ToList();
                 string url = torrEngine.GetStreamUrl(info.Hash, pick.Id, pick.FileName);
                 string displayName = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : pick.FileName;
                 StartStreamEpisode(url, displayName, info.Hash, pick.Id, pack);
@@ -369,7 +424,15 @@ namespace Blend
             }
         }
 
-        async Task OpenDebridChosenFileAsync(DebridTorrent torrent, DebridFile file, string displayTitleOverride, bool downloadAndSave)
+        async Task<DebridResult<string>> DebridLinkAsync(DebridTorrent torrent, DebridFile file, CancellationToken ct)
+        {
+            if (DebridLinkForTest != null) return await DebridLinkForTest(torrent, file);
+            using (var dc = new DebridClient())
+                return await dc.ResolveFileLinkAsync(st.DebridProvider, st.DebridApiKey, torrent, file, ct);
+        }
+
+        // fromQueue: the torrent is already the queue, so only the playing row changes (no reset, no new queue)
+        public async Task OpenDebridChosenFileAsync(DebridTorrent torrent, DebridFile file, string displayTitleOverride, bool downloadAndSave, bool fromQueue = false)
         {
             if (closing || torrent == null || file == null) return;
             CancelAndDispose(ref streamCts);
@@ -378,19 +441,23 @@ namespace Blend
             try
             {
                 ShowStreamStatus("Getting direct link...");
-                using (var dc = new DebridClient())
+                var linkRes = await DebridLinkAsync(torrent, file, cts.Token);
+                if (cts.Token.IsCancellationRequested || closing) return;
+                HideStreamStatus();
+                if (!linkRes.IsOk || string.IsNullOrWhiteSpace(linkRes.Value))
                 {
-                    var linkRes = await dc.ResolveFileLinkAsync(st.DebridProvider, st.DebridApiKey, torrent, file, cts.Token);
-                    if (cts.Token.IsCancellationRequested || closing) return;
-                    HideStreamStatus();
-                    if (!linkRes.IsOk || string.IsNullOrWhiteSpace(linkRes.Value))
-                    {
-                        ShowToast(!string.IsNullOrWhiteSpace(linkRes.Message) ? linkRes.Message : "Could not get direct link");
-                        return;
-                    }
-                    string disp = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : file.FileName;
-                    OpenDirectStream(linkRes.Value, disp, downloadAndSave, file.SizeBytes, file.FileName);
+                    ShowToast(!string.IsNullOrWhiteSpace(linkRes.Message) ? linkRes.Message : "Could not get direct link");
+                    return;
                 }
+                if (fromQueue)
+                {
+                    if (!IsStream || !ReferenceEquals(activeDebrid, torrent)) return;     // the stream was closed or replaced meanwhile
+                    StartStreamEpisode(linkRes.Value.Trim(), file.FileName, DebridResumeHash(torrent), DebridResumeId(file), null, DebridKey(torrent, file));
+                    return;
+                }
+                string disp = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : file.FileName;
+                OpenDirectStream(linkRes.Value, disp, downloadAndSave, file.SizeBytes, file.FileName,
+                    torrent.VideoFiles.Count > 1 ? torrent.Title : null, torrent, file);
             }
             catch (OperationCanceledException) { HideStreamStatus(); }
             catch
@@ -398,6 +465,29 @@ namespace Blend
                 HideStreamStatus();
                 if (!closing) ShowToast("Could not get direct link");
             }
+        }
+
+        // a queue row for a debrid file: fetch its link now. A row with no torrent behind it is never sent to mpv.
+        async Task OpenDebridRowAsync(QueueItem item)
+        {
+            if (!TryParseDebridKey(item.Path, out string torrentId, out int fileId)) { DropDeadStreamRow(item.Path); return; }
+            var torrent = activeDebrid;
+            var file = torrent != null && torrent.TorrentId == torrentId ? torrent.VideoFiles.FirstOrDefault(x => x.Id == fileId) : null;
+            if (file != null) { await OpenDebridChosenFileAsync(torrent, file, null, false, fromQueue: true); return; }
+            // the torrent is gone from memory (restart, closed stream): add it again when its hash is known
+            string hash = CurrentStreamHash;
+            if (!string.IsNullOrEmpty(hash) && !hash.StartsWith("debrid-", StringComparison.OrdinalIgnoreCase))
+            {
+                await OpenTorrentAsync("magnet:?xt=urn:btih:" + hash, fileId);
+                return;
+            }
+            DropDeadStreamRow(item.Path);
+        }
+
+        void DropDeadStreamRow(string path, string message = "Open the torrent again to continue")
+        {
+            queue.Remove(path);
+            ShowToast(message);
         }
 
         async Task PollStreamBufferingAsync(string hash, CancellationTokenSource cts)
@@ -464,6 +554,10 @@ namespace Blend
             {
                 if (miniMode) f.StartPosition = FormStartPosition.CenterScreen;
                 f.TopMost = TopMost;
+                f.SourceClientFactory = () => SourcesClient;
+                f.SourceNotice = ShowToast;
+                f.FolderPosterSearch = (q, ct) => aniSkip.SearchAsync(q, ct);
+                f.SourcePlaySelected += pick => _ = PlaySourceAsync(pick);
                 f.StreamSelected += link => _ = OpenTorrentAsync(link);
                 f.StreamPickSelected += pick =>
                 {
@@ -738,6 +832,7 @@ namespace Blend
 
         void DisposeStreaming()
         {
+            DisposeSources();
             CancelAndDispose(ref streamCts);
             CancelAndDispose(ref bgDownloadCts);
             streamToast?.Dismiss();

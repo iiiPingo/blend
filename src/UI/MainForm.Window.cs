@@ -49,9 +49,15 @@ namespace Blend
             }
         }
 
+        SideButtonFilter sideFilter;
+
+        // Mouse 4 / 5 with a shortcut run it; with none they fall through (hold for 2x)
+        bool HandleSideButton(Keys key) => !closing && !modal && !PopupMenu.IsOpen && HandleKey(key);
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (sideFilter == null) Application.AddMessageFilter(sideFilter = new SideButtonFilter(this, HandleSideButton));
             ApplyScale(Dpi.ForWindow(Handle));
             Theme.ApplyTitleBar(Handle);
             Native.SetProp(Handle, Native.MainProp, (IntPtr)1);
@@ -821,6 +827,9 @@ namespace Blend
         void ApplySettings()
         {
             Motion.SmoothUi = st.SmoothUi;
+            AniSkipService.TitleLanguage = st.AnimeTitle;
+            // encrypted DNS: a changed choice also restarts the Sources browser, which reads its DNS setting at start (not in tests)
+            if (PlayerFactory == null && Doh.Apply(st)) DisposeSources();
             if (Look != appliedLook)
             {
                 appliedLook = Look;
@@ -903,7 +912,7 @@ namespace Blend
             var ps = player?.State;
             bool has = ps != null && ps.HasFile;
             // the neighbours are looked up once per file and queue change, not on every state tick
-            string key = has ? ps.Path + "|" + queue.Version + "|" + queue.Repeat : "";
+            string key = has ? QueueCur + "|" + queue.Version + "|" + queue.Repeat : "";
             if (key != thumbKey) { thumbKey = key; thumbPrev = has && StepTarget(-1) != null; thumbNext = has && StepTarget(+1) != null; }
             return new ThumbState { On = st.TaskbarButtons, Playing = has && ps.Playing, Prev = thumbPrev, Next = thumbNext };
         }

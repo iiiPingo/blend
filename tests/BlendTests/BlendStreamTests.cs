@@ -1433,14 +1433,16 @@ namespace Blend
 
             // 6. Tab bar layout/index helper across 4-tab (no tracker) and 5-tab (tracker connected) modes
             var tabs4 = StreamForm.VisibleTabs(false);
-            Eq(4, tabs4.Count, "4 tabs when no tracker is connected");
-            Ok(!tabs4.Contains(StreamTab.MyList) && tabs4.Contains(StreamTab.Downloads), "4-tab mode hides My List and includes Downloads");
+            Eq(5, tabs4.Count, "5 tabs (with Sources) when no tracker is connected");
+            Ok(!tabs4.Contains(StreamTab.MyList) && tabs4.Contains(StreamTab.Downloads), "no-tracker mode hides My List and includes Downloads");
             Eq(StreamTab.Nyaa, tabs4[0], "RSS is first tab");
-            Eq(StreamTab.Downloads, tabs4[3], "Downloads is last tab in 4-tab mode");
+            Eq(StreamTab.Downloads, tabs4[3], "Downloads is fourth in no-tracker mode");
+            Eq(StreamTab.Sources, tabs4[4], "Sources is the last tab");
             Eq(0, StreamForm.ActiveTabIndex(tabs4, StreamTab.MyList), "ActiveTabIndex falls back to 0 when MyList is hidden");
 
             var tabs5 = StreamForm.VisibleTabs(true);
-            Eq(5, tabs5.Count, "5 tabs when a tracker is connected");
+            Eq(6, tabs5.Count, "6 tabs (with Sources) when a tracker is connected");
+            Eq(StreamTab.Sources, tabs5[5], "Sources is last when a tracker is connected too");
             Eq(StreamTab.Nyaa, tabs5[0], "5-tab order: RSS first");
             Eq(StreamTab.MyList, tabs5[1], "5-tab order: My List second");
             Eq(StreamTab.MoviesSeries, tabs5[2], "5-tab order: Movies & Series third");

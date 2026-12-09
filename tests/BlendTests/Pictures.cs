@@ -306,6 +306,26 @@ namespace Blend
             Handles(mediaStreamsWin);
             Snap(mediaStreamsWin, dir, t + "-stream-media-streams.png");
 
+            var sourcesEmptyWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
+            sourcesEmptyWin.SetTabForTest(StreamTab.Sources);
+            Snap(sourcesEmptyWin, dir, t + "-stream-sources-empty.png");
+            var sourcesWin = new StreamForm(Dpi, configuredSt) { ShowInTaskbar = false, Opacity = 0 };
+            sourcesWin.SourcesForTest.SetSources(new[] { ExampleSource("alpha", "Alpha", "en"), ExampleSource("beta", "Beta", "ar"), ExampleSource("gamma", "Gamma", "en") });
+            sourcesWin.SetTabForTest(StreamTab.Sources);
+            sourcesWin.SourcesForTest.MyList = () => new[]
+            {
+                new TrackerListEntry { MalId = 52991, TitleRomaji = "Sousou no Frieren", WatchedEpisodes = 12, TotalEpisodes = 28 },
+                new TrackerListEntry { TitleRomaji = "Only Romaji", WatchedEpisodes = 3, TotalEpisodes = 0 },
+            };
+            sourcesWin.SourcesForTest.SetResultsForTest(new[]
+            {
+                new SourceAnime { Title = "Sousou no Frieren", TitleEnglish = "Frieren: Beyond Journey's End", Link = "https://example.test/a", MalId = 52991 },
+                new SourceAnime { Title = "Kimi no Na wa.", TitleEnglish = "Your Name.", Link = "https://example.test/b" },
+                new SourceAnime { Title = "Only Romaji", Link = "https://example.test/c" },
+                new SourceAnime { Title = "Another Show", Link = "https://example.test/d" },
+            });
+            Snap(sourcesWin, dir, t + "-stream-sources.png");
+
             var mal = new MalTracker { Vault = new TokenVault(Path.Combine(sandbox, "pic-mal.dat")) };
             var connectMal = new TrackerConnectForm(Dpi, mal, new Settings()) { ShowInTaskbar = false, Opacity = 0 };
             Snap(connectMal, dir, t + "-connect-mal.png");
@@ -315,6 +335,14 @@ namespace Blend
             var guideMalEnd = new TrackerGuideForm(Dpi, false) { ShowInTaskbar = false, Opacity = 0 };
             guideMalEnd.ScrollTo(1000);
             Snap(guideMalEnd, dir, t + "-connect-mal-guide-end.png");
+
+            var seasonEmpty = new SeasonFoldersForm(Dpi, new Settings(), new AniSkipService(null), mal) { ShowInTaskbar = false, Opacity = 0 };
+            Snap(seasonEmpty, dir, t + "-season-folders.png");
+            var seasonFull = new SeasonFoldersForm(Dpi, new Settings(), new AniSkipService(null), mal) { ShowInTaskbar = false, Opacity = 0 };
+            seasonFull.UserForTest = "someone";
+            seasonFull.SetShowsForTest(AniSkipService.ParseAiringList(AiringJson).Concat(new[] { Show(5, 50, "Kimi no Na wa", "Your Name") }));
+            seasonFull.TickForTest(1, false);
+            Snap(seasonFull, dir, t + "-season-folders-list.png");
 
             var discordDlg = new DiscordSetupForm(Dpi, "") { ShowInTaskbar = false, Opacity = 0 };
             Snap(discordDlg, dir, t + "-discord-setup.png");

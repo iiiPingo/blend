@@ -1,0 +1,35 @@
+{
+  "_notes": "Template only. example.test is a placeholder and will not work. Replace every value for a site you have the right to use. See README.txt next to this file.",
+
+  "id": "example",
+  "name": "Example",
+  "lang": "en",
+  "baseUrl": "https://example.test",
+
+  "headers": { "Accept-Language": "en" },
+  "blockHosts": [ "ads.example.test" ],
+
+  "search": {
+    "url": "https://example.test/search?q={query}",
+    "browseUrl": "https://example.test/popular",
+    "item": "div.result",
+    "title": "h3.romaji",
+    "titleEnglish": "h3.english",
+    "poster": "img@src",
+    "link": "a@href",
+    "malId": "a@data-mal-id"
+  },
+
+  "episodes": {
+    "selector": "ul.episodes li",
+    "number": "span.number",
+    "title": "span.title",
+    "link": "a@href",
+    "thumbnail": "img@src",
+    "nextPage": "a.next@href"
+  },
+
+  "malId": "meta[name=mal-id]@content",
+  "serverSteps": [ "button.server-1" ],
+  "sniff": { "urlPatterns": [ ".m3u8", ".mp4" ] }
+}

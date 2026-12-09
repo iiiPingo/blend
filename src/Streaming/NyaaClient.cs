@@ -159,7 +159,7 @@ namespace Blend
             return url + (url.Contains("?") ? "&" : "?") + key + "=" + val;
         }
 
-        public static string ExtraTrackers = "";   // from Settings; none built in
+        public static string ExtraTrackers = "";   // your own extra trackers from Settings (blank by default); DefaultTrackers below are always added
 
         public static List<string> ParseExtraTrackers(string raw)
         {

@@ -580,12 +580,15 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- Poster thumbnail cache
-        public Bitmap GetCachedPoster(string url)
+        // large = the sharper 360x540 copy the Downloads folder tiles use; it is cached apart from the 160x240 one
+        public Bitmap GetCachedPoster(string url, bool large = false)
         {
             if (string.IsNullOrWhiteSpace(url)) return null;
             lock (posterGate)
-                return posterCache.TryGetValue(url, out var bmp) ? bmp : null;
+                return posterCache.TryGetValue(PosterKey(url, large), out var bmp) ? bmp : null;
         }
+
+        static string PosterKey(string url, bool large) => large ? "large|" + url : url;
 
         public bool IsPosterFailed(string url)
         {
@@ -606,7 +609,10 @@ namespace Blend
         public Task<Bitmap> FetchPosterAsync(string url, CancellationToken ct) =>
             FetchPosterAsync(url, null, ct);
 
-        public async Task<Bitmap> FetchPosterAsync(string url, string fallbackUrl, CancellationToken ct)
+        public Task<Bitmap> FetchPosterAsync(string url, string fallbackUrl, CancellationToken ct) =>
+            FetchPosterAsync(url, fallbackUrl, ct, false);
+
+        public async Task<Bitmap> FetchPosterAsync(string url, string fallbackUrl, CancellationToken ct, bool large)
         {
             if (string.IsNullOrWhiteSpace(url) && string.IsNullOrWhiteSpace(fallbackUrl)) return null;
             string primary = !string.IsNullOrWhiteSpace(url) ? url.Trim() : fallbackUrl.Trim();
@@ -614,7 +620,7 @@ namespace Blend
                 !string.Equals(primary, fallbackUrl.Trim(), StringComparison.OrdinalIgnoreCase))
                 ? fallbackUrl.Trim() : null;
 
-            var cached = GetCachedPoster(primary);
+            var cached = GetCachedPoster(primary, large);
             if (cached != null) return cached;
             if (IsPosterFailed(primary)) return null;
 
@@ -628,13 +634,13 @@ namespace Blend
 
             try
             {
-                cached = GetCachedPoster(primary);
+                cached = GetCachedPoster(primary, large);
                 if (cached != null) return cached;
                 if (ct.IsCancellationRequested) return null;
 
-                Bitmap thumb = await DownloadAndDecodePosterAsync(primary, ct).ConfigureAwait(false);
+                Bitmap thumb = await DownloadAndDecodePosterAsync(primary, ct, large).ConfigureAwait(false);
                 if (thumb == null && !ct.IsCancellationRequested && !string.IsNullOrEmpty(fallback))
-                    thumb = await DownloadAndDecodePosterAsync(fallback, ct).ConfigureAwait(false);
+                    thumb = await DownloadAndDecodePosterAsync(fallback, ct, large).ConfigureAwait(false);
 
                 if (thumb == null)
                 {
@@ -648,13 +654,14 @@ namespace Blend
                 lock (posterGate)
                 {
                     failedPosters.Remove(primary);
-                    if (posterCache.TryGetValue(primary, out var existing))
+                    string key = PosterKey(primary, large);
+                    if (posterCache.TryGetValue(key, out var existing))
                     {
                         thumb.Dispose();
                         return existing;
                     }
-                    posterCache[primary] = thumb;
-                    posterLru.AddLast(primary);
+                    posterCache[key] = thumb;
+                    posterLru.AddLast(key);
                     while (posterLru.Count > MaxPosterCache)
                     {
                         string oldest = posterLru.First.Value;
@@ -677,7 +684,7 @@ namespace Blend
             }
         }
 
-        async Task<Bitmap> DownloadAndDecodePosterAsync(string url, CancellationToken ct)
+        async Task<Bitmap> DownloadAndDecodePosterAsync(string url, CancellationToken ct, bool large = false)
         {
             for (int attempt = 0; attempt < 2; attempt++)
             {
@@ -743,7 +750,7 @@ namespace Blend
 
                 if (data != null && data.Length > 0 && !ct.IsCancellationRequested)
                 {
-                    var bmp = DecodePosterThumb(data);
+                    var bmp = DecodePosterThumb(data, large);
                     if (bmp != null) return bmp;
                     return null; // Undecodable format (e.g. WebP) won't succeed on retry; let caller try fallback URL
                 }
@@ -759,7 +766,7 @@ namespace Blend
             return null;
         }
 
-        static Bitmap DecodePosterThumb(byte[] data)
+        static Bitmap DecodePosterThumb(byte[] data, bool large = false)
         {
             Bitmap thumb = null;
             try
@@ -768,7 +775,7 @@ namespace Blend
                 using (var raw = new Bitmap(ms))
                 {
                     if (raw.Width <= 0 || raw.Height <= 0) return null;
-                    int tw = 160, th = 240;
+                    int tw = large ? 360 : 160, th = large ? 540 : 240;
                     thumb = new Bitmap(tw, th, PixelFormat.Format32bppPArgb);
                     using (var g = Graphics.FromImage(thumb))
                     {

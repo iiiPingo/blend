@@ -4,6 +4,8 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Blend
 {
@@ -131,6 +133,7 @@ namespace Blend
         public string Title;
         public string Badge;
         public string VirtualFileName;
+        public string SortKey;       // a stream row's full path inside its torrent: seasons sort before episode names
         public int StreamFileId;
         public double Duration;
         public Image Thumbnail;
@@ -139,6 +142,7 @@ namespace Blend
         public DateTime CreatedUtc;
         public DateTime ModifiedUtc;
         public bool DatesLoaded;
+        public bool IsNextSeason;    // the first video of the following season's folder, always the last row
     }
 
     // Parses series episode badges (S01E02, 1x02, Ep 2, - 02, [02]) and builds a clean short display title.
@@ -238,6 +242,61 @@ namespace Blend
 
         static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
+        // ---- next season: the first video of the following season's subfolder, found off the UI thread (it may be a network drive)
+        public Func<string, string> NextSeasonLookup { get; set; }     // off until the player sets FolderList.NextSeasonFirst
+        public Task NextSeasonTask { get; private set; } = Task.CompletedTask;     // tests wait on it
+        readonly Dictionary<string, string> nextSeason = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // base folder -> first video, or null
+        string nextSeasonPending;
+        int nextSeasonGen;
+
+        // after every rebuild: the cached row goes back as the last one, or the lookup starts
+        void AttachNextSeason()
+        {
+            Items.RemoveAll(x => x.IsNextSeason);
+            string folder = baseFolder;
+            if (IsStreamMode || string.IsNullOrEmpty(folder) || NextSeasonLookup == null) return;
+            if (nextSeason.TryGetValue(folder, out string path)) { AddNextSeasonRow(path); return; }
+            if (Same(nextSeasonPending, folder)) return;
+            nextSeasonPending = folder;
+            int gen = nextSeasonGen;
+            var ctx = SynchronizationContext.Current;
+            var lookup = NextSeasonLookup;
+            NextSeasonTask = Task.Run(() => { try { return lookup(folder); } catch { return null; } })
+                .ContinueWith(t =>
+                {
+                    string found = t.Status == TaskStatus.RanToCompletion ? t.Result : null;
+                    if (ctx != null) ctx.Post(_ => NextSeasonFound(folder, gen, found), null);
+                    else NextSeasonFound(folder, gen, found);
+                });
+        }
+
+        void NextSeasonFound(string folder, int gen, string path)
+        {
+            if (gen != nextSeasonGen) return;          // the video was closed, or a stream took over, since
+            if (Same(nextSeasonPending, folder)) nextSeasonPending = null;
+            nextSeason[folder] = path;
+            if (IsStreamMode || cleared || !Same(baseFolder, folder)) return;
+            if (AddNextSeasonRow(path)) Version++;
+        }
+
+        bool AddNextSeasonRow(string path)
+        {
+            if (string.IsNullOrEmpty(path) || removedPaths.Contains(path) || Items.Any(x => Same(x.Path, path))) return false;
+            var parsed = EpisodeParser.Parse(path);
+            Items.Add(new QueueItem { Path = path, Title = parsed.CleanTitle, Badge = parsed.Badge, IsNextSeason = true, DatesLoaded = true });
+            return true;
+        }
+
+        // sorting and shuffling move the normal rows only; the next-season row stays last
+        void KeepNextSeasonLast(Action sort)
+        {
+            var hop = Items.Where(x => x.IsNextSeason).ToList();
+            if (hop.Count == 0) { sort(); return; }
+            Items.RemoveAll(x => x.IsNextSeason);
+            sort();
+            Items.AddRange(hop);
+        }
+
         public void Sync(string currentPath, IEnumerable<string> folderFilesOverride = null)
         {
             currentPath = NormalizePath(currentPath);
@@ -270,11 +329,15 @@ namespace Blend
             return FolderList.IsVideo(n) ? n : n + ".mkv";
         }
 
-        public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId)> streamFiles)
+        public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId)> streamFiles) =>
+            SyncStream(currentUrl, streamFiles?.Select(f => (f.Url, f.FileName, f.FileId, (string)null)));
+
+        public void SyncStream(string currentUrl, IEnumerable<(string Url, string FileName, int FileId, string SortKey)> streamFiles)
         {
             IsStreamMode = true;
             baseFolder = null;
             cleared = false;
+            nextSeasonGen++;
             extraPaths.Clear();
             removedPaths.Clear();
             CurrentPath = currentUrl;
@@ -290,6 +353,7 @@ namespace Blend
                         Path = f.Url,
                         VirtualFileName = f.FileName,
                         StreamFileId = f.FileId,
+                        SortKey = string.IsNullOrWhiteSpace(f.SortKey) ? null : f.SortKey.Replace('\\', '/'),
                         Title = parsed.CleanTitle,
                         Badge = parsed.Badge,
                         IsCurrent = !string.IsNullOrEmpty(currentUrl) && string.Equals(f.Url, currentUrl, StringComparison.OrdinalIgnoreCase),
@@ -423,6 +487,7 @@ namespace Blend
             {
                 ApplyOrder();
             }
+            AttachNextSeason();
             Version++;
         }
 
@@ -460,7 +525,9 @@ namespace Blend
             }
         }
 
-        void ApplyShuffle()
+        void ApplyShuffle() => KeepNextSeasonLast(ShuffleNormalRows);
+
+        void ShuffleNormalRows()
         {
             if (Items.Count <= 1) return;
             QueueItem cur = null;
@@ -476,7 +543,9 @@ namespace Blend
             Items.AddRange(rest);
         }
 
-        void ApplyOrder()
+        void ApplyOrder() => KeepNextSeasonLast(SortNormalRows);
+
+        void SortNormalRows()
         {
             if (Items.Count <= 1) return;
             // Ensure dates are loaded once if a date sort is active
@@ -497,10 +566,15 @@ namespace Blend
             Items.Sort(CompareItems);
         }
 
+        static string SortName(QueueItem it) =>
+            !string.IsNullOrEmpty(it.SortKey) ? it.SortKey
+            : !string.IsNullOrEmpty(it.VirtualFileName) ? it.VirtualFileName
+            : (Path.GetFileName(it.Path ?? "") ?? "");
+
         int CompareItems(QueueItem a, QueueItem b)
         {
-            string fa = !string.IsNullOrEmpty(a.VirtualFileName) ? a.VirtualFileName : (Path.GetFileName(a.Path ?? "") ?? "");
-            string fb = !string.IsNullOrEmpty(b.VirtualFileName) ? b.VirtualFileName : (Path.GetFileName(b.Path ?? "") ?? "");
+            string fa = SortName(a);
+            string fb = SortName(b);
             int c = 0;
             switch (Order)
             {
@@ -576,6 +650,9 @@ namespace Blend
             cleared = false;
             CurrentPath = null;
             baseFolder = null;
+            nextSeason.Clear();
+            nextSeasonPending = null;
+            nextSeasonGen++;
         }
 
         public void Enqueue(IEnumerable<string> paths)
@@ -600,13 +677,18 @@ namespace Blend
             if (IsStreamMode && (alreadyInQueue || string.IsNullOrEmpty(currentPath)))
                 Mark(currentPath);
             else if (IsUrl(currentPath) && !alreadyInQueue)
+            {
+                if (IsStreamMode && Items.Count > 1) Log.Note("queue: " + Items.Count + " stream rows replaced by one, the playing path is not a row");
                 SyncSingleStream(currentPath, null);
+            }
             else
             {
                 if (!string.IsNullOrEmpty(currentPath)) removedPaths.Remove(currentPath);
                 if (!IsStreamMode && cleared && Same(CurrentPath, currentPath)) return;
                 // still in stream mode here means a local file opened after a stream; no base folder means only dropped files so far
-                if (IsStreamMode || Items.Count == 0 || !alreadyInQueue || baseFolder == null) Sync(currentPath);
+                // the next-season row is in the list but belongs to another folder: playing it moves the queue there
+                bool intoNextSeason = Items.Any(i => i.IsNextSeason && Same(i.Path, currentPath));
+                if (IsStreamMode || Items.Count == 0 || !alreadyInQueue || baseFolder == null || intoNextSeason) Sync(currentPath);
                 else Mark(currentPath);
             }
             if (duration > 0) UpdateMetadata(currentPath, duration, null);
@@ -685,9 +767,15 @@ namespace Blend
             if (idx < 0) return dir > 0 ? Items.FirstOrDefault() : null;
             if (Repeat == RepeatMode.One && !manual) return Items[idx];
             int target = idx + dir;
-            if (target >= 0 && target < Items.Count) return Items[target];
+            // Repeat all loops this folder: it never rolls on into the next season by itself
+            bool intoNextSeason = target >= 0 && target < Items.Count && Items[target].IsNextSeason;
+            if (target >= 0 && target < Items.Count && !(intoNextSeason && Repeat == RepeatMode.All && !manual)) return Items[target];
             if (Repeat == RepeatMode.All)
-                return target < 0 ? Items[Items.Count - 1] : Items[0];
+            {
+                var loop = Items.Where(x => !x.IsNextSeason).ToList();
+                if (loop.Count == 0) return null;
+                return target < 0 ? loop[loop.Count - 1] : loop[0];
+            }
             return null;
         }
     }

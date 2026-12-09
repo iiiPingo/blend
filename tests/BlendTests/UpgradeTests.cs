@@ -316,8 +316,8 @@ namespace Blend
                     { "playback", new[] { "resume", "hold2x", "scrollstep", "seekshort", "seeklong", "zoomstep:10", "osdseconds:2", "chapterticks", "seekpreview", "autoskipintro", "autoskipoutro", "introskip", "watch:sub", "watch:dub", "watch:custom", "audiolang", "sublang" } },
                     { "video", new[] { "anime4k:off", "anime4k:hq", "blackbars", "smoothmotion", "brightness", "picturereset", "dialogueboost:off", "nightmode", "eqpreset:flat", "audiochannels:auto", "audiobalance", "audioreset", "subfont", "subsize", "subpos", "subcolor:0", "suboutline", "subshadow", "subbox", "forceass", "subreset", "autosyncsubs" } },
                     { "discord", new[] { "discordrpc", "discordposter", "discordeptitle", "discordlink:none" } },
-                    { "anime", new[] { "aniskip", "aniskipask", "noaskreset", "trackwhen:percent", "trackwhen:manual", "trackpercent", "trackminutes", "trackwatching", "fm:add", "renameformat", "renamepad:2", "renamepad:3", "renamefolder" } },
-                    { "streaming", new[] { "streaming", "streamcache", "streaming:remove", "rss:url", "hideanimeinmovies", "debridprovider:none", "debridapikey", "streamtrackers" } },
+                    { "anime", new[] { "aniskip", "aniskipask", "noaskreset", "trackwhen:percent", "trackwhen:manual", "trackpercent", "trackminutes", "trackwatching", "fm:add", "renameformat", "renamepad:2", "renamepad:3", "renamefolder", "seasonfolders", "animetitle" } },
+                    { "streaming", new[] { "streaming", "streamcache", "streaming:remove", "rss:url", "hideanimeinmovies", "debridprovider:none", "debridapikey", "streamtrackers", "doh", "dohprovider:cloudflare", "dohprovider:google", "dohprovider:quad9", "dohprovider:system" } },
                     { "shortcuts", ShortcutMap.Actions.Select(a => "key:" + a.Id).Concat(new[] { "keysreset" }).ToArray() },
                 };
                 foreach (var page in SettingsForm.PageNames)
