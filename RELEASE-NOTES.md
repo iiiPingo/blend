@@ -15,5 +15,6 @@
 ## Notes
 
 - Blend now includes the Microsoft.Web.WebView2 package, so the download has a few extra DLLs next to Blend.exe. Keep them together.
+- The download includes LICENSE, NOTICE, FONT-LICENSE.txt and the WebView2 license files. Blend is free for non-commercial use under the PolyForm Noncommercial License 1.0.0.
 
 Download Blend-1.7.0.zip, unzip it and run Blend.exe. Your history and settings are kept.

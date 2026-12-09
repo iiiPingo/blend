@@ -20,12 +20,16 @@ Changes made by ISdook
 - Episode names no longer repeat the number ("Episode 12 Episode 12" now shows as "Episode 12")
 - Sources keeps at most 200 pictures in memory, so scrolling through a very long show stays light
 - Downloaded subtitle files are kept in a separate temporary folder for each open Blend and cleaned up automatically
+- The Blend.exe file details now show the copyright
+- The Lexend font notice now matches the font files, and the README names both bundled fonts (Lexend and Noto Sans Arabic)
+- The unzip step for downloaded tools no longer asks PowerShell to bypass its script policy
 
 ### Fixed
 
 - Subtitle language and on/off choices from a streamed episode carrying over to your local videos afterwards
 - Subtitles you had switched off turning back on when a site offers subtitles
 - A subtitle from the previous episode sometimes appearing on the next one
+- The fallback build.bat leaving out the Noto Sans Arabic font
 - After an episode could not be found, Blend still acting as if the old episode were playing
 - Short shows opening their episode list more slowly than needed
 - A few rare glitches in the Sources browser after it restarted
