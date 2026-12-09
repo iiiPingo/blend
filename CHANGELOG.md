@@ -2,7 +2,7 @@
 
 All notable changes to Blend. Newest entries go at the top.
 
-## 1.7.0 BETA (1.7.0-beta) - update, 2026-12-09
+## 1.7.0 - update, 2026-12-09
 
 Changes made by ISdook
 
@@ -30,9 +30,7 @@ Changes made by ISdook
 - Short shows opening their episode list more slowly than needed
 - A few rare glitches in the Sources browser after it restarted
 
-## 1.7.0 BETA (1.7.0-beta) - 2026-12-08
-
-**BETA:** This is a test version and may have bugs.
+## 1.7.0 - 2026-12-08
 
 ### New
 

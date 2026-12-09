@@ -1,6 +1,4 @@
-# Blend 1.7.0 BETA (1.7.0-beta)
-
-**BETA:** This is a test version and may have bugs.
+# Blend 1.7.0
 
 ## New
 
