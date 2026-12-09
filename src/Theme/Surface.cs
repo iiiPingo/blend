@@ -523,6 +523,7 @@ namespace Blend
         public const int WS_EX_TRANSPARENT = 0x00000020;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const int WS_EX_TOPMOST = 0x00000008;
         const int WS_POPUP = unchecked((int)0x80000000);
         const int ULW_ALPHA = 0x00000002;
         const byte AC_SRC_OVER = 0x00;

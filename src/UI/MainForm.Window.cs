@@ -674,8 +674,8 @@ namespace Blend
                 Moved = lastMouse.HasValue && mouse != lastMouse.Value,     // the first look is not a movement
                 OnBar = onDrawer || (over && (BottomBarShown && DockStripScreenBounds.Contains(mouse) || topWin.Wanted && topWin.Bounds.Contains(mouse))),
                 Dragging = bar.Dragging || (drawerShown && audioDrawer.Dragging),
-                // the queue (with its dropdown) holds the bars up for as long as it is open, wherever the mouse is
-                Menu = drawerShown || (menu != null && (menu is QueuePopup || over || menu.Bounds.Contains(mouse))),
+                // the queue (with its dropdown) and the editor's Sections list hold the bars up for as long as they are open, wherever the mouse is
+                Menu = drawerShown || (menu != null && (menu is QueuePopup || menu is PartsPopup || over || menu.Bounds.Contains(mouse))),
             };
             lastMouse = mouse;
             bool show = autoHide.Visible(now, see) && !modal && WindowState != FormWindowState.Minimized;

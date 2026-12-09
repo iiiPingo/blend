@@ -267,7 +267,8 @@ namespace Blend
         }
 
         public async Task OpenTorrentAsync(string magnetOrPath, int? preferredFileId = null, string displayTitleOverride = null,
-            bool downloadAndSave = false, string suggestedFileName = null, bool forceP2p = false)
+            bool downloadAndSave = false, string suggestedFileName = null, bool forceP2p = false,
+            string packFolderName = null, bool cleanName = false)
         {
             if (closing || string.IsNullOrWhiteSpace(magnetOrPath)) return;
             if (!st.Streaming)
@@ -301,7 +302,7 @@ namespace Blend
                             string msg = !string.IsNullOrWhiteSpace(res.Message) ? res.Message : (provName + " could not resolve this torrent");
                             if (streamToast != null && IsHandleCreated && Visible)
                                 streamToast.Pop(this, ToastArea(BottomBarShown), msg, "Use P2P",
-                                    () => _ = OpenTorrentAsync(magnetOrPath, preferredFileId, displayTitleOverride, downloadAndSave, suggestedFileName, forceP2p: true));
+                                    () => _ = OpenTorrentAsync(magnetOrPath, preferredFileId, displayTitleOverride, downloadAndSave, suggestedFileName, forceP2p: true, packFolderName: packFolderName, cleanName: cleanName));
                             else
                                 ShowToast(msg);
                             return;
@@ -326,8 +327,9 @@ namespace Blend
                                 return;
                             }
                             string disp = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : chosen.FileName;
-                            OpenDirectStream(linkRes.Value, disp, downloadAndSave, chosen.SizeBytes, chosen.FileName,
-                                torrent.VideoFiles.Count > 1 ? torrent.Title : null, torrent, chosen);
+                            OpenDirectStream(linkRes.Value, disp, downloadAndSave, chosen.SizeBytes,
+                                cleanName ? MediaNaming.FileName(disp, chosen.FileName, linkRes.Value) : chosen.FileName,
+                                MediaNaming.Subfolder(cleanName, packFolderName, torrent.VideoFiles.Count > 1, torrent.Title), torrent, chosen);
                             return;
                         }
 
@@ -339,7 +341,7 @@ namespace Blend
                             return new PopupItem
                             {
                                 Text = lbl,
-                                Click = () => _ = OpenDebridChosenFileAsync(torrent, file, displayTitleOverride, downloadAndSave),
+                                Click = () => _ = OpenDebridChosenFileAsync(torrent, file, displayTitleOverride, downloadAndSave, packFolderName: packFolderName, cleanName: cleanName),
                             };
                         }).ToList();
                         var anchor = new Rectangle(Math.Max(S(16), (ClientSize.Width - S(420)) / 2), S(56), S(420), S(1));
@@ -399,10 +401,12 @@ namespace Blend
                 if (downloadAndSave)
                 {
                     string ext = Path.GetExtension(pick.FileName ?? "");
-                    string saveName = !string.IsNullOrWhiteSpace(displayTitleOverride)
-                        ? displayTitleOverride.Trim() + (string.IsNullOrWhiteSpace(ext) ? ".mkv" : ext)
-                        : (!string.IsNullOrWhiteSpace(pick.FileName) ? pick.FileName : suggestedFileName);
-                    string packSub = info.VideoFiles.Count > 1 ? info.Title : null;
+                    string saveName = cleanName
+                        ? MediaNaming.FileName(displayName, pick.FileName, url)
+                        : !string.IsNullOrWhiteSpace(displayTitleOverride)
+                            ? displayTitleOverride.Trim() + (string.IsNullOrWhiteSpace(ext) ? ".mkv" : ext)
+                            : (!string.IsNullOrWhiteSpace(pick.FileName) ? pick.FileName : suggestedFileName);
+                    string packSub = cleanName ? MediaNaming.Folder(packFolderName) : (info.VideoFiles.Count > 1 ? info.Title : null);
                     if (StreamDownloaderFactory != null)
                         StartStreamDownload(url, saveName, pick.Length);
                     else
@@ -432,7 +436,8 @@ namespace Blend
         }
 
         // fromQueue: the torrent is already the queue, so only the playing row changes (no reset, no new queue)
-        public async Task OpenDebridChosenFileAsync(DebridTorrent torrent, DebridFile file, string displayTitleOverride, bool downloadAndSave, bool fromQueue = false)
+        public async Task OpenDebridChosenFileAsync(DebridTorrent torrent, DebridFile file, string displayTitleOverride, bool downloadAndSave, bool fromQueue = false,
+            string packFolderName = null, bool cleanName = false)
         {
             if (closing || torrent == null || file == null) return;
             CancelAndDispose(ref streamCts);
@@ -456,8 +461,9 @@ namespace Blend
                     return;
                 }
                 string disp = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : file.FileName;
-                OpenDirectStream(linkRes.Value, disp, downloadAndSave, file.SizeBytes, file.FileName,
-                    torrent.VideoFiles.Count > 1 ? torrent.Title : null, torrent, file);
+                OpenDirectStream(linkRes.Value, disp, downloadAndSave, file.SizeBytes,
+                    cleanName ? MediaNaming.FileName(disp, file.FileName, linkRes.Value) : file.FileName,
+                    MediaNaming.Subfolder(cleanName, packFolderName, torrent.VideoFiles.Count > 1, torrent.Title), torrent, file);
             }
             catch (OperationCanceledException) { HideStreamStatus(); }
             catch
@@ -574,9 +580,11 @@ namespace Blend
 
                     bool save = mode == DownloadMode.StreamAndDownload;
                     if (pick.IsDirectHttp)
-                        OpenDirectStream(pick.Url, pick.DisplayTitle, save, pick.KnownSizeBytes, pick.SuggestedFileName, pick.PackFolderName);
+                        OpenDirectStream(pick.Url, pick.DisplayTitle, save, pick.KnownSizeBytes, pick.SuggestedFileName,
+                            MediaNaming.Subfolder(pick.CleanName, pick.PackFolderName, false, null));
                     else
-                        _ = OpenTorrentAsync(pick.Url, pick.PreferredFileId, pick.DisplayTitle, save, pick.SuggestedFileName, pick.ForceP2P);
+                        _ = OpenTorrentAsync(pick.Url, pick.PreferredFileId, pick.DisplayTitle, save, pick.SuggestedFileName, pick.ForceP2P,
+                            pick.CleanName ? MediaNaming.Folder(pick.PackFolderName) : null, pick.CleanName);
                 };
                 WithDialog(() => f.ShowDialog(this));
             }
@@ -591,8 +599,9 @@ namespace Blend
 
             if (pick.IsDirectHttp)
             {
+                if (pick.CleanName) saveName = MediaNaming.FileName(saveName, null, pick.Url);
                 mgr.StartDownload(pick.Url.Trim(), st.EffectiveStreamDownloadDir, saveName,
-                    DownloadMode.DownloadOnly, pick.KnownSizeBytes, title, pick.PackFolderName, isP2P: false);
+                    DownloadMode.DownloadOnly, pick.KnownSizeBytes, title, MediaNaming.Subfolder(pick.CleanName, pick.PackFolderName, false, null), isP2P: false);
                 ShowToast("Download started");
                 return;
             }
@@ -613,7 +622,7 @@ namespace Blend
                         if (res.IsOk && res.Value != null && res.Value.VideoFiles.Count > 0)
                         {
                             var tor = res.Value;
-                            string sub = tor.VideoFiles.Count > 1 ? (!string.IsNullOrWhiteSpace(pick.PackFolderName) ? pick.PackFolderName : tor.Title) : pick.PackFolderName;
+                            string sub = MediaNaming.Subfolder(pick.CleanName, pick.PackFolderName, tor.VideoFiles.Count > 1, tor.Title);
                             var chosen = pick.PreferredFileId.HasValue
                                 ? tor.VideoFiles.FirstOrDefault(x => x.Id == pick.PreferredFileId.Value) ?? tor.VideoFiles[0]
                                 : tor.VideoFiles[0];
@@ -621,8 +630,9 @@ namespace Blend
                             if (ct.IsCancellationRequested || closing) return;
                             if (linkRes.IsOk && !string.IsNullOrWhiteSpace(linkRes.Value))
                             {
-                                mgr.StartDownload(linkRes.Value, st.EffectiveStreamDownloadDir, chosen.FileName,
-                                    DownloadMode.DownloadOnly, chosen.SizeBytes, chosen.FileName, sub, isP2P: false);
+                                string dlName = pick.CleanName ? MediaNaming.FileName(saveName, chosen.FileName, linkRes.Value) : chosen.FileName;
+                                mgr.StartDownload(linkRes.Value, st.EffectiveStreamDownloadDir, dlName,
+                                    DownloadMode.DownloadOnly, chosen.SizeBytes, pick.CleanName ? title : chosen.FileName, sub, isP2P: false);
                                 ShowToast("Download started");
                                 return;
                             }
@@ -659,9 +669,10 @@ namespace Blend
                     ? info.VideoFiles.FirstOrDefault(f => f.Id == pick.PreferredFileId.Value) ?? info.VideoFiles[0]
                     : info.VideoFiles[0];
                 string url = torrEngine.GetStreamUrl(info.Hash, file.Id, file.FileName);
-                string packSub = info.VideoFiles.Count > 1 ? (!string.IsNullOrWhiteSpace(pick.PackFolderName) ? pick.PackFolderName : info.Title) : pick.PackFolderName;
-                mgr.StartDownload(url, st.EffectiveStreamDownloadDir, file.FileName,
-                    DownloadMode.DownloadOnly, file.Length, file.FileName, packSub, isP2P: true);
+                string packSub = MediaNaming.Subfolder(pick.CleanName, pick.PackFolderName, info.VideoFiles.Count > 1, info.Title);
+                string p2pName = pick.CleanName ? MediaNaming.FileName(saveName, file.FileName, url) : file.FileName;
+                mgr.StartDownload(url, st.EffectiveStreamDownloadDir, p2pName,
+                    DownloadMode.DownloadOnly, file.Length, pick.CleanName ? title : file.FileName, packSub, isP2P: true);
                 ShowToast("Download started");
             }
             catch (OperationCanceledException) { }

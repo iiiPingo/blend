@@ -890,6 +890,65 @@ namespace Blend
             }
         }
 
+        // Movies & Series downloads: "Title (Year).ext" for a movie, "Show SxxExx.ext" in the show's folder for an episode
+        static void MediaNaming_()
+        {
+            Eq("Blue Box (2024).mp4", MediaNaming.FileName("Blue Box (2024)", null, "https://cdn.example.com/v/abc/file.mp4?sig=1"), "a movie from a link takes the link's extension");
+            Eq("Blue Box (2024).mkv", MediaNaming.FileName("Blue Box (2024)", null, "https://cdn.example.com/v/abc/stream"), "no extension anywhere falls back to .mkv");
+            Eq("Blue Box (2024).mkv", MediaNaming.FileName("Blue Box (2024)", null, null), "no link either falls back to .mkv");
+            Eq("Blue Box S01E05.mp4", MediaNaming.FileName("Blue Box S01E05", "Blue.Box.S01E05.1080p.WEB.x265.mp4", "http://127.0.0.1:8090/stream/Blue.Box.S01E05.mp4?link=ab&index=3&play"), "an episode takes the real file's extension");
+            Eq("Blue Box S01E05.mp4", MediaNaming.FileName("Blue Box S01E05", "Blue.Box.S01E05.mp4", "http://127.0.0.1:8090/stream/x.mkv?link=ab"), "the torrent file's extension beats the link's");
+            Eq("Blue Box (2024).mp4", MediaNaming.FileName("Blue Box (2024).mp4", null, "https://x.example/a.mp4"), "a name that already has its extension is not doubled");
+            Eq("AC DC Live (2024).mkv", MediaNaming.FileName("AC/DC Live (2024)", null, null), "a slash in a title stays part of the name");
+            Eq("Fast & Furious 9 (2021).mkv", MediaNaming.FileName("Fast & Furious: 9 (2021)", null, null), "colons and other illegal characters are cleaned");
+            Eq("Some.Release.2024.mkv", MediaNaming.FileName("", "Some.Release.2024.mkv", null), "an empty title falls back to the file's own name");
+            Eq("CON_.mkv", MediaNaming.FileName("CON", null, null), "a reserved device name is made safe");
+            Ok(MediaNaming.FileName(new string('a', 400), null, null).Length <= 180, "a very long title is cut");
+
+            Eq("Blue Box", MediaNaming.Folder("Blue Box"), "a series is filed under its name");
+            Eq("Blue Box The Series", MediaNaming.Folder("Blue Box: The Series?"), "the show folder is cleaned");
+            Ok(MediaNaming.Folder("  ") == null && MediaNaming.Folder(null) == null, "no show name means no folder (a movie)");
+            Eq("Windows", MediaNaming.Folder("..\\..\\Windows"), "a show folder can never climb out of the downloads folder");
+            string root = Path.Combine(sandbox, "MediaNamingRoot");
+            Ok(DownloadManager.ResolveTargetDirectory(root, MediaNaming.Folder("..\\..\\Windows")).StartsWith(root), "and the target folder stays under the downloads folder");
+
+            Eq("Blue Box", MediaNaming.Subfolder(true, "Blue Box", true, "Season Pack 1080p"), "a series pick is filed by the show even from a multi-video pack");
+            Ok(MediaNaming.Subfolder(true, null, true, "Movie Pack 1080p") == null, "a movie pick never gets a folder named after the torrent");
+            Eq("Season Pack", MediaNaming.Subfolder(false, null, true, "Season Pack"), "other downloads keep the pack-folder rule");
+            Eq("Mine", MediaNaming.Subfolder(false, "Mine", true, "Season Pack"), "an explicit folder wins for other downloads");
+            Ok(MediaNaming.Subfolder(false, null, false, "Single") == null, "a single file is not put in a folder");
+
+            // end to end through DownloadManager: same folder and name for a link and for the local stream URL
+            string dlRoot = Path.Combine(sandbox, "MediaNamingDownloads");
+            Directory.CreateDirectory(dlRoot);
+            byte[] payload = new byte[32 * 1024];
+            for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 11) & 0xFF);
+            using (var mgr = new DownloadManager(new RangeFakeStreamHttpHandler(payload, 16 * 1024, 2)))
+            {
+                string link = "https://cdn.example/files/abc.mp4?sig=1";
+                var ep = mgr.StartDownload(link, dlRoot, MediaNaming.FileName("Blue Box S01E05", null, link), DownloadMode.DownloadOnly, payload.Length,
+                    "Blue Box S01E05", MediaNaming.Folder("Blue Box"), isP2P: false);
+                mgr.WaitForItemAsync(ep.Id).GetAwaiter().GetResult();
+                Eq(Path.Combine(dlRoot, "Blue Box", "Blue Box S01E05.mp4"), ep.FinalPath, "a series episode lands in <Downloads>\\<Show>\\Show SxxExx.ext");
+                Ok(File.Exists(ep.FinalPath), "and the file is saved there");
+
+                string local = "http://127.0.0.1:8090/stream/Blue.Box.2024.1080p.mkv?link=ab&index=1&play";
+                var mv = mgr.StartDownload(local, dlRoot, MediaNaming.FileName("Blue Box (2024)", "Blue.Box.2024.1080p.mkv", local), DownloadMode.StreamAndDownload, payload.Length,
+                    "Blue Box (2024)", MediaNaming.Folder(null), isP2P: true);
+                mgr.WaitForItemAsync(mv.Id).GetAwaiter().GetResult();
+                Eq(Path.Combine(dlRoot, "Blue Box (2024).mkv"), mv.FinalPath, "a movie lands in the downloads folder as Title (Year).ext");
+                Ok(mv.IsP2P && mv.Mode == DownloadMode.StreamAndDownload, "a streamed torrent movie is a Stream & download item in the same list");
+
+                // the manager now reads the extension from the link when the suggested name has none
+                string noExt = "https://cdn.example/files/other.webm";
+                var plain = mgr.StartDownload(noExt, dlRoot, "Some Movie (2020)", DownloadMode.DownloadOnly, payload.Length, "Some Movie (2020)", null, isP2P: false);
+                mgr.WaitForItemAsync(plain.Id).GetAwaiter().GetResult();
+                Eq(Path.Combine(dlRoot, "Some Movie (2020).webm"), plain.FinalPath, "a suggested name without an extension takes the link's");
+            }
+            var pick = new StreamPick { CleanName = true, Mode = DownloadMode.DownloadOnly };
+            Ok(pick.CleanName && pick.Mode == DownloadMode.DownloadOnly, "a Movies & Series pick carries the clean-name flag");
+        }
+
         static void BlendStreamWindow_()
         {
             var st = new Settings { Streaming = true, StreamCacheMb = 128, DiscordRpc = true };

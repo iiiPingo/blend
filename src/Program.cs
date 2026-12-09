@@ -66,6 +66,7 @@ namespace Blend
                     if (Theme.TryHex(st.Accent, out var accent)) Theme.SetAccent(accent);
                     Motion.SmoothUi = st.SmoothUi;
                     Log.Safe(() => Doh.Apply(st));          // encrypted DNS, before anything goes online
+                    JumpListGuard.ClearSoon(1500);          // taskbar right-click menu: no Recent list for Blend
                     Application.Run(new MainForm(st, file));
                 }
                 catch (Exception ex)
@@ -74,7 +75,7 @@ namespace Blend
                     BlendDialog.Show(null, "Blend couldn't start: " + ex.Message + "\n\nDetails are in " + Paths.CrashLog, "Blend");
                     return 1;
                 }
-                finally { KeepAwake.Set(false); }
+                finally { KeepAwake.Set(false); JumpListGuard.Clear(); }
             }
             finally { mutex?.Dispose(); }
             return 0;

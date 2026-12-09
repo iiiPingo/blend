@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -126,6 +127,54 @@ namespace Blend
             throttle.Reset();
             Ok(throttle.ShouldUpdate(tpOff), "After Reset (TaskbarButtonCreated), update re-emits");
 
+            // 5. Editor Sections popup: where focus went decides whether it closes (the pure rule)
+            Ok(!PartsPopup.ShouldCloseOnFocusLost(true, true, true), "focus still on Sections: it stays");
+            Ok(!PartsPopup.ShouldCloseOnFocusLost(false, true, true), "Blend took focus while the pointer is on the popup, its button or the gap: it stays");
+            Ok(PartsPopup.ShouldCloseOnFocusLost(false, true, false), "a click elsewhere on Blend closes it");
+            Ok(PartsPopup.ShouldCloseOnFocusLost(false, false, true), "another app coming forward closes it");
+            Ok(PartsPopup.ShouldCloseOnFocusLost(false, false, false), "a click outside closes it");
+            Ok(!PartsPopup.HoldsBars(null), "no popup holds the bars up");
+            using (var held = new PartsPopup(1.0f, tl, hist))
+            {
+                Ok(PartsPopup.HoldsBars(held), "an open Sections popup holds the bars up (auto-hide paused)");
+                held.ClosePopup();
+                Ok(!PartsPopup.HoldsBars(held), "a closed one does not");
+            }
+
+            // 6. Taskbar Jump List: Blend asks the shell for an empty list, and a shell that is missing or fails is a quiet no-op
+            var realBackend = JumpListGuard.Backend;
+            try
+            {
+                int ran = 0;
+                JumpListGuard.Backend = () => { ran++; return true; };
+                Ok(JumpListGuard.Clear() && ran == 1, "Clear asks the shell once and reports it");
+                JumpListGuard.Backend = () => false;
+                Ok(!JumpListGuard.Clear(), "a shell without the objects is a no-op, not an error");
+                int fails = JumpListGuard.Failures;
+                JumpListGuard.Backend = () => throw new System.Runtime.InteropServices.COMException("no shell", unchecked((int)0x80040154));
+                bool threw = false, did = true;
+                try { did = JumpListGuard.Clear(); } catch { threw = true; }
+                Ok(!threw && !did && JumpListGuard.Failures == fails + 1, "a COM failure never escapes Clear");
+                JumpListGuard.Backend = () => throw new InvalidOperationException("boom");
+                threw = false;
+                try { JumpListGuard.ClearSoon(0); System.Threading.Thread.Sleep(150); } catch { threw = true; }
+                Ok(!threw, "a failure inside the background clear never escapes either");
+
+                System.Threading.ApartmentState? apt = null;
+                var done = new System.Threading.ManualResetEventSlim();
+                System.Threading.Thread.Sleep(100);
+                JumpListGuard.Backend = () => { apt = System.Threading.Thread.CurrentThread.GetApartmentState(); done.Set(); return true; };
+                JumpListGuard.ClearSoon(0);
+                Ok(done.Wait(3000) && apt == System.Threading.ApartmentState.STA, "the background clear runs on an STA thread");
+
+                JumpListGuard.Backend = realBackend;
+                bool realThrew = false;
+                try { JumpListGuard.Clear(); JumpListGuard.ClearSoon(0); } catch { realThrew = true; }
+                Ok(!realThrew, "the real shell backend never throws here (sandboxed or not Windows: it does nothing)");
+                Ok(!JumpListGuard.Clear(), "a sandboxed run never touches the real taskbar");
+            }
+            finally { JumpListGuard.Backend = realBackend; }
+
             if (OnHiddenDesktop) BlendQolWindow_();
         }
 
@@ -207,6 +256,85 @@ namespace Blend
                 Eq(TaskbarProgressMode.NoProgress, f.TaskbarProgressForTest.Mode, "Turning ShowTaskbarProgress OFF clears immediately");
             }
             finally { f.Close(); Pump(60); KeepAwake.SetOverride = null; }
+
+            // Sections popup stays up moving from its button into it, and while its controls are used
+            {
+                var wtl = new EditTimeline();
+                wtl.Reset(120);
+                wtl.SplitAt(40);
+                wtl.SplitAt(80);
+                var whist = new EditHistory(wtl);
+                var anchor = new Rectangle(600, 700, 90, 30);
+                using (var pop = new PartsPopup(1f, wtl, whist))
+                {
+                    var pointer = anchor.Location;
+                    pop.CursorSource = () => pointer;
+                    pop.ForegroundSource = () => IntPtr.Zero;       // Blend has focus (a hidden desktop has no foreground window)
+                    pop.OpenAt(null, anchor);
+                    Pump(60);
+                    bool Up() => !pop.IsClosingOrDisposed;
+
+                    pointer = new Point(anchor.X + 10, anchor.Y + 5);          // on the Sections button
+                    Call(pop, "OnDeactivate", EventArgs.Empty); Pump(40);
+                    Ok(Up(), "focus lost to Blend with the pointer on the Sections button: stays open");
+                    pointer = new Point(pop.Left + pop.Width / 2, pop.Bottom + 3);   // in the gap between popup and bar
+                    Call(pop, "OnDeactivate", EventArgs.Empty); Pump(40);
+                    Ok(Up(), "focus lost to Blend with the pointer in the gap: stays open");
+                    pointer = new Point(pop.Left + 30, pop.Top + 50);
+                    Call(pop, "OnDeactivate", EventArgs.Empty); Pump(40);
+                    Ok(Up(), "focus lost to Blend with the pointer on the popup: stays open");
+
+                    foreach (var key in new[] { "keep:1", "down:0", "up:1", "vol:0" })
+                    {
+                        Ok(pop.Hits.TryGetValue(key, out var kr), "Sections popup has " + key);
+                        ClickAt(pop, Mid(kr)); Pump(30);
+                        Ok(Up(), "using " + key + " leaves the popup open");
+                    }
+                    pop.Wheel(-120); Pump(20);
+                    Ok(Up(), "scrolling leaves it open");
+
+                    pointer = new Point(10, 10);                                // a click far away
+                    Call(pop, "OnDeactivate", EventArgs.Empty); Pump(80);
+                    Ok(!Up(), "focus lost with the pointer far away closes it");
+                }
+                using (var pop = new PartsPopup(1f, wtl, whist))
+                {
+                    pop.CursorSource = () => anchor.Location;
+                    pop.ForegroundSource = () => IntPtr.Zero;
+                    pop.OpenAt(null, anchor);
+                    Pump(40);
+                    var msg = new Message();
+                    object[] args = { msg, Keys.Escape };
+                    typeof(PartsPopup).GetMethod("ProcessCmdKey", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(pop, args);
+                    Pump(80);
+                    Ok(pop.IsClosingOrDisposed, "Esc closes the Sections popup");
+                }
+                // why it closed on a mouse move: the seek preview and the tooltips that appear on the way from the
+                // button to the popup took focus off it. Showing them must leave focus where it is.
+                using (var host = new Form { StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(100, 600, 900, 200) })
+                using (var pop = new PartsPopup(1f, wtl, whist))
+                using (var seek = new SeekPreviewWindow(1f))
+                using (var tip = new HintWindow(1f))
+                {
+                    host.Show();
+                    pop.CursorSource = () => new Point(10, 10);                 // nowhere near the popup or its button
+                    pop.ForegroundSource = () => IntPtr.Zero;
+                    int lost = 0;
+                    pop.Deactivate += (o, e) => lost++;
+                    pop.OpenAt(null, anchor);
+                    Pump(120);
+                    lost = 0;
+                    seek.ShowAt(host, new Rectangle(10, 10, 800, 10), 200, 30.0, null);
+                    Pump(200);
+                    Ok(seek.Visible && lost == 0 && !pop.IsClosingOrDisposed, "the seek preview appearing leaves Sections open and focused");
+                    tip.Point(host, new Rectangle(500, 40, 90, 30), "Sections", true);
+                    Pump(800);
+                    Ok(tip.Visible && lost == 0 && !pop.IsClosingOrDisposed, "a tooltip appearing leaves Sections open and focused");
+                    seek.HidePreview();
+                    tip.Cancel();
+                    pop.ClosePopup();
+                }
+            }
         }
     }
 }

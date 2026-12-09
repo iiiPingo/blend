@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -132,7 +133,8 @@ namespace Blend
         protected override void OnSizeChanged(EventArgs e)
         {
             base.OnSizeChanged(e);
-            SyncChrome();            if (IsHandleCreated && !Theme.IsWin11)
+            SyncChrome();
+            if (IsHandleCreated && !Theme.IsWin11)
                 Theme.ApplyFloatingSurface(this, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border, S(10));
         }
 
@@ -198,10 +200,46 @@ namespace Blend
             Close();
         }
 
+        internal Func<Point> CursorSource = () => Cursor.Position;
+        internal Func<IntPtr> ForegroundSource = Native.GetForegroundWindow;
+
+        // Where focus went decides, the same rule the queue uses: still on the popup it stays; Blend took focus
+        // (the bar, the video) while the pointer is on the popup, its button or the gap between them, so it takes
+        // focus back and stays open; anywhere else was a click outside or another app, so it closes.
+        // (Clicks elsewhere on Blend close it through the bars and the video, which know the popup is open.)
+        public static bool ShouldCloseOnFocusLost(bool onPopup, bool onBlend, bool pointerNear) =>
+            QueuePopup.OnFocusLost(onPopup, onBlend, pointerNear) == QueuePopup.FocusLoss.Close;
+
+        // the popup, a margin around it that bridges the gap to the bar, and the button that opened it
+        public bool PointerNear(Point screen)
+        {
+            var near = Rectangle.Inflate(Bounds, S(10), S(10));
+            return near.Contains(screen) || (!anchor.IsEmpty && anchor.Contains(screen));
+        }
+
+        // the bars and the popup count as one surface: while Sections is open the bars stay up
+        public static bool HoldsBars(PartsPopup p) => p != null && !p.IsClosingOrDisposed;
+
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (allowDeactivateClose && !closing && IsHandleCreated) BeginInvoke((Action)ClosePopup);
+            // look once Windows has settled on the next window
+            if (allowDeactivateClose && !closing && IsHandleCreated) BeginInvoke((Action)CheckFocus);
+        }
+
+        void CheckFocus()
+        {
+            if (closing || IsDisposed || !allowDeactivateClose) return;
+            IntPtr fg = ForegroundSource();
+            bool onBlend = fg == IntPtr.Zero;
+            if (!onBlend)
+            {
+                Native.GetWindowThreadProcessId(fg, out int pid);
+                using (var me = Process.GetCurrentProcess()) onBlend = pid == me.Id;
+            }
+            bool onPopup = IsHandleCreated && fg == Handle;
+            if (ShouldCloseOnFocusLost(onPopup, onBlend, PointerNear(CursorSource()))) { ClosePopup(); return; }
+            if (!onPopup) { Activate(); Focus(); }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

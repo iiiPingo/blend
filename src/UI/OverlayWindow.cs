@@ -419,7 +419,7 @@ namespace Blend
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;
+            // on top through WS_EX_TOPMOST, not TopMost = true: that takes focus when the window shows, which closed popups
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
             delay.Tick += (o, e) => { delay.Stop(); Log.Safe(Pop); };
         }
@@ -433,7 +433,7 @@ namespace Blend
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= Surface.WS_EX_TOOLWINDOW | Surface.WS_EX_NOACTIVATE | Surface.WS_EX_TRANSPARENT | Surface.WS_EX_LAYERED;
+                cp.ExStyle |= Surface.WS_EX_TOOLWINDOW | Surface.WS_EX_NOACTIVATE | Surface.WS_EX_TRANSPARENT | Surface.WS_EX_LAYERED | Surface.WS_EX_TOPMOST;
                 return cp;
             }
         }
@@ -469,7 +469,7 @@ namespace Blend
             int slide = above ? S(6) : -S(6);
             fadeT = Motion.AnimationsEnabled ? 0.02f : 1f;
             Location = new Point(x, Motion.AnimationsEnabled ? restY + slide : restY);
-            if (!Visible) Show();
+            if (!Visible) { Show(); Native.RaiseTopMost(Handle); }
             PresentHint(Location, fadeT);
             if (Motion.AnimationsEnabled)
             {

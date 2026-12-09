@@ -289,8 +289,10 @@ namespace Blend
             string targetDir = ResolveTargetDirectory(rootFolder, subfolderName);
             Directory.CreateDirectory(targetDir);
 
+            // the name's own extension, else the link's, else .mkv
             string inferredExt = StreamDownloader.InferExtension(
-                !string.IsNullOrWhiteSpace(suggestedFileName) ? suggestedFileName : url, null, ".mkv");
+                !string.IsNullOrWhiteSpace(suggestedFileName) ? suggestedFileName : url, null,
+                StreamDownloader.InferExtension(url, null, ".mkv"));
             string safeName = StreamDownloader.SanitizeFileName(
                 !string.IsNullOrWhiteSpace(suggestedFileName) ? suggestedFileName : displayTitle, inferredExt);
             string finalPath = StreamDownloader.ResolveUniquePath(targetDir, safeName);

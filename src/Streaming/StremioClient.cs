@@ -127,6 +127,7 @@ namespace Blend
         public long KnownSizeBytes;
         public string SuggestedFileName;
         public bool ForceP2P;
+        public bool CleanName;          // a Movies & Series pick: saved as "Title (Year)" / "Show SxxExx" (see MediaNaming)
     }
 
     // Zero-dependency Stremio Addon + Cinemeta client.

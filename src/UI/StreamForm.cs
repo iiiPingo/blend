@@ -1908,17 +1908,20 @@ namespace Blend
                     var strm = streamItems[row];
                     RecordMedia(strm);
                     string display = StremioClient.FormatDisplayTitle(selectedMedia, selectedEpisode);
+                    string cleanTitle = !string.IsNullOrWhiteSpace(display) ? display : strm.CleanTitle;
                     f.PickStreamAndClose(new StreamPick
                     {
                         IsDirectHttp = strm.IsDirect,
                         Url = strm.IsDirect ? strm.Url : strm.MagnetUri,
                         PreferredFileId = strm.IsDirect ? (int?)null : strm.PreferredTorrFileId,
                         DisplayTitle = display,
-                        SuggestedFileName = !string.IsNullOrWhiteSpace(display) ? display : strm.CleanTitle,
+                        CleanName = true,
+                        // a link already says what the file is; a torrent file is only known once it is resolved
+                        SuggestedFileName = strm.IsDirect ? MediaNaming.FileName(cleanTitle, null, strm.Url) : cleanTitle,
                         KnownSizeBytes = strm.SizeBytes,
                         DownloadAndSave = mode == DownloadMode.StreamAndDownload,
                         Mode = mode,
-                        PackFolderName = selectedMedia != null && selectedMedia.IsSeries ? selectedMedia.Name : null,
+                        PackFolderName = selectedMedia != null && selectedMedia.IsSeries ? MediaNaming.Folder(selectedMedia.Name) : null,
                     });
                 }
             }
@@ -4249,7 +4252,7 @@ namespace Blend
                 }
                 else if (dlRow >= 0)
                 {
-                    wantTip = activeTab == StreamTab.Nyaa ? "Download options" : "Download & stream to folder";
+                    wantTip = "Download options";
                     tipAnchor = dlAnchor;
                 }
                 else if (row >= 0 && row < rowTruncated.Count && rowTruncated[row])

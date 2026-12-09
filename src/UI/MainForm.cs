@@ -481,6 +481,7 @@ namespace Blend
                 StartSeekThumbs(loadedPath, player.State.Duration);
                 if (!string.IsNullOrEmpty(loadedPath))
                     recentMedia.AddOrUpdate(loadedPath, RecentMediaStore.DefaultTitle(loadedPath), player.State.Position, player.State.Duration);
+                JumpListGuard.ClearSoon(600);      // Explorer / the open dialog just listed this file on the taskbar menu
             }
             ResetTimelineForPath(player.State.Duration);
             queue.SetCurrent(QueueCur, player.State.Duration);

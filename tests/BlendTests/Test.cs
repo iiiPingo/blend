@@ -109,7 +109,7 @@ namespace Blend
                 Run("Blend11Extras", Blend11Extras_);
                 Run("Anime", Anime_);
                 Run("Round3Logic", Round3Logic_);
-                Run("BlendStream", BlendStream_);
+                Run("BlendStream", BlendStream_); Run("MediaNaming", MediaNaming_);
                 Run("BlendPolish", BlendPolish_);
                 Run("BlendRecent", BlendRecent_);
                 Run("BlendStage2", BlendStage2_);

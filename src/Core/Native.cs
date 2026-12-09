@@ -86,6 +86,9 @@ namespace Blend
         // recompute the frame after switching fullscreen (SWP_NOMOVE | NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED)
         public static void FrameChanged(IntPtr h) => SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
 
+        // lift a hover window above the other on-top windows without giving it focus (HWND_TOPMOST; NOSIZE | NOMOVE | NOACTIVATE)
+        public static void RaiseTopMost(IntPtr h) => SetWindowPos(h, (IntPtr)(-1), 0, 0, 0, 0, 0x0013);
+
         // start moving (HTCAPTION) or resizing the window the way its own title bar would
         public static void StartSizeMove(IntPtr window, int hit)
         {
