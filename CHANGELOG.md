@@ -8,27 +8,27 @@ Changes made by ISdook
 
 ### Added
 
-- Configurable full episode list readers for sources, `episodes.api` (a site's own JSON list) and `episodes.sveltekit` (the list inside a server-rendered SvelteKit page), with alphanumeric show IDs, so long-running shows load every episode instead of only the cards a page shows
-- Oldest / Newest episode sort button in Sources: saved in settings, orders numerically (a .5 episode stays in its place), and Up next stays chronological whichever order is on screen
-- Pages of 60 episodes for long lists, with Prev, Next and a range picker
-- Subtitle tracks that a player only holds as `blob:` addresses are read inside their own frame, and Vidstack caption buttons are turned on like Plyr's
-- Third-party license notices (`NOTICE`, `FONT-LICENSE.txt` and the WebView2 license and notice) in the release package, and service attributions in `README.md`
+- Long shows now list every episode instead of only the first few. Sources can be set up for this, see the guide in `docs/sources`
+- An Oldest / Newest button in Sources to flip the episode order. Blend remembers your choice, an episode like 12.5 stays between 12 and 13, and Up next always plays in the right order
+- Long episode lists are shown 60 at a time, with Prev, Next and a menu to jump to any range
+- Subtitles now load on more sites, including players that keep them hidden until captions are switched on
+- License information for the parts that come with Blend (the fonts and the WebView2 browser component) is now included in the download, and README lists the online services Blend can use
 
 ### Changed
 
-- Source configuration defaults and tests no longer assume any particular site: `idPattern` is required, and `page` and `watch` are only used when a source sets them
-- Episode titles drop a repeated episode number ("Episode 12 Episode 12" shows as "Episode 12")
-- The Sources picture cache keeps at most 200 images, so paging through a long show stays light on memory
-- Downloaded subtitle files go to a folder per running Blend (`%TEMP%\Blend\subs\<pid>`), and folders of Blends that have closed are removed
+- Source files no longer rely on built-in guesses about a particular site. If you write source files: `episodes.api` and `episodes.sveltekit` now need an `idPattern`, and the guide in `docs/sources` explains the rest
+- Episode names no longer repeat the number ("Episode 12 Episode 12" now shows as "Episode 12")
+- Sources keeps at most 200 pictures in memory, so scrolling through a very long show stays light
+- Downloaded subtitle files are kept in a separate temporary folder for each open Blend and cleaned up automatically
 
 ### Fixed
 
-- Subtitle language and visibility choices made for a streamed episode carrying over to local files after it ends
-- Hidden subtitles being turned back on when a source provides subtitle tracks
-- Subtitle and track answers that arrive late being added to the next episode
-- Stream state of a stopped episode staying behind when the next lookup failed or was cancelled
-- Stale browser frame references kept across a WebView restart
-- Extra page loads for short shows when a player page is already configured
+- Subtitle language and on/off choices from a streamed episode carrying over to your local videos afterwards
+- Subtitles you had switched off turning back on when a site offers subtitles
+- A subtitle from the previous episode sometimes appearing on the next one
+- After an episode could not be found, Blend still acting as if the old episode were playing
+- Short shows opening their episode list more slowly than needed
+- A few rare glitches in the Sources browser after it restarted
 
 ## 1.7.0 BETA (1.7.0-beta) - 2026-12-08
 
