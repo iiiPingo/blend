@@ -83,6 +83,7 @@ set "TMPD=%ROOT%build\tmp"
 if not exist "!TMPD!" mkdir "!TMPD!"
 set "AI=!TMPD!\AssemblyInfo.g.cs"
 > "!AI!" echo [assembly: System.Reflection.AssemblyTitle("Blend")]
+>>"!AI!" echo [assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 Anas (iiiPingo)")]
 >>"!AI!" echo [assembly: System.Reflection.AssemblyProduct("Blend")]
 >>"!AI!" echo [assembly: System.Reflection.AssemblyDescription("Blend - video player")]
 >>"!AI!" echo [assembly: System.Reflection.AssemblyVersion("!AVER!")]
@@ -97,6 +98,8 @@ set "RSP=!TMPD!\blend.rsp"
 >>"!RSP!" echo /win32manifest:"%ROOT%src\app.manifest"
 >>"!RSP!" echo /resource:"%ROOT%src\fonts\Lexend-Medium.ttf",fonts.Lexend-Medium.ttf
 >>"!RSP!" echo /resource:"%ROOT%src\fonts\Lexend-Bold.ttf",fonts.Lexend-Bold.ttf
+>>"!RSP!" echo /resource:"%ROOT%src\fonts\NotoSansArabic-Medium.ttf",fonts.NotoSansArabic-Medium.ttf
+>>"!RSP!" echo /resource:"%ROOT%src\fonts\NotoSansArabic-Bold.ttf",fonts.NotoSansArabic-Bold.ttf
 for %%a in (mscorlib System System.Core System.Data System.Drawing System.IO.Compression System.IO.Compression.FileSystem System.Numerics System.Runtime.Serialization System.Xml System.Xml.Linq System.Windows.Forms System.Security System.Net.Http Microsoft.CSharp) do (
   if exist "!REF!\%%a.dll" >>"!RSP!" echo /reference:"!REF!\%%a.dll"
 )

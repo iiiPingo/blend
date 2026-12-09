@@ -226,7 +226,7 @@ namespace Blend
                 string tar = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tar.exe");
                 if (File.Exists(tar)) Run(tar, "-xf \"" + archive + "\" -C \"" + tmp + "\"");
                 if (!wanted.All(w => FindIn(tmp, w) != null) && archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                    Run("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '" + archive.Replace("'", "''") +
+                    Run("powershell.exe", "-NoProfile -Command \"Expand-Archive -LiteralPath '" + archive.Replace("'", "''") +
                         "' -DestinationPath '" + tmp.Replace("'", "''") + "' -Force\"");
                 var found = wanted.Select(w => FindIn(tmp, w)).ToArray();
                 if (found.Any(f => f == null)) throw new IOException("the download was missing " + wanted[Array.IndexOf(found, null)]);

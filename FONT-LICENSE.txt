@@ -1,7 +1,7 @@
 Blend bundles two open-source font families inside Blend.exe (never installed on Windows):
 
 1. Lexend
-   Copyright 2018 The Lexend Project Authors (https://github.com/googlefonts/lexend),
+   Copyright 2019 The Lexend Project Authors (https://github.com/googlefonts/lexend),
    with Reserved Font Name "RevReading Lexend".
 
 2. Noto Sans Arabic (version 2.013)

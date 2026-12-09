@@ -40,7 +40,7 @@ dotnet build src -c Release
 Tests: build `tests/DeskRun` and `tests/BlendTests`, then run `DeskRun.exe BlendTests.exe`.
 
 ## Third-party
-Downloaded on your PC, not bundled: [mpv](https://mpv.io) (libmpv, [Windows builds](https://github.com/shinchiro/mpv-winbuild-cmake)), [TorrServer](https://github.com/YouROK/TorrServer) (only if you turn streaming on), [FFmpeg](https://ffmpeg.org) ([yt-dlp builds](https://github.com/yt-dlp/FFmpeg-Builds)) and [Anime4K](https://github.com/bloc97/Anime4K), each under its own license. The Lexend font is bundled under the SIL Open Font License (`src/fonts/OFL.txt`).
+Downloaded on your PC, not bundled: [mpv](https://mpv.io) (libmpv, [Windows builds](https://github.com/shinchiro/mpv-winbuild-cmake)), [TorrServer](https://github.com/YouROK/TorrServer) (only if you turn streaming on), [FFmpeg](https://ffmpeg.org) ([yt-dlp builds](https://github.com/yt-dlp/FFmpeg-Builds)) and [Anime4K](https://github.com/bloc97/Anime4K), each under its own license. The Lexend and Noto Sans Arabic fonts are bundled under the SIL Open Font License (`FONT-LICENSE.txt`).
 
 Blend can use AniList, MyAnimeList (through Jikan), AniSkip, SubSource, SubDL, Stremio add-ons, Real-Debrid, TorBox and Discord when you turn those features on, and is not affiliated with or endorsed by any of them. Pictures served from image.tmdb.org belong to TMDB and its contributors; Blend is not endorsed or certified by TMDB.
 

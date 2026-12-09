@@ -16,6 +16,9 @@
     <InformationalVersion>1.7.0-beta</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Blend</Product>
+    <Authors>Anas (iiiPingo)</Authors>
+    <Copyright>Copyright (c) 2026 Anas (iiiPingo)</Copyright>
+    <PackageLicenseExpression>PolyForm-Noncommercial-1.0.0</PackageLicenseExpression>
     <Description>Blend - video player</Description>
     <DebugType>none</DebugType>
     <Nullable>disable</Nullable>
