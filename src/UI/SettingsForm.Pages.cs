@@ -103,6 +103,7 @@ namespace Blend
                     { "aniskipask", On(() => st.AniSkipAsk, v => st.AniSkipAsk = v) },
                     { "foldermenu", On(() => st.FolderMenu, v => { st.FolderMenu = v; FileAssoc.SetFolderMenu(Application.ExecutablePath, v); }) },
                     { "discordposter", On(() => st.DiscordPoster, v => st.DiscordPoster = v) },
+                    { "folderposters", On(() => st.FolderPosters, v => st.FolderPosters = v) },
                     { "discordeptitle", On(() => st.DiscordEpisodeTitle, v => st.DiscordEpisodeTitle = v) },
                     { "trackwatching", On(() => st.TrackWatching, v => st.TrackWatching = v) },
                     { "trackanilist", On(() => st.TrackAniList, v => st.TrackAniList = v) },
@@ -347,6 +348,8 @@ namespace Blend
                     yield return dnsCard;
 
                     var libCard = Card("Linked library folders",
+                        Toggle_("folderposters", "Posters on anime folders",
+                            "Shows cover art on the folders in Downloads, including OneDrive and Google Drive ones. Sends each folder's name (never its path) to AniList."),
                         Note(() => "Link extra folders (such as OneDrive or another drive) to browse them alongside your Downloads folder. New downloads still save to Downloads folder.", "libfolders:note"),
                         Buttons(Btn("libfolders:add", "Add folder", true)));
                     if (st.LibraryFolders != null && st.LibraryFolders.Count > 0)
@@ -649,6 +652,7 @@ namespace Blend
             ["discordeptitle"] = "discord episode title mal myanimelist",
             ["discordlink"] = "discord profile link button mal anilist",
             ["aniskip"] = "aniskip anime skip intro outro online lookup",
+            ["folderposters"] = "poster posters cover art anime folders downloads library cloud google drive onedrive anilist",
             ["aniskipask"] = "aniskip anime ask unsure search popup",
             ["noaskreset"] = "aniskip anime reset folders",
             ["trackanilist"] = "anilist al tracker sync anime list",

@@ -556,6 +556,7 @@ namespace Blend
                 f.TopMost = TopMost;
                 f.SourceClientFactory = () => SourcesClient;
                 f.SourceNotice = ShowToast;
+                f.FolderPosterSearch = (q, ct) => aniSkip.SearchAsync(q, ct);
                 f.SourcePlaySelected += pick => _ = PlaySourceAsync(pick);
                 f.StreamSelected += link => _ = OpenTorrentAsync(link);
                 f.StreamPickSelected += pick =>

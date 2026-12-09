@@ -25,6 +25,7 @@
     "number": "span.number",
     "title": "span.title",
     "link": "a@href",
+    "thumbnail": "img@src",
     "nextPage": "a.next@href"
   },
 

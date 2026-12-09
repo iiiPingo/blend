@@ -469,6 +469,7 @@ namespace Blend
             if (PlayerFactory != null) player.Refresh();
             string loadedPath = player.State.Path;
             fileLoadedForCurrent = true;
+            AddSourceSubtitles(loadedPath);
             markedFinishedForCurrent = false;
             wasEof = false;
             bool recovered = recoveringFromLoadError;
@@ -789,7 +790,7 @@ namespace Blend
         {
             if (closing || player == null) return;
             string failed = loadingPath;
-            Log.Note("load failed: " + (failed ?? "") + (string.IsNullOrEmpty(reason) ? "" : " (" + reason + ")"));
+            Log.Note("load failed: " + (failed ?? "") + (string.IsNullOrEmpty(reason) ? "" : " (" + reason + ")") + SourceFailureNote());
             string msg = string.IsNullOrWhiteSpace(reason) ? "Couldn't open video" : "Couldn't open video: " + reason;
             ShowToast(msg);
             if (!recoveringFromLoadError && !string.IsNullOrEmpty(previousPath) &&
@@ -892,6 +893,7 @@ namespace Blend
 
         public void CloseVideo()
         {
+            if (player != null && !player.State.HasFile) StopSourceResolve();
             if (player == null || !player.State.HasFile) return;
             SaveResumeProgress();
             SetEditMode(false);

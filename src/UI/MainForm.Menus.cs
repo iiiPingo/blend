@@ -55,6 +55,32 @@ namespace Blend
             lock (ps) return ps.Tracks.Where(t => t.Type == type).ToList();
         }
 
+        // ---------------------------------------------------------------- quality
+        // the picture sizes the video offers; there is nothing to pick unless it offers more than one
+        List<MediaTrack> QualityChoices() => Quality.Choices(Tracks("video"));
+
+        PopupItem QualityLink(PageTurn turn, Action back)
+        {
+            var choices = QualityChoices();
+            if (choices.Count < 2) return null;
+            var now = choices.FirstOrDefault(t => t.Selected);
+            return PopupItem.Link("Quality", now != null ? Quality.Label(now) : null, () => turn(QualityPage(turn, back)));
+        }
+
+        public List<PopupItem> QualityPage(PageTurn turn, Action back)
+        {
+            var list = new List<PopupItem> { Title("Quality", back) };
+            var choices = QualityChoices();
+            foreach (var t in choices)
+            {
+                int id = t.Id;
+                // vid switches the stream being played; the file is not reloaded, so the position stays
+                list.Add(new PopupItem { Text = Quality.Label(t), Detail = Quality.Detail(t), Selected = t.Selected, Click = () => player?.Set("vid", id.ToString(CultureInfo.InvariantCulture)) });
+            }
+            if (choices.Count < 2) list.Add(PopupItem.Note("This video has only one size."));
+            return list;
+        }
+
         // ---------------------------------------------------------------- audio
         public List<PopupItem> AudioPage(PageTurn turn, Action back)
         {
@@ -334,6 +360,7 @@ namespace Blend
             if (file && !bar.Shows("audio")) list.Add(PopupItem.Link("Audio", null, () => turn(AudioPage(turn, back))));
             if (file && !bar.Shows("subs")) list.Add(PopupItem.Link("Subtitles", null, () => turn(SubsPage(turn, back))));
             if (file && !bar.Shows("queue")) list.Add(new PopupItem { Text = "Up next queue", Click = () => BeginInvoke((Action)(() => OpenQueuePopup(bar.Bounds))) });
+            if (file && QualityLink(turn, back) is PopupItem quality) list.Add(quality);
             if (!bar.Shows("speed")) list.Add(PopupItem.Link("Speed", BottomBar.SpeedText(player?.State.Speed ?? 1), () => turn(SpeedPage(turn, back))));
             if (!bar.Shows("anime4k") && !bar.Shows("anime4kbar")) list.Add(PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, back))));
             if (file)
@@ -383,7 +410,7 @@ namespace Blend
         public List<PopupItem> VideoPage(PageTurn turn, Action back)
         {
             Action backVideo = () => turn(VideoPage(turn, back));
-            return new List<PopupItem>
+            var page = new List<PopupItem>
             {
                 Title("Video", back),
                 PopupItem.Link("Anime4K", Anime4K.Label(anime?.Mode ?? st.Anime4K), () => turn(Anime4KPage(turn, backVideo))),
@@ -396,6 +423,8 @@ namespace Blend
                 PopupItem.Line(),
                 Row(fullscreen ? "Leave fullscreen" : "Fullscreen", "fullscreen", ToggleFullscreen),
             };
+            if (QualityLink(turn, backVideo) is PopupItem quality) page.Insert(2, quality);
+            return page;
         }
 
         public List<PopupItem> ZoomPage(Action back) => ZoomPage(null, back);

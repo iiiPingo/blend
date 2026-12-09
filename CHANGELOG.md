@@ -2,6 +2,34 @@
 
 All notable changes to Blend. Newest entries go at the top.
 
+## 1.7.0 BETA (1.7.0-beta) - update, 2026-12-09
+
+Changes made by ISdook
+
+### Added
+
+- Configurable full episode list readers for sources, `episodes.api` (a site's own JSON list) and `episodes.sveltekit` (the list inside a server-rendered SvelteKit page), with alphanumeric show IDs, so long-running shows load every episode instead of only the cards a page shows
+- Oldest / Newest episode sort button in Sources: saved in settings, orders numerically (a .5 episode stays in its place), and Up next stays chronological whichever order is on screen
+- Pages of 60 episodes for long lists, with Prev, Next and a range picker
+- Subtitle tracks that a player only holds as `blob:` addresses are read inside their own frame, and Vidstack caption buttons are turned on like Plyr's
+- Third-party license notices (`NOTICE`, `FONT-LICENSE.txt` and the WebView2 license and notice) in the release package, and service attributions in `README.md`
+
+### Changed
+
+- Source configuration defaults and tests no longer assume any particular site: `idPattern` is required, and `page` and `watch` are only used when a source sets them
+- Episode titles drop a repeated episode number ("Episode 12 Episode 12" shows as "Episode 12")
+- The Sources picture cache keeps at most 200 images, so paging through a long show stays light on memory
+- Downloaded subtitle files go to a folder per running Blend (`%TEMP%\Blend\subs\<pid>`), and folders of Blends that have closed are removed
+
+### Fixed
+
+- Subtitle language and visibility choices made for a streamed episode carrying over to local files after it ends
+- Hidden subtitles being turned back on when a source provides subtitle tracks
+- Subtitle and track answers that arrive late being added to the next episode
+- Stream state of a stopped episode staying behind when the next lookup failed or was cancelled
+- Stale browser frame references kept across a WebView restart
+- Extra page loads for short shows when a player page is already configured
+
 ## 1.7.0 BETA (1.7.0-beta) - 2026-12-08
 
 **BETA:** This is a test version and may have bugs.

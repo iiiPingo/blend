@@ -119,6 +119,17 @@ namespace Blend
             TextRenderer.DrawText(g, title ?? "", titleFont, titleR, Theme.Text, TitleWrapFlags);
         }
 
+        // Where the text box sits inside its bar. Lexend rides low in a one-line box, so a box exactly one line tall cut the tails
+        // off g, j, p, q and y: it gets a little room underneath and is nudged up to keep the text centred in the bar.
+        public static void PlaceInput(TextBox box, Rectangle host, int leftPad, int rightPad, float s)
+        {
+            box.AutoSize = false;                       // a single-line TextBox snaps back to one line tall while AutoSize is on
+            int bh = box.PreferredHeight + S(s, 4);
+            int bw = Math.Max(S(s, 60), host.Width - leftPad - rightPad);
+            var b = new Rectangle(host.X + leftPad, host.Y + (host.Height - bh) / 2 - S(s, 2), bw, bh);
+            if (box.Bounds != b) box.SetBounds(b.X, b.Y, b.Width, b.Height);
+        }
+
         // ---------------------------------------------------------------- search bar and pills
         public static void DrawSearchBar(Graphics g, float s, Rectangle r, TextBox box, string placeholder, Font fBody, Rectangle clearRect, bool hoverClear)
         {

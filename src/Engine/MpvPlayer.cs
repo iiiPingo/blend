@@ -292,10 +292,13 @@ namespace Blend
                     Selected = !secondary && get(k + "selected") == "yes", Secondary = secondary, External = get(k + "external") == "yes",
                     Default = get(k + "default") == "yes", Forced = get(k + "forced") == "yes",
                     FfIndex = int.TryParse(get(k + "ff-index"), out int ff) ? ff : -1, ExternalFile = get(k + "external-filename"),
+                    Width = Int(get(k + "demux-w")), Height = Int(get(k + "demux-h")), Bitrate = Int(get(k + "hls-bitrate")), AlbumArt = get(k + "albumart") == "yes",
                 });
             }
             return list;
         }
+
+        static int Int(string s) => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
 
         static double Dbl(IntPtr p) => BitConverter.Int64BitsToDouble(Marshal.ReadInt64(p));
 

@@ -21,6 +21,7 @@ namespace Blend
         public static string AniSkip => Path.Combine(Dir, "aniskip.ini");
         public static string SubOffsets => Path.Combine(Dir, "suboffsets.ini");
         public static string AnimeFolders => Path.Combine(Dir, "animefolders.ini");
+        public static string FolderPosters => Path.Combine(Dir, "folderposters.ini");      // folder name -> cover address, from AniList
         public static string RenameUndo => Path.Combine(Dir, "rename-undo.txt");
         public static string StreamHistory => Path.Combine(Dir, "stream-history.json");
         public static string Trackers => Path.Combine(Dir, "trackers.dat");

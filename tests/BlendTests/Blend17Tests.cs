@@ -284,10 +284,15 @@ namespace Blend
             public Func<string, SourceStream> Stream = u => new SourceStream { Url = "https://cdn.example.test/video.m3u8" };
             public bool Disposed;
             public Task<string> GetTextAsync(string url, SourceDef source, CancellationToken ct) { Calls.Add("text " + url); return Task.FromResult(Text(url)); }
-            public Task<PageRows> ReadRowsAsync(string url, SourceDef source, string item, IDictionary<string, string> fields, IDictionary<string, string> pageFields, string next, CancellationToken ct)
+            public Task<PageRows> ReadRowsAsync(string url, SourceDef source, string item, IDictionary<string, string> fields, IDictionary<string, string> pageFields, string next, IList<string> need, CancellationToken ct)
             { Calls.Add("rows " + url); return Task.FromResult(Rows(url)); }
             public Task<SourceStream> SniffAsync(string url, SourceDef source, IList<string> steps, IList<string> patterns, CancellationToken ct)
             { Calls.Add("sniff " + url + " steps=" + string.Join(",", steps) + " patterns=" + string.Join(",", patterns)); return Task.FromResult(Stream(url)); }
+            public Task<IDictionary<string, string>> BrowserHeadersAsync(string url, CancellationToken ct) => Task.FromResult<IDictionary<string, string>>(new Dictionary<string, string>());
+            public Func<string, List<string>> Svelte = u => new List<string>();
+            public Task<List<string>> ReadSvelteAsync(string pageUrl, SourceDef source, string watchUrl, int minimum, CancellationToken ct) { Calls.Add("svelte " + watchUrl); return Task.FromResult(Svelte(watchUrl)); }
+            public Func<string, ApiPages> Api = u => new ApiPages();
+            public Task<ApiPages> ReadApiAsync(string pageUrl, SourceDef source, string apiUrl, IList<string> intercept, CancellationToken ct) { Calls.Add("api " + apiUrl); return Task.FromResult(Api(apiUrl)); }
             public void Dispose() => Disposed = true;
         }
 
@@ -361,15 +366,68 @@ namespace Blend
             Eq(null, SourceStore.Import(into, src, out string addedId), "importing says which source it added");
             Eq("jsonsrc", addedId, "by id");
 
+            // a source whose file has another name is replaced in place: no second file, so Load doesn't keep the old one
+            string renamed = Path.Combine(into, "my-own-name.json");
+            File.Move(Path.Combine(into, "jsonsrc.json"), renamed);
+            File.WriteAllText(src, JsonSourceJson.Replace("\"Json Source\"", "\"Json Source v2\""));
+            Eq(null, SourceStore.Import(into, src), "a same-id file imports over a source kept under another name");
+            var after = SourceStore.Load(into);
+            Ok(after.Errors.Count == 0 && after.Sources.Count == 1 && after.Sources[0].Name == "Json Source v2" && Directory.GetFiles(into).Length == 1, "it replaced that file (new content, no duplicate)");
+            Ok(Path.GetFileName(after.Sources[0].File) == "my-own-name.json", "in the file it was already in");
+
             // the empty-results line: a short, collapsed look at what the page said
             Eq("", SourceClient.PagePreview(null), "no text, no preview");
             Eq("", SourceClient.PagePreview(" \r\n\t "), "only blanks, no preview");
             Eq(" | page=Access denied Please try again", SourceClient.PagePreview("  Access\r\n denied\t\tPlease   try again \n"), "whitespace is collapsed");
             Eq(" | page=" + new string('a', 120), SourceClient.PagePreview(new string('a', 500)), "cut at 120 characters");
 
+            // covers on the Sources grid: a passing failure is tried again, a refusal is not, and many load at once
+            byte[] png;
+            using (var bmp = new System.Drawing.Bitmap(4, 6))
+            using (var ms = new MemoryStream()) { bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png); png = ms.ToArray(); }
+            var covers = new System.Net.HttpListener();
+            int coverPort = 19900 + new Random().Next(90);
+            covers.Prefixes.Add("http://127.0.0.1:" + coverPort + "/");
+            covers.Start();
+            var coverHits = new Dictionary<string, int>();
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        var c = await covers.GetContextAsync();
+                        string p = c.Request.Url.AbsolutePath;
+                        int n;
+                        lock (coverHits) { coverHits.TryGetValue(p, out n); coverHits[p] = ++n; }
+                        if (p == "/gone") c.Response.StatusCode = 404;
+                        else if (p == "/down") c.Response.StatusCode = 503;
+                        else if (p == "/flaky" && n == 1) c.Response.StatusCode = 503;
+                        else c.Response.OutputStream.Write(png, 0, png.Length);
+                        c.Response.Close();
+                    }
+                }
+                catch { }
+            });
+            string coverBase = "http://127.0.0.1:" + coverPort;
+            using (var one = SourcesPanel.FetchPosterWithRetryAsync(coverBase + "/ok", null).GetAwaiter().GetResult()) Ok(one != null && one.Width == 180, "a cover loads (shrunk to the card size)");
+            using (var again = SourcesPanel.FetchPosterWithRetryAsync(coverBase + "/flaky", null).GetAwaiter().GetResult())
+                Ok(again != null && coverHits["/flaky"] == 2, "a cover that fails once with 503 is tried again and loads");
+            int passing = 0;
+            Ok(SourcesPanel.FetchPosterWithRetryAsync(coverBase + "/gone", null, () => passing++).GetAwaiter().GetResult() == null && coverHits["/gone"] == 1 && passing == 0,
+                "a 404 is not tried again, and is not asked for again later");
+            Ok(SourcesPanel.FetchPosterWithRetryAsync(coverBase + "/down", null, () => passing++).GetAwaiter().GetResult() == null && coverHits["/down"] == 3 && passing == 1,
+                "a cover that keeps failing for a passing reason is tried 3 times, then flagged to be asked for again later");
+            var many = Enumerable.Range(0, 10).Select(i => SourcesPanel.FetchPosterWithRetryAsync(coverBase + "/ok?n=" + i, null)).ToArray();
+            System.Threading.Tasks.Task.WaitAll(many);
+            Ok(many.All(t => t.Result != null), "ten covers at once all load");
+            foreach (var t in many) t.Result?.Dispose();
+            covers.Close();
+
             // the page checks Blend waits out: the title words and the page elements
             foreach (var marker in new[] { "just a moment", "redirecting", "checking your browser", "#ddg-challenge", "#challenge-running", "#cf-wrapper" })
                 Ok(WebViewSourceFetcher.ChallengeScript.Contains(marker), "the challenge check looks for " + marker);
+            Ok(WebViewSourceFetcher.ChallengeScript.Contains("^\\s*(just a moment|redirecting|checking your browser)"), "a title is a check only when it starts with the words");
 
             // the template in docs\sources stays a valid source (found from the repo, skipped when run from elsewhere)
             string tpl = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..\..\..\docs\sources\example-source.json"));
@@ -557,6 +615,16 @@ namespace Blend
                 }
                 finally { BlendDialog.TestHandler = null; }
 
+                // a file that can't load is toasted once, not again on every reload
+                string brokenSrc = Path.Combine(Paths.Sources, "broken-src.json");
+                File.WriteAllText(brokenSrc, "{}");
+                notes.Clear();
+                panel.Reload(); panel.Reload();
+                Eq(1, notes.Count(n => n.Contains("broken-src.json")), "a skipped file is named once across reloads");
+                File.Delete(brokenSrc);
+                panel.Reload();
+                Pump(30);
+
                 // the pill row: names only (no language filter), an x on each, and a + at the end
                 panel.SetSources(new[] { ExampleSource("a1", "Alpha", "en"), ExampleSource("b1", "Beta", "ar"), ExampleSource("g1", "Gamma", "en") });
                 Pump(30);
@@ -566,6 +634,26 @@ namespace Blend
                 Ok(h.ContainsKey("del:b1") && h["add"].Left > h["src:g1"].Right, "an x on each, the + after the last");
                 panel.ClickForTest(Center(panel.Hits["src:g1"]));
                 Eq("g1", panel.SelectedId, "a pill selects its source");
+
+                // the search text keeps the tails of g, j, p, q and y (the box used to be exactly one line tall and cut them off)
+                var typed = (TextBox)typeof(SourcesPanel).GetField("searchBox", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(panel);
+                panel.SetSearchTextForTest("gjpqy");
+                Pump(40);
+                Ok(typed.Height > typed.PreferredHeight, "the search box has room under its line");
+                int lowestInk = -1;
+                using (var shot = new Bitmap(panel.Width, 80))
+                {
+                    panel.DrawToBitmap(shot, new Rectangle(0, 0, panel.Width, 80));
+                    for (int y = typed.Top; y < typed.Bottom + 6 && y < shot.Height; y++)
+                        for (int x = typed.Left; x < typed.Left + 60; x++)
+                        {
+                            var px = shot.GetPixel(x, y);
+                            if (px.R > 150 && px.G > 150 && px.B > 150 && y > lowestInk) lowestInk = y;
+                        }
+                }
+                Ok(lowestInk > 0 && lowestInk <= typed.Bottom - 2, "the tails of g, j, p, q and y end above the bottom of the box (ink to row " + lowestInk + ", box ends at " + (typed.Bottom - 1) + ")");
+                panel.SetSearchTextForTest("");
+                Pump(30);
 
                 // search, open a show, play an episode
                 panel.SearchAsync("show").GetAwaiter().GetResult();
@@ -605,7 +693,7 @@ namespace Blend
                 Eq("https://cdn.example.test/2.m3u8", fp.State.Path, "the player gets the video address, not a row address");
                 Ok(f.QueueForTest.Items[1].IsCurrent, "the picked episode is the current row");
                 Eq("Frieren - 02", f.CurrentDisplayName, "the title is '<title> - <episode>', never the video address");
-                Eq(SourceClient.MpvHeaderList(new Dictionary<string, string> { ["Origin"] = "https://example.test", ["Cookie"] = "a=1, b=2", ["Accept-Language"] = "en" }), fp.Get("http-header-fields"), "mpv gets the page's headers and cookies");
+                Eq(string.Join("\n", SourceClient.MpvHeaderLines(new Dictionary<string, string> { ["Origin"] = "https://example.test", ["Cookie"] = "a=1, b=2", ["Accept-Language"] = "en" })), fp.Get("http-header-fields"), "mpv gets the page's headers and cookies, one list entry each");
                 Eq("https://example.test/", fp.Get("referrer"), "and its referrer");
                 Eq("TestAgent/1", fp.Get("user-agent"), "and its user agent");
                 Eq(52991, f.AniSkipForTest.StreamMalHint, "the source's MAL id is handed to the anime lookup");

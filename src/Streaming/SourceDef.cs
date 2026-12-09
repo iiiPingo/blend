@@ -17,10 +17,33 @@ namespace Blend
         public string Title, TitleEnglish, Poster, Link, MalId;
     }
 
+    // Where a site's whole episode list comes from, when its pages only show a few at a time (a long show on a page that loads its list in
+    // pieces): a JSON address the site's own pages call. {origin} is the address of the show's page (scheme and host), {base} the source's baseUrl,
+    // {id} what idPattern finds in the show's link (idPattern is required: group 1 is the id, group 2, if any, the slug). watch builds an
+    // episode's page when the JSON gives no link: {id}, {number}, {origin}, {slug} and {/slug} (the slug with its slash, or nothing); without
+    // watch, only episodes whose JSON gives a link are listed.
+    sealed class SourceApiDef
+    {
+        public string Url, IdPattern, Watch;
+    }
+
+    // A SvelteKit site writes the whole episode list into its server-rendered page as a script (__sveltekit_xxx.resolve(n, () => ...)). It is
+    // looked for in the show's own page and, when that has fewer than minimum episodes, in the page of the show's player (page), fetched
+    // from inside the browser without opening the player (without page, the show's own page is all that is read). watch builds each episode's
+    // page like api.watch does; idPattern (required) finds {id} (group 1) and {slug} (group 2) in the show's link.
+    sealed class SourceSvelteDef
+    {
+        public string Page, IdPattern, Watch;
+        public int Minimum = 20;
+    }
+
     sealed class SourceEpisodesDef
     {
+        public SourceApiDef Api;             // optional: the site's own JSON for the list
+        public SourceSvelteDef Svelte;       // optional: the list inside a SvelteKit page's script (tried first)
         public string Selector, JsonPath;    // one of them
         public string Number, Title, Link, NextPage;
+        public string Thumbnail;             // optional: the episode's picture ("img@src"); "poster" is accepted as another name for it
     }
 
     // One source, read from a .json file the user imported. Purely declarative: no code is ever run from it.
@@ -91,7 +114,10 @@ namespace Blend
                 var def = Parse(text, out string error);
                 if (def == null) return error;
                 Directory.CreateDirectory(folder);
-                File.WriteAllText(Path.Combine(folder, def.Id + ".json"), text, new UTF8Encoding(false));
+                // a source with this id may already live in a file with another name: replace that one, or Load would keep the old
+                // file, skip the new one, and the import would look like it worked
+                string target = Load(folder).Sources.FirstOrDefault(s => s.Id == def.Id)?.File ?? Path.Combine(folder, def.Id + ".json");
+                File.WriteAllText(target, text, new UTF8Encoding(false));
                 id = def.Id;
                 return null;
             }
@@ -164,7 +190,31 @@ namespace Blend
             {
                 Selector = Clean(MiniJson.Str(e, "selector")), JsonPath = Clean(MiniJson.Str(e, "jsonPath")), Number = Clean(MiniJson.Str(e, "number")),
                 Title = Clean(MiniJson.Str(e, "title")), Link = Clean(MiniJson.Str(e, "link")), NextPage = Clean(MiniJson.Str(e, "nextPage")),
+                Thumbnail = Clean(MiniJson.Str(e, "thumbnail")) ?? Clean(MiniJson.Str(e, "poster")),
             };
+            var api = MiniJson.Obj(e, "api");
+            if (api != null)
+            {
+                string apiUrl = (MiniJson.Str(api, "url") ?? "").Trim();
+                if (!apiUrl.Contains("{id}") || !(apiUrl.StartsWith("{origin}") || apiUrl.StartsWith("{base}") || IsHttp(apiUrl.Replace("{id}", "1"))))
+                { error = "\"episodes.api.url\" must be a web address (or start with {origin} or {base}) with {id} in it"; return null; }
+                string idPattern = Clean(MiniJson.Str(api, "idPattern"));
+                if (idPattern == null) { error = "\"episodes.api.idPattern\" is missing (a pattern with the id in group 1)"; return null; }
+                try { new Regex(idPattern); } catch (ArgumentException) { error = "\"episodes.api.idPattern\" is not a valid pattern"; return null; }
+                d.Episodes.Api = new SourceApiDef { Url = apiUrl, IdPattern = idPattern, Watch = Clean(MiniJson.Str(api, "watch")) };
+            }
+            if (e.TryGetValue("sveltekit", out var svNode) && svNode is Dictionary<string, object> sv)
+            {
+                string svId = Clean(MiniJson.Str(sv, "idPattern"));
+                if (svId == null) { error = "\"episodes.sveltekit.idPattern\" is missing (a pattern with the id in group 1)"; return null; }
+                try { new Regex(svId); } catch (ArgumentException) { error = "\"episodes.sveltekit.idPattern\" is not a valid pattern"; return null; }
+                d.Episodes.Svelte = new SourceSvelteDef
+                {
+                    IdPattern = svId, Page = Clean(MiniJson.Str(sv, "page")),
+                    Watch = Clean(MiniJson.Str(sv, "watch")),
+                    Minimum = Math.Max(1, (int)(MiniJson.Num(sv, "minimum") > 0 ? MiniJson.Num(sv, "minimum") : 20)),
+                };
+            }
             if (d.Episodes.Selector == null == (d.Episodes.JsonPath == null)) { error = "\"episodes\" needs exactly one of \"selector\" or \"jsonPath\""; return null; }
             if (d.Episodes.Link == null) { error = "\"episodes\" needs \"link\""; return null; }
             return d;
