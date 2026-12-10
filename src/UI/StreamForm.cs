@@ -164,6 +164,17 @@ namespace Blend
         public Bitmap ViewShotForTest() { var b = new Bitmap(view.Width, view.Height); view.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height)); return b; }
         public void SetSearchTextForTest(string text) => view.SetSearchTextForTest(text);
         public void SetMyListSampleForTest(IList<TrackerListEntry> entries, TrackerListStatus status = TrackerListStatus.Watching) => view.SetMyListSample(entries, status);
+        public List<PopupItem> PosterMenuRowsForTest(TrackerListEntry entry) => view.PosterMenuRows(entry);
+
+        // My List -> Sources: the name to search for, in the anime title language
+        public static string SourceQueryTitle(TrackerListEntry entry, string titleLanguage)
+        {
+            if (entry == null) return "";
+            if (titleLanguage != "romaji" && !string.IsNullOrWhiteSpace(entry.TitleEnglish)) return entry.TitleEnglish.Trim();
+            return entry.DisplayTitle;
+        }
+
+        public static bool ClickGoesToSources(bool hasFeed, bool hasAddons, bool hasSources) => !hasFeed && !hasAddons && hasSources;
 
         public void SetScale(float newScale)
         {
@@ -1342,7 +1353,16 @@ namespace Blend
                 }
             }
 
-            // a click on a My List card: which search to run for it (a themed popup, one page for the kind of search, one for the source)
+            bool HasSources => sourcesPanel.ListSources().Count > 0;
+
+            // a click on a My List card: with only Sources set up there is nothing to choose, so it searches them
+            void ClickPoster(TrackerListEntry entry, Point at)
+            {
+                if (ClickGoesToSources(HasFeed, HasAddons, HasSources)) SearchEntryInSources(entry);
+                else OpenListChooser(entry, at);
+            }
+
+            // otherwise: which search to run for it (a themed popup, one page for the kind of search, one for the source)
             void OpenListChooser(TrackerListEntry entry, Point at)
             {
                 if (entry == null) return;
@@ -1382,10 +1402,21 @@ namespace Blend
             {
                 string query = entry?.DisplayTitle;
                 if (string.IsNullOrWhiteSpace(query) || def == null) return;
-                int mal = entry.MalId ?? (string.Equals(entry.Provider, "mal", StringComparison.OrdinalIgnoreCase) ? entry.Id : 0);
-                sourcesPanel.SearchFor(def.Id, query, mal, new[] { entry.TitleRomaji, entry.TitleEnglish });     // first: the list is read without fetching its default grid
+                sourcesPanel.SearchFor(def.Id, query, MalIdOf(entry), new[] { entry.TitleRomaji, entry.TitleEnglish });     // first: the list is read without fetching its default grid
                 SetTab(StreamTab.Sources);
             }
+
+            // the same in the source already picked on the Sources tab, with the title in the chosen anime title language
+            void SearchEntryInSources(TrackerListEntry entry)
+            {
+                string query = SourceQueryTitle(entry, f.st.AnimeTitle);
+                if (string.IsNullOrWhiteSpace(query)) return;
+                sourcesPanel.SearchActive(query, MalIdOf(entry), new[] { entry.TitleRomaji, entry.TitleEnglish });
+                SetTab(StreamTab.Sources);
+            }
+
+            static int MalIdOf(TrackerListEntry entry) =>
+                entry.MalId ?? (string.Equals(entry.Provider, "mal", StringComparison.OrdinalIgnoreCase) ? entry.Id : 0);
 
             void SearchFromTrackerEntry(TrackerListEntry entry, bool useEnglish, bool activateNextEp, bool forceRss = false)
             {
@@ -1437,6 +1468,11 @@ namespace Blend
             {
                 if (entry == null) return;
                 hint.Cancel();
+                new PopupMenu(s, PosterMenuRows(entry), 8, S(210)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "posterctx");
+            }
+
+            public List<PopupItem> PosterMenuRows(TrackerListEntry entry)
+            {
                 var rows = new List<PopupItem>
                 {
                     new PopupItem { Text = "Search releases", Click = () => SearchFromTrackerEntry(entry, false, false) },
@@ -1466,13 +1502,20 @@ namespace Blend
                         Click = () => SearchTrackerEntryInMoviesSeries(entry),
                     });
                 }
+                if (HasSources)
+                {
+                    rows.Add(new PopupItem
+                    {
+                        Text = "Search in Sources",
+                        Click = () => SearchEntryInSources(entry),
+                    });
+                }
                 rows.Add(PopupItem.Line());
                 string siteLabel = string.Equals(entry.Provider, "anilist", StringComparison.OrdinalIgnoreCase)
                     ? "Open on AniList"
                     : "Open on MAL";
                 rows.Add(new PopupItem { Text = siteLabel, Click = () => OpenExternalUrl(entry.ExternalUrl) });
-
-                new PopupMenu(s, rows, 8, S(210)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "posterctx");
+                return rows;
             }
 
             // ---------------------------------------------------------------- Downloads tab logic
@@ -4475,7 +4518,7 @@ namespace Blend
                     pressedPoster = -1;
                     Invalidate();
                     if (e.Button == MouseButtons.Left && activeTab == StreamTab.MyList && pIdx < listShown.Count && PosterAt(e.Location) == pIdx)
-                        OpenListChooser(listShown[pIdx], e.Location);
+                        ClickPoster(listShown[pIdx], e.Location);
                     return;
                 }
                 if (pressedDlPosterBtn >= 0)

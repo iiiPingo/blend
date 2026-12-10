@@ -197,14 +197,20 @@ namespace Blend
             if (!sources.Any(x => x.Id == sourceId) || string.IsNullOrWhiteSpace(query)) return;
             linkMal = malId;
             linkTitles = new HashSet<string>((titles ?? new string[0]).Select(AniSkipService.NormTitle).Where(n => n.Length > 0));
-            screen = Screen.Search; episodes = new List<SourceEpisode>(); openAnime = null;
+            Back();                                                        // out of a show's episodes, if one is open
             selectedId = sourceId;
             results = new List<SourceAnime>();
             status = ""; diagnostic = "";
-            sc.JumpTo(0);
             searchBox.Text = query;                                        // (a text change only fetches the default grid when it is empty)
             Relayout(); Invalidate();
             _ = RunSearchAsync();
+        }
+
+        // the same in the source already picked on the tab (the first one when the tab was never opened)
+        public void SearchActive(string query, int malId, IEnumerable<string> titles)
+        {
+            if (!loadedOnce) { holdDefault = true; try { Reload(); } finally { holdDefault = false; } }
+            SearchFor(selectedId, query, malId, titles);
         }
 
         // the tab was opened: read the folder once
@@ -304,9 +310,10 @@ namespace Blend
         {
             var def = Selected;
             if (def == null || !string.IsNullOrWhiteSpace(searchBox.Text)) return;
+            int my = ++generation;                   // a search still on its way no longer belongs on screen
+            busy = false;
             if (def.Search.BrowseUrl == null) { results = new List<SourceAnime>(); status = ""; diagnostic = ""; Relayout(); Invalidate(); return; }
-            if (browseCache.TryGetValue(def.Id, out var cached)) { results = cached; status = cached.Count == 0 ? "No results" : ""; sc.JumpTo(0); Relayout(); Invalidate(); return; }
-            int my = ++generation;
+            if (browseCache.TryGetValue(def.Id, out var cached)) { results = cached; status = cached.Count == 0 ? "No results" : ""; diagnostic = ""; sc.JumpTo(0); Relayout(); Invalidate(); return; }
             busy = true;
             status = "Loading " + def.Name + "..."; diagnostic = "";
             Invalidate();
@@ -332,12 +339,13 @@ namespace Blend
             if (def == null || anime == null) return;
             if (busy) { status = "Still loading. Try again in a moment."; Invalidate(); return; }     // never a silent no
             busy = true;
+            int my = generation;                     // a new search while these load means they are no longer wanted
             status = "Getting the episodes..."; diagnostic = "";
             Invalidate();
             try
             {
                 var eps = await clientFor().EpisodesAsync(def, anime, cts.Token);
-                if (IsDisposed || selectedId != def.Id) return;
+                if (IsDisposed || my != generation || selectedId != def.Id) return;
                 // the show searched for from My List: its MAL id, unless the page named one
                 if (anime.MalId <= 0 && linkMal > 0 && linkTitles != null &&
                     (linkTitles.Contains(AniSkipService.NormTitle(anime.Title)) || linkTitles.Contains(AniSkipService.NormTitle(anime.TitleEnglish)))) anime.MalId = linkMal;
@@ -349,8 +357,8 @@ namespace Blend
                 status = eps.Count == 0 ? "This show has no episodes listed." : "";
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { if (!IsDisposed) status = ex is SourceException ? ex.Message : "Couldn't get the episodes."; }
-            finally { busy = false; if (!IsDisposed) { Relayout(); Invalidate(); } }
+            catch (Exception ex) { if (!IsDisposed && my == generation) status = ex is SourceException ? ex.Message : "Couldn't get the episodes."; }
+            finally { if (my == generation) busy = false; if (!IsDisposed) { Relayout(); Invalidate(); } }
         }
 
         void PlayEpisode(int index)
