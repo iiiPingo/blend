@@ -1736,14 +1736,25 @@ namespace Blend
                     },
                     new PopupItem
                     {
-                        Text = "Open in Explorer",
+                        Text = "Open file location",
                         Click = () =>
                         {
+                            if (!FileActions.Exists(item.FullPath)) { FileGone(); return; }
                             try
                             {
-                                Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + item.FullPath + "\"") { UseShellExecute = true });
+                                Process.Start(new ProcessStartInfo("explorer.exe", FileActions.ExplorerSelectArguments(item.FullPath)) { UseShellExecute = true });
                             }
                             catch { }
+                        },
+                    },
+                    new PopupItem
+                    {
+                        Text = item.IsFolder ? "Copy folder" : "Copy file",
+                        Click = () =>
+                        {
+                            if (!FileActions.Exists(item.FullPath)) { FileGone(); return; }
+                            string what = item.IsFolder ? "folder" : "file";
+                            ShowInlineToast(FileActions.CopyToClipboard(item.FullPath) ? "Copied " + what : "Could not copy " + what);
                         },
                     },
                     new PopupItem
@@ -1798,7 +1809,14 @@ namespace Blend
                             },
                         },
                 };
-                new PopupMenu(s, rows, 6, S(186)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "dlctx");
+                new PopupMenu(s, rows, 7, S(186)).OpenAt(this, new Rectangle(clientLoc, new Size(1, 1)), "dlctx");
+            }
+
+            // moved or deleted outside Blend since the grid was drawn
+            void FileGone()
+            {
+                RefreshDownloadsView();
+                ShowInlineToast("File not found");
             }
 
             // ---------------------------------------------------------------- Magnet & RSS menus
