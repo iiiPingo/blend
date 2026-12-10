@@ -332,6 +332,19 @@ namespace Blend
             return list;
         }
 
+        void OpenFileLocation(string path)
+        {
+            if (!FileActions.Exists(path)) { ShowToast("File not found"); return; }
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", FileActions.ExplorerSelectArguments(path)) { UseShellExecute = true }); }
+            catch { }
+        }
+
+        void CopyPlayingFile(string path)
+        {
+            if (!FileActions.Exists(path)) { ShowToast("File not found"); return; }
+            ShowToast(FileActions.CopyToClipboard(path) ? "Copied file" : "Could not copy file");
+        }
+
         List<PopupItem> CopyPage() => new List<PopupItem>
         {
             new PopupItem { Text = "Copy frame", Detail = st.Shortcuts.Text("copy"), Click = () => CopyFrame(false) },
@@ -520,6 +533,13 @@ namespace Blend
             list.Add(Row("Open editor", "edit", () => SetEditMode(true), !IsStream));
             list.Add(Row("Up next queue", "queue", () => RunAction("queue")));
             list.Add(PopupItem.Line());
+            // a stream has no file on disk to show or copy
+            if (!IsStream && player?.State.Path is string playing && playing.Length > 0)
+            {
+                list.Add(new PopupItem { Text = "Open file location", Click = () => OpenFileLocation(playing) });
+                list.Add(new PopupItem { Text = "Copy file", Click = () => CopyPlayingFile(playing) });
+                list.Add(PopupItem.Line());
+            }
             list.Add(Row("Open a video...", "open", () => BeginInvoke((Action)OpenPicker)));
             if (st.Streaming) list.Add(Row("Open stream...", "openstream", () => BeginInvoke((Action)ShowStreamWindow)));
             list.Add(Row("Close video", "closevideo", CloseVideo));

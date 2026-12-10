@@ -586,8 +586,8 @@ namespace Blend
 
                 var ctx = mf.ContextPage((r, k) => { });
                 var actionRows = ctx.Where(i => i.Kind != PopupKind.Separator).ToList();
-                Ok(actionRows.Count <= 12, "top-level context menu is compact (" + actionRows.Count + " rows <= 12)");
-                Ok(new[] { "Audio", "Subtitles", "Speed", "Video", "Zoom", "Seek", "Auto-skip", "Open editor", "Up next queue", "Open a video...", "Close video" }
+                Ok(actionRows.Count <= 14, "top-level context menu is compact (" + actionRows.Count + " rows <= 14)");
+                Ok(new[] { "Audio", "Subtitles", "Speed", "Video", "Zoom", "Seek", "Auto-skip", "Open editor", "Up next queue", "Open a video...", "Close video", "Open file location", "Copy file" }
                     .All(t => actionRows.Any(i => i.Text == t)), "top-level menu has all expected compact entries");
 
                 var seekSub = mf.SeekPage(null);
@@ -609,7 +609,7 @@ namespace Blend
                 using (var pm = new PopupMenu(1f, ctx, 22, 220))
                 {
                     Ok(pm.ClientSize.Width <= 260, "compact right-click menu width is realistic (" + pm.ClientSize.Width + "px)");
-                    Ok(pm.ClientSize.Height <= 420, "compact right-click menu height is realistic (" + pm.ClientSize.Height + "px)");
+                    Ok(pm.ClientSize.Height <= 450, "compact right-click menu height is realistic (" + pm.ClientSize.Height + "px)");
 
                     string shotDir = Environment.GetEnvironmentVariable("BLEND_STAGE3A_SHOTS");
                     if (!string.IsNullOrEmpty(shotDir))
