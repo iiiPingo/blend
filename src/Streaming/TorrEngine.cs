@@ -27,6 +27,7 @@ namespace Blend
         public string Hash;
         public string Title;
         public List<TorrFile> VideoFiles = new List<TorrFile>();
+        public List<TorrFile> SubtitleFiles = new List<TorrFile>();     // .ass .srt .vtt only, for the season-pack picker
     }
 
     sealed class TorrStats
@@ -341,9 +342,10 @@ namespace Blend
             {
                 if (f.Id <= 0 || string.IsNullOrWhiteSpace(f.Path)) continue;
                 string name = Path.GetFileName(f.Path.Replace('\\', '/'));
-                if (string.IsNullOrWhiteSpace(name) || !FolderList.IsVideo(name)) continue;
+                if (string.IsNullOrWhiteSpace(name)) continue;
                 f.FileName = name;
-                videos.Add(f);
+                if (BatchPlan.IsSubtitle(name)) info.SubtitleFiles.Add(f);
+                else if (FolderList.IsVideo(name)) videos.Add(f);
             }
             videos.Sort((a, b) => FolderList.Compare(a.FileName, b.FileName));
             info.VideoFiles = videos;

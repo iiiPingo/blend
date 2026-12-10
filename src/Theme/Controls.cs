@@ -290,12 +290,13 @@ namespace Blend
         // ---- scroll bar: drawn by the owner via DrawBar, dragged or clicked through the Mouse* calls
         public Func<float, int> S = v => (int)Math.Round(v);
         public Func<int> TopInset = () => 0;
+        public Func<int> BottomInset = () => 0;     // a footer under the list that the bar stays out of
         bool drag, barHover;
         float barHoverT;
         int grab;
         public bool Dragging => drag;
         int BarTop => Math.Max(0, TopInset());
-        int BarH => Math.Max(1, owner.Height - BarTop);
+        int BarH => Math.Max(1, owner.Height - BarTop - Math.Max(0, BottomInset()));
         int ContentH => Math.Max(0, max()) + BarH;
         bool HasBar => max() > 0;
         Rectangle Zone => new Rectangle(owner.Width - S(12), BarTop, S(12), BarH);

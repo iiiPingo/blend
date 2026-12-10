@@ -32,7 +32,32 @@ namespace Blend
         public bool IsCached;
         public string RawStatus;
         public List<DebridFile> VideoFiles = new List<DebridFile>();
+        public List<DebridFile> SubtitleFiles = new List<DebridFile>();     // .ass .srt .vtt only, for the season-pack picker
         public List<string> Links = new List<string>();
+        public int SelectedCount;      // Real-Debrid: how many files were selected, one link each
+
+        // Real-Debrid links are matched to files by position, so a batch only trusts one when the counts agree
+        public bool HasOwnLink(DebridFile file)
+        {
+            if (file == null) return false;
+            if (!string.Equals(Provider, "realdebrid", StringComparison.OrdinalIgnoreCase)) return true;
+            return file.LinkIndex >= 0 && file.LinkIndex < Links.Count && (SelectedCount <= 1 || Links.Count == SelectedCount);
+        }
+
+        // the same torrent with only these videos, so the queue lists just the chosen episodes
+        public DebridTorrent Only(ICollection<int> videoIds) => new DebridTorrent
+        {
+            Provider = Provider,
+            TorrentId = TorrentId,
+            Hash = Hash,
+            Title = Title,
+            IsCached = IsCached,
+            RawStatus = RawStatus,
+            VideoFiles = VideoFiles.Where(f => videoIds.Contains(f.Id)).ToList(),
+            SubtitleFiles = SubtitleFiles,
+            Links = Links,
+            SelectedCount = SelectedCount,
+        };
     }
 
     sealed class DebridResult<T>
@@ -227,6 +252,7 @@ namespace Blend
                            state == "cached" || state == "completed" || state == "uploading" || state == "seeding";
 
             var files = new List<DebridFile>();
+            var subtitles = new List<DebridFile>();
             var filesArr = MiniJson.Arr(item, "files");
             if (filesArr != null)
             {
@@ -239,8 +265,9 @@ namespace Blend
                     string shortName = (MiniJson.Str(fo, "short_name") ?? "").Trim();
                     string fileName = shortName.Length > 0 ? shortName : Path.GetFileName(fpath.Replace('\\', '/'));
                     long size = ReadLong(fo, "size", 0);
-                    if (fid < 0 || string.IsNullOrWhiteSpace(fileName) || !FolderList.IsVideo(fileName)) continue;
-                    files.Add(new DebridFile
+                    bool isSubtitle = BatchPlan.IsSubtitle(fileName);
+                    if (fid < 0 || string.IsNullOrWhiteSpace(fileName) || !(isSubtitle || FolderList.IsVideo(fileName))) continue;
+                    (isSubtitle ? subtitles : files).Add(new DebridFile
                     {
                         Id = fid,
                         Path = fpath,
@@ -260,6 +287,7 @@ namespace Blend
                 IsCached = present,
                 RawStatus = state,
                 VideoFiles = files,
+                SubtitleFiles = subtitles,
             });
         }
 
@@ -344,6 +372,7 @@ namespace Blend
             }
 
             var files = new List<DebridFile>();
+            var subtitles = new List<DebridFile>();
             var filesArr = MiniJson.Arr(root, "files");
             int selectedOrd = 0;
             if (filesArr != null)
@@ -358,8 +387,9 @@ namespace Blend
                     bool selected = ReadInt(fo, "selected", 0) == 1;
                     int linkIdx = selected ? selectedOrd++ : -1;
                     string fileName = Path.GetFileName(fpath.Replace('\\', '/'));
-                    if (fid < 0 || string.IsNullOrWhiteSpace(fileName) || !FolderList.IsVideo(fileName)) continue;
-                    files.Add(new DebridFile
+                    bool isSubtitle = BatchPlan.IsSubtitle(fileName);
+                    if (fid < 0 || string.IsNullOrWhiteSpace(fileName) || !(isSubtitle || FolderList.IsVideo(fileName))) continue;
+                    (isSubtitle ? subtitles : files).Add(new DebridFile
                     {
                         Id = fid,
                         Path = fpath,
@@ -380,7 +410,9 @@ namespace Blend
                 IsCached = status == "downloaded" && links.Count > 0,
                 RawStatus = status,
                 VideoFiles = files,
+                SubtitleFiles = subtitles,
                 Links = links,
+                SelectedCount = selectedOrd,
             });
         }
 
@@ -621,7 +653,7 @@ namespace Blend
             if (info.Value.RawStatus == "waiting_files_selection")
             {
                 string fileIds = info.Value.VideoFiles.Count > 0
-                    ? string.Join(",", info.Value.VideoFiles.OrderBy(f => f.Id).Select(f => f.Id.ToString(CultureInfo.InvariantCulture)))
+                    ? string.Join(",", info.Value.VideoFiles.Concat(info.Value.SubtitleFiles).OrderBy(f => f.Id).Select(f => f.Id.ToString(CultureInfo.InvariantCulture)))
                     : "all";
                 var selRes = await SendAsync("POST", RealDebridBaseUrl + "/torrents/selectFiles/" + Uri.EscapeDataString(id), key,
                     new Dictionary<string, string> { ["files"] = fileIds }, ct, 12000).ConfigureAwait(false);

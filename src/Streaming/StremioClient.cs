@@ -129,6 +129,7 @@ namespace Blend
         public bool ForceP2P;
         public bool CleanName;          // a Movies & Series pick: saved as "Title (Year)" / "Show SxxExx" (see MediaNaming)
         public StreamMediaId Media;     // a Movies & Series pick: the exact title and episode, for the online subtitle lookup
+        public BatchPick Batch;         // chosen in the season-pack episode picker
     }
 
     // Zero-dependency Stremio Addon + Cinemeta client.

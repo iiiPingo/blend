@@ -47,8 +47,15 @@ namespace Blend
         public double EtaSeconds = -1;
         public DownloadState State;
         public string ErrorMessage;
+        public string TorrentHash;      // a P2P batch: the torrent must stay loaded until it is done
+        public int BatchTotal;          // 0 for a single file, else how many episodes the batch holds
+        public int BatchIndex;          // the episode being saved, counted from 1
+        public bool BatchFinished;      // on a Completed event: that was the last file
 
-        public string ModeBadge => Mode == DownloadMode.StreamAndDownload ? "Stream & download" : "Download";
+        public bool IsBatch => BatchTotal > 0;
+        public string BatchProgressText => BatchIndex.ToString(CultureInfo.InvariantCulture) + "/" + BatchTotal.ToString(CultureInfo.InvariantCulture) +
+            " · " + ((int)Math.Round(Math.Max(0, Math.Min(100, Percent)))).ToString(CultureInfo.InvariantCulture) + "%";
+        public string ModeBadge => Mode == DownloadMode.StreamAndDownload ? "Stream & download" : IsBatch ? "Download folder" : "Download";
         public bool IsPaused => State == DownloadState.Paused;
         public bool IsActive => State == DownloadState.Downloading || State == DownloadState.Paused;
 
@@ -70,7 +77,20 @@ namespace Blend
             EtaSeconds = EtaSeconds,
             State = State,
             ErrorMessage = ErrorMessage,
+            TorrentHash = TorrentHash,
+            BatchTotal = BatchTotal,
+            BatchIndex = BatchIndex,
+            BatchFinished = BatchFinished,
         };
+    }
+
+    // one file of a batch (season pack). Its link is only asked for when its turn comes: debrid links expire,
+    // and a torrent may need loading again.
+    sealed class BatchDownloadFile
+    {
+        public string FileName;
+        public long SizeBytes;
+        public Func<CancellationToken, Task<string>> ResolveUrl;
     }
 
     // Multi-transfer background download engine supporting both direct HTTPS (Debrid) and local P2P (TorrEngine) streams.
@@ -96,6 +116,8 @@ namespace Blend
             public volatile bool PauseRequested;
             public volatile bool CancelRequested;
             public int RunSeq;
+            public List<BatchDownloadFile> Files;     // a batch: saved one at a time, in this order
+            public int FileIndex;
 
             public Entry(DownloadItem item) { Item = item; }
         }
@@ -277,7 +299,122 @@ namespace Blend
             }
         }
 
+        // the top bar's "3/12 · 42%" while a batch is going, else null
+        public string GetBatchPillText()
+        {
+            lock (gate)
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var it = entries[i].Item;
+                    if (it.IsActive && it.IsBatch) return it.BatchProgressText;
+                }
+                return null;
+            }
+        }
+
+        // a P2P download still reads from this torrent, so it must not be dropped
+        public bool UsesTorrent(string hash)
+        {
+            if (string.IsNullOrWhiteSpace(hash)) return false;
+            lock (gate)
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var it = entries[i].Item;
+                    if (!it.IsP2P) continue;
+                    if (string.Equals(it.TorrentHash, hash, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (it.Url != null && it.Url.IndexOf("link=" + hash, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                }
+                return false;
+            }
+        }
+
         // ---------------------------------------------------------------- Commands
+        // A season pack: one row in the list, one file transferring at a time, each finished file left in
+        // <root>\<folder> ready to play. Anything that is not a video or a subtitle file is dropped.
+        public DownloadItem StartBatch(string rootFolder, string folderName, IEnumerable<BatchDownloadFile> files,
+            DownloadMode mode = DownloadMode.DownloadOnly, bool isP2P = false, string torrentHash = null)
+        {
+            if (disposed) throw new ObjectDisposedException(nameof(DownloadManager));
+            if (string.IsNullOrWhiteSpace(rootFolder)) throw new ArgumentException("Download folder is required", nameof(rootFolder));
+            var list = (files ?? Enumerable.Empty<BatchDownloadFile>())
+                .Where(f => f != null && f.ResolveUrl != null && BatchPlan.IsAllowed(f.FileName)).ToList();
+            int videos = list.Count(f => BatchPlan.IsVideo(f.FileName));
+            if (videos == 0) throw new ArgumentException("No video files to download", nameof(files));
+
+            string sub = BatchPlan.SafeFolder(folderName);
+            string targetDir = ResolveTargetDirectory(rootFolder, sub);
+            Directory.CreateDirectory(targetDir);
+
+            var item = new DownloadItem
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Title = sub,
+                Mode = mode == DownloadMode.StreamAndDownload ? DownloadMode.StreamAndDownload : DownloadMode.DownloadOnly,
+                IsP2P = isP2P,
+                SubfolderName = sub,
+                TargetFolder = targetDir,
+                TorrentHash = torrentHash,
+                BatchTotal = videos,
+                State = DownloadState.Downloading,
+                EtaSeconds = -1,
+            };
+
+            var entry = new Entry(item) { Files = list };
+            PointAtFile(entry);
+            return Begin(entry);
+        }
+
+        // aim the batch's row at the file whose turn it is
+        static void PointAtFile(Entry entry)
+        {
+            var file = entry.Files[entry.FileIndex];
+            var it = entry.Item;
+            // the shared sanitiser only knows video extensions, so the name is cleaned as a video and gets its own back
+            string ext = BatchPlan.Extension(file.FileName).ToLowerInvariant();
+            string cleaned = StreamDownloader.SanitizeFileName(file.FileName.Substring(0, file.FileName.Length - ext.Length) + ".mkv", ".mkv");
+            it.FinalPath = UnusedPath(it.TargetFolder, cleaned.Substring(0, cleaned.Length - BatchPlan.Extension(cleaned).Length), ext);
+            it.PartPath = PartPathFor(it.FinalPath);
+            it.Url = null;
+            it.BytesDownloaded = 0;
+            it.TotalBytes = Math.Max(0, file.SizeBytes);
+            it.Percent = 0;
+            it.BytesPerSec = 0;
+            it.EtaSeconds = -1;
+            int before = entry.Files.Take(entry.FileIndex).Count(f => BatchPlan.IsVideo(f.FileName));
+            it.BatchIndex = Math.Min(it.BatchTotal, before + 1);
+        }
+
+        // "name.ext", or "name (2).ext" when that is taken
+        static string UnusedPath(string folder, string stem, string ext)
+        {
+            string path = Path.Combine(folder, stem + ext);
+            for (int i = 2; File.Exists(path) || File.Exists(PartPathFor(path)); i++)
+                path = Path.Combine(folder, stem + " (" + i.ToString(CultureInfo.InvariantCulture) + ")" + ext);
+            return path;
+        }
+
+        DownloadItem Begin(Entry entry)
+        {
+            var cts = new CancellationTokenSource();
+            int seq;
+            DownloadItem snapshot;
+            lock (gate)
+            {
+                entry.Cts = cts;
+                seq = ++entry.RunSeq;
+                entries.Add(entry);
+                byId[entry.Item.Id] = entry;
+                snapshot = entry.Item.Clone();
+            }
+
+            EmitChanged();
+            var task = RunEntryAsync(entry, isResume: false, cts, seq);
+            lock (gate) { if (entry.RunSeq == seq) entry.RunTask = task; }
+            return snapshot;
+        }
+
         public DownloadItem StartDownload(string url, string rootFolder, string suggestedFileName,
             DownloadMode mode = DownloadMode.DownloadOnly, long knownTotalBytes = 0,
             string displayTitle = null, string subfolderName = null, bool isP2P = false)
@@ -314,21 +451,7 @@ namespace Blend
                 EtaSeconds = -1,
             };
 
-            var entry = new Entry(item);
-            var cts = new CancellationTokenSource();
-            int seq;
-            lock (gate)
-            {
-                entry.Cts = cts;
-                seq = ++entry.RunSeq;
-                entries.Add(entry);
-                byId[item.Id] = entry;
-            }
-
-            EmitChanged();
-            var task = RunEntryAsync(entry, isResume: false, cts, seq);
-            lock (gate) { if (entry.RunSeq == seq) entry.RunTask = task; }
-            return item.Clone();
+            return Begin(new Entry(item));
         }
 
         public bool Pause(string id)
@@ -425,7 +548,15 @@ namespace Blend
         }
 
         // ---------------------------------------------------------------- Transfer worker
+        // a single download is one file; a batch carries on to the next file until none are left
         async Task RunEntryAsync(Entry entry, bool isResume, CancellationTokenSource myCts, int mySeq)
+        {
+            while (await TransferFileAsync(entry, isResume, myCts, mySeq).ConfigureAwait(false))
+                isResume = false;
+        }
+
+        // true: the batch moved on and there is another file to transfer
+        async Task<bool> TransferFileAsync(Entry entry, bool isResume, CancellationTokenSource myCts, int mySeq)
         {
             var ct = myCts.Token;
             string partPath = entry.Item.PartPath;
@@ -434,6 +565,19 @@ namespace Blend
             try
             {
                 Directory.CreateDirectory(entry.Item.TargetFolder);
+                string url = entry.Item.Url;
+                if (entry.Files != null)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    url = await entry.Files[entry.FileIndex].ResolveUrl(ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    if (string.IsNullOrWhiteSpace(url)) throw new IOException("No link for this file");
+                    lock (gate)
+                    {
+                        if (entry.RunSeq != mySeq) return false;
+                        entry.Item.Url = url;
+                    }
+                }
 
                 long resumeOffset = 0;
                 if (isResume && !string.IsNullOrEmpty(partPath) && File.Exists(partPath))
@@ -441,13 +585,13 @@ namespace Blend
                     try { resumeOffset = new FileInfo(partPath).Length; } catch { resumeOffset = 0; }
                 }
 
-                HttpResponseMessage resp = await SendRangeRequestAsync(entry.Item.Url, resumeOffset, ct).ConfigureAwait(false);
+                HttpResponseMessage resp = await SendRangeRequestAsync(url, resumeOffset, ct).ConfigureAwait(false);
                 // If server rejected Range (416), restart cleanly from byte 0
                 if (resumeOffset > 0 && resp.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
                 {
                     resp.Dispose();
                     resumeOffset = 0;
-                    resp = await SendRangeRequestAsync(entry.Item.Url, 0, ct).ConfigureAwait(false);
+                    resp = await SendRangeRequestAsync(url, 0, ct).ConfigureAwait(false);
                 }
 
                 using (resp)
@@ -471,7 +615,7 @@ namespace Blend
 
                     lock (gate)
                     {
-                        if (entry.RunSeq != mySeq) return;
+                        if (entry.RunSeq != mySeq) return false;
                         entry.Item.BytesDownloaded = downloaded;
                         entry.Item.TotalBytes = total;
                         entry.Item.Percent = StreamDownloader.ComputePercent(downloaded, total);
@@ -540,29 +684,37 @@ namespace Blend
 
                     string dest = finalPath;
                     if (File.Exists(dest))
-                        dest = StreamDownloader.ResolveUniquePath(entry.Item.TargetFolder, Path.GetFileName(finalPath));
+                        dest = entry.Files != null
+                            ? UnusedPath(entry.Item.TargetFolder, Path.GetFileNameWithoutExtension(finalPath), Path.GetExtension(finalPath))
+                            : StreamDownloader.ResolveUniquePath(entry.Item.TargetFolder, Path.GetFileName(finalPath));
                     File.Move(partPath, dest);
 
                     DownloadItem completedSnap = null;
+                    bool next;
                     lock (gate)
                     {
-                        if (entry.RunSeq != mySeq) return;
+                        if (entry.RunSeq != mySeq) return false;
                         entry.Item.BytesDownloaded = downloaded;
                         if (entry.Item.TotalBytes <= 0) entry.Item.TotalBytes = downloaded;
                         entry.Item.Percent = 100;
                         entry.Item.BytesPerSec = 0;
                         entry.Item.EtaSeconds = 0;
                         entry.Item.FinalPath = dest;
-                        entry.Item.State = DownloadState.Completed;
-                        entries.Remove(entry);
                         completedSnap = entry.Item.Clone();
+                        completedSnap.State = DownloadState.Completed;
+                        next = MoveOnLocked(entry, completedSnap);
                     }
-                    try { Completed?.Invoke(completedSnap); } catch { }
+                    // a batch announces each finished episode; its subtitle files arrive quietly
+                    if (entry.Files == null || completedSnap.BatchFinished || BatchPlan.IsVideo(dest))
+                        try { Completed?.Invoke(completedSnap); } catch { }
                     EmitChanged();
+                    return next;
                 }
             }
             catch (Exception ex)
             {
+                // a newer run (resumed after a pause) owns the row and its .part file now
+                lock (gate) { if (entry.RunSeq != mySeq) return false; }
                 bool isPause = entry.PauseRequested;
                 bool isCancel = entry.CancelRequested || myCts.IsCancellationRequested;
 
@@ -586,7 +738,7 @@ namespace Blend
                         }
                     }
                     EmitChanged();
-                    return;
+                    return false;
                 }
 
                 if (isCancel)
@@ -603,11 +755,22 @@ namespace Blend
                         }
                     }
                     EmitChanged();
-                    return;
+                    return false;
                 }
 
                 // Privacy: never log file titles, URLs, or local paths
                 Log.Note("download transfer failed: " + ex.GetType().Name);
+
+                // a subtitle file that will not come must not hold the episodes up
+                if (entry.Files != null && BatchPlan.IsSubtitle(entry.Files[entry.FileIndex].FileName) && entry.FileIndex + 1 < entry.Files.Count)
+                {
+                    CleanupPartFile(partPath);
+                    bool next;
+                    lock (gate) next = entry.RunSeq == mySeq && MoveOnLocked(entry, null);
+                    EmitChanged();
+                    return next;
+                }
+
                 lock (gate)
                 {
                     if (entry.RunSeq == mySeq)
@@ -619,7 +782,24 @@ namespace Blend
                     }
                 }
                 EmitChanged();
+                return false;
             }
+        }
+
+        // after a file is done (or skipped): aim at the next one, or take the row off the list. True when there is more to do now.
+        bool MoveOnLocked(Entry entry, DownloadItem done)
+        {
+            if (entry.CancelRequested) return false;
+            if (entry.Files != null && entry.FileIndex + 1 < entry.Files.Count)
+            {
+                entry.FileIndex++;
+                PointAtFile(entry);
+                return !entry.PauseRequested;      // paused between two files: Resume starts the next one
+            }
+            if (done != null) done.BatchFinished = true;
+            entry.Item.State = DownloadState.Completed;
+            entries.Remove(entry);
+            return false;
         }
 
         Task<HttpResponseMessage> SendRangeRequestAsync(string url, long resumeOffset, CancellationToken ct)

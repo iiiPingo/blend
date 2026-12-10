@@ -17,7 +17,7 @@ namespace Blend
     enum MediaScreen { Search, SeriesDetail, Streams }
 
     // Minimal Dark/OLED stream picker: RSS search, My List (MAL/AniList), Movies & Series, Magnet / File, and Downloads.
-    sealed class StreamForm : Form
+    sealed partial class StreamForm : Form
     {
         public const int DefaultWidth = 780, DefaultHeight = 580;
         public const int MinWidth = 640, MinHeight = 460;
@@ -261,7 +261,7 @@ namespace Blend
             else cbStr?.Invoke(pick.Url.Trim());
         }
 
-        sealed class View : Control
+        sealed partial class View : Control
         {
             const TextFormatFlags TitleWrapFlags =
                 TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak |
@@ -602,6 +602,7 @@ namespace Blend
                 rssBox.Font = fBody;
                 addonBox.Font = fBody;
                 magnetBox.Font = fBody;
+                picker?.SetScale(newScale);
                 DoLayout();
                 sc.Fit();
                 Invalidate();
@@ -648,6 +649,7 @@ namespace Blend
 
             public bool HandleEscape()
             {
+                if (picker != null) { CloseEpisodePicker(); FocusActiveInput(); return true; }
                 if (activeTab == StreamTab.Sources && sourcesPanel.HandleEscape()) return true;
                 if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen != MediaScreen.Search)
                 {
@@ -801,6 +803,7 @@ namespace Blend
                 CancelCts(ref listCts);
                 CancelCts(ref listPosterCts);
                 CancelCts(ref dlThumbCts);
+                CloseEpisodePicker();
             }
 
             static void CancelCts(ref CancellationTokenSource cts)
@@ -1761,10 +1764,20 @@ namespace Blend
                 string link = (magnetBox.Text ?? "").Trim();
                 if (link.Length == 0) return;
                 RecordLink(link);
-                var mode = downloadAndSave ? DownloadMode.StreamAndDownload : DownloadMode.StreamOnly;
                 bool isDirectHttp = (link.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                                      link.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
                                     !TorrEngine.IsTorrentUrl(link);
+                if (downloadAndSave && !isDirectHttp && CanListEpisodes(link) && IsTorrentLink(link))
+                {
+                    OpenEpisodePicker(link, null, false, () => SubmitLink(link, true, false));
+                    return;
+                }
+                SubmitLink(link, downloadAndSave, isDirectHttp);
+            }
+
+            void SubmitLink(string link, bool downloadAndSave, bool isDirectHttp)
+            {
+                var mode = downloadAndSave ? DownloadMode.StreamAndDownload : DownloadMode.StreamOnly;
                 if (!isDirectHttp && f.st.HasDebrid && (TorrEngine.IsMagnet(link) || TorrEngine.IsTorrentFile(link)))
                 {
                     _ = ResolveViaDebridAsync(link, null, mode, magnetInputRect);
@@ -1809,6 +1822,11 @@ namespace Blend
                 if (torrent.VideoFiles.Count == 1)
                 {
                     await ResolveAndPlayDebridFileAsync(torrent, torrent.VideoFiles[0], fallbackTitle, mode, packFolder, ct);
+                    return;
+                }
+                if (mode != DownloadMode.StreamOnly && f.TorrentLister != null)
+                {
+                    OpenEpisodePicker(magnetOrPath, fallbackTitle, false, null);     // a pack: let them choose what to save
                     return;
                 }
 
@@ -1878,30 +1896,13 @@ namespace Blend
                     string link = !string.IsNullOrEmpty(item.MagnetUri) ? item.MagnetUri : item.TorrentUrl;
                     if (string.IsNullOrWhiteSpace(link)) return;
                     RecordRelease(item, link);
-                    if (!forceP2p && f.st.HasDebrid && TorrEngine.IsMagnet(link))
+                    var rowAnchor = row >= 0 && row < rowTops.Count ? RowRectAt(row) : Rectangle.Empty;
+                    if (mode != DownloadMode.StreamOnly && CanListEpisodes(link) && !BatchPlan.LooksLikeSingleEpisode(item.Title))
                     {
-                        var anchor = row >= 0 && row < rowTops.Count ? RowRectAt(row) : Rectangle.Empty;
-                        _ = ResolveViaDebridAsync(link, item.Title, mode, anchor);
+                        OpenEpisodePicker(link, item.Title, forceP2p, () => PickRelease(item, link, mode, forceP2p, rowAnchor));
                         return;
                     }
-                    if (mode == DownloadMode.StreamOnly && !forceP2p)
-                    {
-                        f.PickAndClose(link);
-                    }
-                    else
-                    {
-                        f.PickStreamAndClose(new StreamPick
-                        {
-                            Url = link,
-                            IsDirectHttp = false,
-                            DisplayTitle = mode == DownloadMode.DownloadOnly ? item.Title : null,
-                            SuggestedFileName = item.Title,
-                            KnownSizeBytes = item.SizeBytes,
-                            DownloadAndSave = mode == DownloadMode.StreamAndDownload,
-                            Mode = mode,
-                            ForceP2P = forceP2p,
-                        });
-                    }
+                    PickRelease(item, link, mode, forceP2p, rowAnchor);
                 }
                 else if (activeTab == StreamTab.MoviesSeries && HasAddons && mediaScreen == MediaScreen.Streams && row >= 0 && row < streamItems.Count)
                 {
@@ -1927,6 +1928,41 @@ namespace Blend
                 }
             }
 
+            void PickRelease(NyaaItem item, string link, DownloadMode mode, bool forceP2p, Rectangle anchor)
+            {
+                if (!forceP2p && f.st.HasDebrid && TorrEngine.IsMagnet(link))
+                {
+                    _ = ResolveViaDebridAsync(link, item.Title, mode, anchor);
+                    return;
+                }
+                if (mode == DownloadMode.StreamOnly && !forceP2p)
+                {
+                    f.PickAndClose(link);
+                    return;
+                }
+                f.PickStreamAndClose(new StreamPick
+                {
+                    Url = link,
+                    IsDirectHttp = false,
+                    DisplayTitle = mode == DownloadMode.DownloadOnly ? item.Title : null,
+                    SuggestedFileName = item.Title,
+                    KnownSizeBytes = item.SizeBytes,
+                    DownloadAndSave = mode == DownloadMode.StreamAndDownload,
+                    Mode = mode,
+                    ForceP2P = forceP2p,
+                });
+            }
+
+            void SelectEpisodes(int row)
+            {
+                if (row < 0 || row >= shownItems.Count) return;
+                var item = shownItems[row];
+                string link = !string.IsNullOrEmpty(item.MagnetUri) ? item.MagnetUri : item.TorrentUrl;
+                if (string.IsNullOrWhiteSpace(link)) return;
+                RecordRelease(item, link);
+                OpenEpisodePicker(link, item.Title, false, null);
+            }
+
             void OpenRowContextMenu(int row, Point clientLoc, Rectangle? anchorRect = null)
             {
                 hint.Cancel();
@@ -1941,7 +1977,9 @@ namespace Blend
                         rows.Add(new PopupItem { Text = "Stream via P2P", Click = () => PickDownloadableRow(row, DownloadMode.StreamOnly, forceP2p: true) });
                     rows.Add(new PopupItem { Text = "Stream & download", Click = () => PickDownloadableRow(row, DownloadMode.StreamAndDownload) });
                     rows.Add(new PopupItem { Text = "Download", Click = () => PickDownloadableRow(row, DownloadMode.DownloadOnly) });
-                    new PopupMenu(s, rows, 5, S(196)).OpenAt(this, anchor, "rowctx");
+                    if (f.TorrentLister != null)
+                        rows.Add(new PopupItem { Text = "Select episodes...", Click = () => SelectEpisodes(row) });
+                    new PopupMenu(s, rows, 6, S(196)).OpenAt(this, anchor, "rowctx");
                     return;
                 }
                 var mediaRows = new List<PopupItem>
@@ -3532,7 +3570,8 @@ namespace Blend
                 string detail = act.State == DownloadState.Failed
                     ? (!string.IsNullOrWhiteSpace(act.ErrorMessage) ? act.ErrorMessage : "Failed")
                     : DownloadManager.FormatSpeedEta(act.BytesPerSec, act.EtaSeconds, act.IsPaused);
-                string sub = pct.ToString(CultureInfo.InvariantCulture) + "% · " + detail;
+                string sub = (act.IsBatch ? "Episode " + act.BatchIndex.ToString(CultureInfo.InvariantCulture) + "/" + act.BatchTotal.ToString(CultureInfo.InvariantCulture) + " · " : "") +
+                    pct.ToString(CultureInfo.InvariantCulture) + "% · " + detail;
                 TextRenderer.DrawText(g, sub, fSmall, new Rectangle(r.X + S(12), barY + S(7), (int)trackR.Width, S(16)), Theme.Dim, SingleClipL);
 
                 // Pause / Resume & Cancel icon buttons
@@ -4317,6 +4356,7 @@ namespace Blend
                         int rRow = RowAt(e.Location);
                         if (rRow >= 0) OpenRowContextMenu(rRow, e.Location);
                     }
+                    else if (activeTab == StreamTab.Magnet) OpenMagnetContextMenu(e.Location);
                     return;
                 }
                 if (e.Button != MouseButtons.Left) return;

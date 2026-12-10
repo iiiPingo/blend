@@ -38,6 +38,8 @@ namespace Blend
         public string DownloadActiveTitle;
         public double DownloadEtaSeconds = -1;
         public int DownloadActiveCount;
+        public string DownloadBatchText;     // a season-pack download: "3/12 · 42%", shown in place of the percent and speed
+        string DownloadPillText => DownloadBatchText ?? StreamDownloader.FormatPillText(DownloadPercent, DownloadBytesPerSec);
 
         public event Action PinToggle, CastScreen, EditVideo, OpenSettings, Minimize, MaximizeToggle, CloseWindow;
         public event Action DownloadCancel, DownloadOpenFolder, DownloadOpenTab;
@@ -71,9 +73,10 @@ namespace Blend
         }
 
         public void SetDownloadState(StreamDownloadStatus status, double percent, double bytesPerSec, string savedPath = null,
-            string activeTitle = null, double etaSeconds = -1, int activeCount = 1)
+            string activeTitle = null, double etaSeconds = -1, int activeCount = 1, string batchText = null)
         {
             DownloadStatus = status;
+            DownloadBatchText = status == StreamDownloadStatus.Downloading ? batchText : null;
             DownloadPercent = Math.Max(0, Math.Min(100, percent));
             DownloadBytesPerSec = Math.Max(0, bytesPerSec);
             DownloadSavedPath = savedPath;
@@ -93,6 +96,7 @@ namespace Blend
             DownloadActiveTitle = null;
             DownloadEtaSeconds = -1;
             DownloadActiveCount = 0;
+            DownloadBatchText = null;
             if (hover == "dl:cancel" || hover == "dl:open" || hover == "dl:pill") { SetHoverKey(null); hint.Cancel(); }
             if (pressed == "dl:cancel" || pressed == "dl:open" || pressed == "dl:pill") pressed = null;
             Invalidate();
@@ -136,7 +140,7 @@ namespace Blend
 
             if (DownloadStatus == StreamDownloadStatus.Downloading && availW >= S(84))
             {
-                string txt = StreamDownloader.FormatPillText(DownloadPercent, DownloadBytesPerSec);
+                string txt = DownloadPillText;
                 int textW = TextRenderer.MeasureText(txt, fPill, Size.Empty, MeasureFlags).Width;
                 int iconW = S(12), cancelSz = S(18);
                 int pillW = S(9) + iconW + S(6) + textW + S(5) + cancelSz + S(4);
@@ -340,7 +344,7 @@ namespace Blend
                 Rectangle cancelRect = hits.TryGetValue("dl:cancel", out var cr) ? cr : Rectangle.Empty;
                 int textX = iconBox.Right + S(6);
                 int textW = Math.Max(0, (cancelRect.IsEmpty ? pill.Right - S(8) : cancelRect.X - S(4)) - textX);
-                string fullTxt = StreamDownloader.FormatPillText(DownloadPercent, DownloadBytesPerSec);
+                string fullTxt = DownloadPillText;
                 int fullW = TextRenderer.MeasureText(fullTxt, fPill, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
                 string shownTxt = fullW <= textW + S(2)
                     ? fullTxt
@@ -555,7 +559,8 @@ namespace Blend
                 {
                     int pct = (int)Math.Round(Math.Max(0, Math.Min(100, DownloadPercent)));
                     string spd = DownloadManager.FormatSpeedEta(DownloadBytesPerSec, DownloadEtaSeconds, false);
-                    string stats = pct.ToString(System.Globalization.CultureInfo.InvariantCulture) + "% · " + spd + " · Click to open Downloads";
+                    string stats = (DownloadBatchText != null ? "Episode " + DownloadBatchText : pct.ToString(System.Globalization.CultureInfo.InvariantCulture) + "%") +
+                        " · " + spd + " · Click to open Downloads";
                     return !string.IsNullOrWhiteSpace(DownloadActiveTitle)
                         ? DownloadActiveTitle + "\n" + stats
                         : stats;

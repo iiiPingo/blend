@@ -82,7 +82,7 @@ namespace Blend
                 if (sum.ActiveCount > 0)
                 {
                     top?.SetDownloadState(StreamDownloadStatus.Downloading, sum.Percent, sum.BytesPerSec, null,
-                        sum.PrimaryTitle, sum.EtaSeconds, sum.ActiveCount);
+                        sum.PrimaryTitle, sum.EtaSeconds, sum.ActiveCount, downloadManager.GetBatchPillText());
                     topProgressWin?.SetProgress(sum.Percent);
                     SyncTopProgressStrip();
                 }
@@ -116,7 +116,11 @@ namespace Blend
                     top?.SetDownloadState(StreamDownloadStatus.Completed, 100, 0, item.FinalPath);
                     SyncTopProgressStrip();
                 }
-                ShowToast("Download finished");
+                ShowToast(!item.IsBatch ? "Download finished"
+                    : item.BatchFinished ? "All " + item.BatchTotal.ToString(CultureInfo.InvariantCulture) + " episodes saved"
+                    : "Episode " + item.BatchIndex.ToString(CultureInfo.InvariantCulture) + " of " + item.BatchTotal.ToString(CultureInfo.InvariantCulture) + " is ready to play");
+                if (item.IsBatch && item.BatchFinished && !string.Equals(item.TorrentHash, CurrentStreamHash, StringComparison.OrdinalIgnoreCase))
+                    DropTorrentUnlessDownloading(item.TorrentHash);
             }
 
             if (IsHandleCreated && InvokeRequired)
@@ -173,7 +177,7 @@ namespace Blend
             {
                 string hash = CurrentStreamHash;
                 ResetStreamState(dropTorrent: false);
-                if (!string.IsNullOrEmpty(hash)) _ = torrEngine?.DropAsync(hash);
+                DropTorrentUnlessDownloading(hash);
                 if (player != null) player.Command("stop");
             }
             ShowToast("Streaming cancelled");
@@ -197,8 +201,7 @@ namespace Blend
             aniSkip.StreamMalHint = 0;
             if (sourceHeadersSet) ClearSourceHeaders();
             streamQueuePath = null;
-            if (dropTorrent && !string.IsNullOrEmpty(oldHash))
-                _ = torrEngine?.DropAsync(oldHash);
+            if (dropTorrent) DropTorrentUnlessDownloading(oldHash);
         }
 
         public void StartStreamEpisode(string streamUrl, string displayName, string infoHash, int fileId,
@@ -270,7 +273,7 @@ namespace Blend
 
         public async Task OpenTorrentAsync(string magnetOrPath, int? preferredFileId = null, string displayTitleOverride = null,
             bool downloadAndSave = false, string suggestedFileName = null, bool forceP2p = false,
-            string packFolderName = null, bool cleanName = false)
+            string packFolderName = null, bool cleanName = false, ICollection<int> onlyFileIds = null)
         {
             if (closing || string.IsNullOrWhiteSpace(magnetOrPath)) return;
             if (!st.Streaming)
@@ -389,14 +392,16 @@ namespace Blend
                 }
 
                 if (!string.IsNullOrEmpty(prevHash) && !string.Equals(prevHash, info.Hash, StringComparison.OrdinalIgnoreCase))
-                    _ = torrEngine.DropAsync(prevHash);
+                    DropTorrentUnlessDownloading(prevHash);
 
                 activeTorrent = info;
                 TorrFile pick = preferredFileId.HasValue
                     ? info.VideoFiles.FirstOrDefault(f => f.Id == preferredFileId.Value) ?? info.VideoFiles[0]
                     : info.VideoFiles[0];
 
-                var pack = info.VideoFiles.Select(f => (torrEngine.GetStreamUrl(info.Hash, f.Id, f.FileName), f.FileName, f.Id, f.Path ?? f.FileName)).ToList();
+                // the episode picker queues only what was ticked
+                var pack = info.VideoFiles.Where(f => onlyFileIds == null || f.Id == pick.Id || onlyFileIds.Contains(f.Id))
+                    .Select(f => (torrEngine.GetStreamUrl(info.Hash, f.Id, f.FileName), f.FileName, f.Id, f.Path ?? f.FileName)).ToList();
                 string url = torrEngine.GetStreamUrl(info.Hash, pick.Id, pick.FileName);
                 string displayName = !string.IsNullOrWhiteSpace(displayTitleOverride) ? displayTitleOverride.Trim() : pick.FileName;
                 StartStreamEpisode(url, displayName, info.Hash, pick.Id, pack);
@@ -565,11 +570,19 @@ namespace Blend
                 f.SourceClientFactory = () => SourcesClient;
                 f.SourceNotice = ShowToast;
                 f.FolderPosterSearch = (q, ct) => aniSkip.SearchAsync(q, ct);
+                f.TorrentLister = ListTorrentFilesAsync;
+                f.TorrentRelease = ReleaseListedTorrent;
                 f.SourcePlaySelected += pick => { pickedMedia = null; _ = PlaySourceAsync(pick); };
                 f.StreamSelected += link => { pickedMedia = null; _ = OpenTorrentAsync(link); };
                 f.StreamPickSelected += pick =>
                 {
                     if (pick == null || string.IsNullOrWhiteSpace(pick.Url)) return;
+                    if (pick.Batch != null)
+                    {
+                        pickedMedia = null;
+                        _ = StartBatchAsync(pick);
+                        return;
+                    }
                     var mode = pick.Mode != DownloadMode.StreamOnly
                         ? pick.Mode
                         : (pick.DownloadAndSave ? DownloadMode.StreamAndDownload : DownloadMode.StreamOnly);

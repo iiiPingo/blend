@@ -159,6 +159,26 @@ namespace Blend
             }
         }
 
+        // a rounded tick box, for the season-pack picker's rows
+        public static void DrawCheckBox(Graphics g, float s, Rectangle r, bool on, bool hover)
+        {
+            if (on) Theme.Fill(g, r, Theme.Accent, S(s, 5));
+            else
+            {
+                Theme.Fill(g, r, hover ? Theme.CardHover : Theme.Card, S(s, 5));
+                Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1),
+                    hover ? Theme.Accent : Theme.Border, S(s, 5), Math.Max(1, s));
+                return;
+            }
+            using (var pen = new Pen(Theme.Ink, Math.Max(1.6f, 1.8f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(r.X + r.Width * 0.26f, r.Y + r.Height * 0.52f),
+                    new PointF(r.X + r.Width * 0.43f, r.Y + r.Height * 0.69f),
+                    new PointF(r.X + r.Width * 0.75f, r.Y + r.Height * 0.33f),
+                });
+        }
+
         // the segmented switcher's pill (MAL / AniList, and the Sources language filter)
         public static void DrawFilterPill(Graphics g, float s, Rectangle r, string text, bool active, bool hover, Font fSmall)
         {
