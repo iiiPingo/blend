@@ -2,6 +2,25 @@
 
 All notable changes to Blend. Newest entries go at the top.
 
+## 1.8.0 - 2026-12-10
+
+### Added
+
+- Pick episodes from a season pack, then play them or download them one at a time into one folder
+- Right-click a downloaded or playing video for Open file location and Copy file, then paste it into Discord or Explorer
+- Streams can load online subtitles by themselves, and subtitle sync works on streams (turn it on in Settings > Subtitles)
+- My List: right-click a show to Search in Sources
+- Movies & Series downloads get clean names, with series filed under the show's folder
+
+### Changed
+
+- Encrypted DNS is now off by default. Turn it on in Settings > Streaming
+
+### Fixed
+
+- The Sections popup closing when you moved the mouse
+- Recently opened files showing on the taskbar menu
+
 ## 1.7.0 - update, 2026-12-09
 
 Changes made by ISdook
