@@ -32,6 +32,8 @@ namespace Blend
         readonly Surface.LayeredPopupWindow dockShadow = new Surface.LayeredPopupWindow(clickThrough: true);    // bottom dock only: slides with it
 
         Rectangle restBounds;
+        // where the bar settles once any slide in or out is over
+        public Rectangle RestBounds => restBounds.IsEmpty ? Bounds : restBounds;
         Rectangle videoScreenBounds;
         float animT;
         int currentDy;

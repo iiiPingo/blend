@@ -2197,10 +2197,10 @@ namespace Blend
             pop.TimelineChanged += EditChanged;
             pop.FormClosed += (o, e) => { if (partsPop == pop) partsPop = null; };
             partsPop = pop;
-            // the bar's window sits where LayoutOverlays put it, shown or not
+            // where the bar settles, shown or not, even while it is still sliding in (opened by its key)
             // (above the whole bar, so the seek bar and its handles stay in view)
-            var barRect = BarScreenBounds;
-            var screen = new Rectangle(barDocked ? barRect.Left + anchor.X : barWin.Left + bar.Left + anchor.X, barRect.Top, anchor.Width, barRect.Height);
+            var barRect = barDocked ? BarScreenBounds : barWin.RestBounds;
+            var screen = new Rectangle(barRect.Left + (barDocked ? 0 : bar.Left) + anchor.X, barRect.Top, anchor.Width, barRect.Height);
             pop.OpenAt(bar, anchor, "parts", screen);
             if (pop.Owner == null) pop.Owner = this;     // the bar's window gets its owner once it first shows
         }

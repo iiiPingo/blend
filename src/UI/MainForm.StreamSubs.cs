@@ -69,9 +69,15 @@ namespace Blend
                 {
                     string lang = OnlineSubtitles.FriendlyLanguageName(found.Lang);
                     if (lang.Length == 0) lang = Languages.ForTag(found.Lang);
-                    toast.Dismiss();
-                    skipToast.Pop(this, ToastArea(true), string.IsNullOrEmpty(lang) ? "Auto-loaded subtitle" : "Auto-loaded " + lang + " subtitle", "Sync",
-                        () => { if (StillStreaming(path)) _ = SyncSubtitlesNow(); });
+                    Action pop = () =>
+                    {
+                        if (closing || IsDisposed) return;
+                        toast.Dismiss();
+                        skipToast.Pop(this, ToastArea(true), string.IsNullOrEmpty(lang) ? "Auto-loaded subtitle" : "Auto-loaded " + lang + " subtitle", "Sync",
+                            () => { if (StillStreaming(path)) _ = SyncSubtitlesNow(); });
+                    };
+                    // the toast is a window: it is shown from the UI thread even if this await came back elsewhere
+                    if (InvokeRequired) BeginInvoke(pop); else pop();
                 }
                 if (st.AutoSyncSubs) _ = SyncAfterStreamSub(path);
             }

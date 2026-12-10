@@ -325,6 +325,7 @@ namespace Blend
             if (owner is Control ctrl)
             {
                 if (ctrl.IsDisposed || ctrl.Disposing) { Cancel(owner); return; }
+                if (OffUiThread(ctrl, () => To(owner, key, current, target, durationMs, apply, ease, onDone, allowHidden))) return;
                 if (!allowHidden && (!ctrl.IsHandleCreated || !ctrl.Visible))
                 {
                     Cancel(owner, key);
@@ -410,6 +411,7 @@ namespace Blend
             if (owner is Control ctrl)
             {
                 if (ctrl.IsDisposed || ctrl.Disposing) { Cancel(owner); return; }
+                if (OffUiThread(ctrl, () => SpringTo(owner, key, current, target, apply, naturalFreq, dampingRatio, epsilon, onDone, allowHidden))) return;
                 if (!allowHidden && (!ctrl.IsHandleCreated || !ctrl.Visible))
                 {
                     Cancel(owner, key);
@@ -577,6 +579,16 @@ namespace Blend
                     timeEndPeriod(1);
             }
             catch { }
+        }
+
+        // A call from a background thread (an await that resumed off the UI thread) is passed to the control's
+        // own thread. Run there, the shared timer's window would belong to a thread with no message loop:
+        // it would never tick, and every animation in Blend would stay stuck at its first frame.
+        static bool OffUiThread(Control ctrl, Action again)
+        {
+            if (!ctrl.IsHandleCreated || !ctrl.InvokeRequired) return false;
+            try { ctrl.BeginInvoke(again); } catch { }
+            return true;
         }
 
         static void EnsureTimerStarted()
